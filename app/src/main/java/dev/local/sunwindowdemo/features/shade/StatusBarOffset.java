@@ -119,6 +119,7 @@ public final class StatusBarOffset {
             if (retryLoad != null) main.removeCallbacks(retryLoad);
             NativeQsSliders.update(read.config());
             if (!read.live()) { retryLoad=()->load(context);main.postDelayed(retryLoad,snapshot.retryDelay(3000)); }
+            NativeQsGridHost.update(read.config());
         });
     }
 

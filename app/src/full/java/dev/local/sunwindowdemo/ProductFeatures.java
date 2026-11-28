@@ -31,6 +31,7 @@ final class ProductFeatures {
         LockscreenDoubleTap.install(module,loader,note);
         dev.local.sunwindowdemo.features.shade.LockscreenFingerprintLayers.install(module,loader,note);
         RotationSuggestion.install(module,loader,note);
+        dev.local.sunwindowdemo.features.shade.NativeQsGridHost.install(module,loader,note);
     }
     static void installNotifications(XposedModule module,ClassLoader loader,Consumer<String> note){
         installSuggestionNotifications(module,loader,note);
