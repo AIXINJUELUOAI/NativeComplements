@@ -29,16 +29,15 @@ internal fun OutdoorRefreshOptions() {
 
     GroupTitle("户外固定刷新率")
     SettingsGroup {
-        ToggleRow("户外关闭 LTPO", "触发时固定在 120 Hz，退出后恢复系统刷新率策略。",
-            options.enabled()) { save(Options(it, options.trigger(), options.brightness(), options.light())) }
+        ToggleRow("户外固定 120 Hz", value = options.enabled()) { save(Options(it, options.trigger(), options.brightness(), options.light())) }
         if (options.enabled()) {
             Trigger.entries.forEach { trigger ->
-                val (title, detail) = when (trigger) {
-                    Trigger.MANUAL -> "手动触发" to "开启后在亮屏期间生效。"
-                    Trigger.BRIGHTNESS -> "按亮度百分比触发" to "屏幕亮度达到设定阈值时生效。"
-                    Trigger.LIGHT -> "按环境光触发" to "光线传感器读数达到设定阈值时生效。"
+                val title = when (trigger) {
+                    Trigger.MANUAL -> "手动触发"
+                    Trigger.BRIGHTNESS -> "按亮度百分比触发"
+                    Trigger.LIGHT -> "按环境光触发"
                 }
-                SettingRow(title, detail, onClick = {
+                SettingRow(title, onClick = {
                     save(Options(true, trigger, options.brightness(), options.light()))
                 }, trailing = { RadioButton(selected = options.trigger() == trigger, onClick = null) })
             }

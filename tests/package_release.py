@@ -74,6 +74,8 @@ def main():
             "SwipeMini", "DesktopDoubleTap", "DesktopSleepHost", "AppVolumeHost", "BluetoothHeadsetVolume")}
         required_types.add("Ldev/local/sunwindowdemo/features/appvolume/MediaPlayers;")
         required_types.add("Ldev/local/sunwindowdemo/features/shade/WifiSignalVisibility;")
+        required_types |= {"Ldev/local/sunwindowdemo/features/shade/" + name + ";" for name in (
+            "LockscreenFingerprintLayers", "NativeQsSliders", "NativeQsGridHost", "OutdoorRefreshModule", "QsMediaVolumeTile")}
         required_types |= {"Ldev/local/sunwindowdemo/" + name + ";" for name in ("GameModeHost", "GameCornerOverlay", "SuggestionEnvironment", "SuggestionInput")}
         required_types |= {"Ldev/local/sunwindowdemo/features/gamemode/" + name + ";" for name in ("GameModeStore", "GameCornerGeometry", "GameHandleGeometry", "GameHandlePositionSettingsKt")}
         required_types |= {"Ldev/local/sunwindowdemo/features/edgetouch/" + name + ";" for name in ("EdgeInputFilter", "EdgeInputPolicy", "GameCornerAccess")}
@@ -108,6 +110,10 @@ def main():
     recording_service = next((block for block in re.split(r'(?m)^\s*E:', manifest)
                               if block.lstrip().startswith('service') and 'DiagnosticsRecordingService' in block), '')
     assert recording_service and re.search(r'exported[^\n]*=false', recording_service), "Recording service must stay private"
+    volume_tile = next((block for block in re.split(r'(?m)^\s*E:', manifest)
+                        if block.lstrip().startswith('service') and 'QsMediaVolumeTile' in block), '')
+    assert volume_tile and 'android.permission.BIND_QUICK_SETTINGS_TILE' in volume_tile
+    assert re.search(r'exported[^\n]*=true', volume_tile), "Media tile must bind through the system tile permission"
     assert "android.permission.FOREGROUND_SERVICE" in manifest and "android.permission.FOREGROUND_SERVICE_SPECIAL_USE" in manifest
     assert "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" in manifest, "Explain manual log recording foreground use"
     for authority in ("CONTROL", "settings", "iconlayers", "diagnostics", "smsblocking"):

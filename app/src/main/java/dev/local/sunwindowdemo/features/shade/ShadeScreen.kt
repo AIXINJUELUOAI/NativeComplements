@@ -4,6 +4,9 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -11,13 +14,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.core.ui.GroupTitle
 import dev.local.sunwindowdemo.core.ui.SettingsGroup
+import dev.local.sunwindowdemo.core.ui.SettingRow
 import dev.local.sunwindowdemo.core.ui.SliderRow
 import dev.local.sunwindowdemo.core.ui.ToggleRow
 import dev.local.sunwindowdemo.features.iconlayers.IconLayerStore
 import dev.local.sunwindowdemo.features.navbar.NavbarStore
 
+enum class ShadeSection { Appearance, StatusBar, ControlCenter }
+
 @Composable
-fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = {}, displayExtras: @Composable () -> Unit = {}) {
+fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = {}, displayExtras: @Composable () -> Unit = {},
+                section: ShadeSection = ShadeSection.Appearance, onStatusBar: () -> Unit = {}, onControlCenter: () -> Unit = {}) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(ShadeStore.read(context).getBoolean("enabled")) }
     var appVolume by remember { mutableStateOf(ShadeStore.read(context).getBoolean("appVolume")) }
@@ -25,7 +32,6 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
     var drawerMonet by remember { mutableStateOf(ShadeStore.drawerMonet(context)) }
     var coverMonet by remember { mutableStateOf(ShadeStore.coverMonet(context)) }
     var lockscreenDoubleTapSleep by remember { mutableStateOf(ShadeStore.lockscreenDoubleTapSleep(context)) }
-    val showFingerprintSettings = remember(context) { PixelOsShade.supports(context) }
     var hideUdfpsBackground by remember { mutableStateOf(ShadeStore.hideUdfpsBackground(context)) }
     var hideUdfpsForeground by remember { mutableStateOf(ShadeStore.hideUdfpsForeground(context)) }
     var udfpsSize by remember { mutableIntStateOf(ShadeStore.udfpsSize(context)) }
@@ -78,88 +84,94 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp + bottomInset)) {
-        GroupTitle("桌面")
-        SettingsGroup {
-            ToggleRow("双击桌面锁屏", value = desktopDoubleTapSleep) {
-                ShadeStore.setDesktopDoubleTapSleep(context, it)
+        if (section == ShadeSection.Appearance) {
+            SettingsGroup {
+                SettingRow("状态栏", onClick = onStatusBar,
+                    trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
+                SettingRow("控制中心", onClick = onControlCenter,
+                    trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
             }
-            desktopExtras()
-            val hint = when {
-                systemThemed -> null
-                dev.local.sunwindowdemo.core.LauncherTargets.home(context) == "com.android.launcher3" ->
-                    "需先在“壁纸与样式”中将应用图标样式设为 Minimal"
-                else -> "需先在“壁纸与样式”中打开主题图标"
-            }
-            ToggleRow("抽屉莫奈图标", hint ?: "应用抽屉与推荐行使用和桌面相同的主题图标",
-                value = drawerMonet && systemThemed, enabled = systemThemed) { ShadeStore.setDrawerMonet(context, it) }
-            ToggleRow("遮罩莫奈图标", value = coverMonet && systemThemed, enabled = systemThemed) { ShadeStore.setCoverMonet(context, it) }
-            ToggleRow("小白条沉浸", value = navbarImmersive) {
-                NavbarStore.setEnabled(context, it)
-            }
-        }
-        GroupTitle("锁屏")
-        SettingsGroup {
-            ToggleRow("双击锁屏空白处息屏", value = lockscreenDoubleTapSleep) {
-                ShadeStore.setLockscreenDoubleTapSleep(context, it)
-            }
-            if (showFingerprintSettings) {
-                ToggleRow("隐藏屏下指纹背景", "隐藏指纹图案后面的圆形底色。", value = hideUdfpsBackground) {
-                    ShadeStore.setUdfpsHidden(context, false, it)
+            GroupTitle("桌面")
+            SettingsGroup {
+                ToggleRow("双击桌面锁屏", value = desktopDoubleTapSleep) {
+                    ShadeStore.setDesktopDoubleTapSleep(context, it)
                 }
-                ToggleRow("移除屏下指纹前景图标", "隐藏指纹图案和底色，仍可在原位置按指纹解锁。",
-                    value = hideUdfpsForeground) { ShadeStore.setUdfpsHidden(context, true, it) }
-                if (!hideUdfpsForeground) {
-                    SliderRow("指纹大小",
-                        if (hideUdfpsBackground) "只缩放指纹图案。" else "同时缩放圆形底色和指纹图案。",
-                        value = udfpsSize, range = LockscreenFingerprintLayers.MIN_SIZE..LockscreenFingerprintLayers.MAX_SIZE,
-                        unit = "%") { ShadeStore.setUdfpsSize(context, it) }
+                desktopExtras()
+                ToggleRow("抽屉莫奈图标",
+                    value = drawerMonet && systemThemed, enabled = systemThemed) { ShadeStore.setDrawerMonet(context, it) }
+                ToggleRow("遮罩莫奈图标", value = coverMonet && systemThemed, enabled = systemThemed) { ShadeStore.setCoverMonet(context, it) }
+                ToggleRow("小白条沉浸", value = navbarImmersive) {
+                    NavbarStore.setEnabled(context, it)
                 }
             }
+            GroupTitle("锁屏")
+            SettingsGroup {
+                ToggleRow("双击锁屏空白处息屏", value = lockscreenDoubleTapSleep) {
+                    ShadeStore.setLockscreenDoubleTapSleep(context, it)
+                }
+                if (pixelOs) {
+                    ToggleRow("隐藏屏下指纹背景", value = hideUdfpsBackground) {
+                        ShadeStore.setUdfpsHidden(context, false, it)
+                    }
+                    ToggleRow("移除屏下指纹前景图标",
+                        value = hideUdfpsForeground) { ShadeStore.setUdfpsHidden(context, true, it) }
+                    if (!hideUdfpsBackground && !hideUdfpsForeground) {
+                        SliderRow("指纹背景大小",
+                            value = udfpsSize, range = LockscreenFingerprintLayers.MIN_SIZE..LockscreenFingerprintLayers.MAX_SIZE,
+                            unit = "%") { ShadeStore.setUdfpsSize(context, it) }
+                    }
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT == 37 &&
+                android.os.Process.myUserHandle() == android.os.UserHandle.getUserHandleForUid(android.os.Process.SYSTEM_UID)) {
+                GroupTitle("显示")
+                SettingsGroup {
+                    ToggleRow("视频悬浮窗保持高刷",
+                        value = floatingCallRefresh) { ShadeStore.setFloatingCallRefresh(context, it) }
+                    displayExtras()
+                }
+                OutdoorRefreshOptions()
+            }
+            if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
+                GroupTitle("音量")
+                SettingsGroup {
+                    ToggleRow("独立应用音量", value = appVolume) {
+                        ShadeStore.setAppVolume(context, it)
+                    }
+                    ToggleRow("显示音量百分比", value = volumePercentage, enabled = appVolume) {
+                        ShadeStore.setAppVolumePercentage(context, it)
+                    }
+                }
+            }
         }
-        GroupTitle("状态栏与控制中心")
-        SettingsGroup {
-            ToggleRow("横屏双栏", value = enabled) { ShadeStore.setEnabled(context, it) }
-            ToggleRow("信号显示调整", value = signalDisplay) {
-                ShadeStore.setSignalDisplay(context, it)
+        if (section == ShadeSection.StatusBar) {
+            GroupTitle("信号")
+            SettingsGroup {
+                ToggleRow("信号显示调整", value = signalDisplay) { ShadeStore.setSignalDisplay(context, it) }
+                if (pixelOs) ToggleRow("合并信号图标", value = mergeSignalIcons) { ShadeStore.setMergeSignalIcons(context, it) }
+            }
+            GroupTitle("图标")
+            SettingsGroup {
+                SliderRow("通知图标大小", value = notificationIconScale, range = 80..120, unit = "%") {
+                    ShadeStore.setIconScale(context, true, it)
+                }
+                SliderRow("系统状态图标大小", value = systemIconScale, range = 80..120, unit = "%") {
+                    ShadeStore.setIconScale(context, false, it)
+                }
+                SliderRow("图标垂直位置", value = offset, range = -32..32, unit = " dp") {
+                    ShadeStore.setOffset(context, it)
+                }
+            }
+        }
+        if (section == ShadeSection.ControlCenter) {
+            GroupTitle("布局")
+            SettingsGroup {
+                ToggleRow("横屏双栏", value = enabled) { ShadeStore.setEnabled(context, it) }
             }
             if (pixelOs) {
-                ToggleRow("合并信号图标",
-                    value = mergeSignalIcons) { ShadeStore.setMergeSignalIcons(context, it) }
-            }
-            SliderRow("通知图标大小",
-                value = notificationIconScale, range = 80..120, unit = "%") {
-                ShadeStore.setIconScale(context, true, it)
-            }
-            SliderRow("系统状态图标大小",
-                value = systemIconScale, range = 80..120, unit = "%") {
-                ShadeStore.setIconScale(context, false, it)
-            }
-            SliderRow("图标垂直位置", value = offset, range = -32..32, unit = " dp") {
-                ShadeStore.setOffset(context, it)
+                QsSliderSettings()
+                QsGridSettings()
             }
         }
-        if (remember(context) { PixelOsShade.supports(context) }) QsSliderSettings()
-        if (android.os.Build.VERSION.SDK_INT == 37 &&
-            android.os.Process.myUserHandle() == android.os.UserHandle.getUserHandleForUid(android.os.Process.SYSTEM_UID)) {
-            GroupTitle("显示")
-            SettingsGroup {
-                ToggleRow("视频悬浮窗保持高刷",
-                    value = floatingCallRefresh) { ShadeStore.setFloatingCallRefresh(context, it) }
-                displayExtras()
-            }
-            OutdoorRefreshOptions()
-        }
-        if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
-            GroupTitle("音量")
-            SettingsGroup {
-                ToggleRow("独立应用音量", value = appVolume) {
-                    ShadeStore.setAppVolume(context, it)
-                }
-                ToggleRow("显示音量百分比", value = volumePercentage, enabled = appVolume) {
-                    ShadeStore.setAppVolumePercentage(context, it)
-                }
-            }
-        }
-        if (remember(context) { PixelOsShade.supports(context) }) QsGridSettings()
     }
 }

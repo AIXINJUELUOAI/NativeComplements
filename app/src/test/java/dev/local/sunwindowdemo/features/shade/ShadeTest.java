@@ -319,6 +319,17 @@ public class ShadeTest {
         }
     }
 
+    @Test public void outdoorProjectionOnlyAllowsPrimarySystemUid() {
+        ShadeProvider provider=new ShadeProvider();
+        ProviderInfo info=new ProviderInfo();info.authority=ShadeStore.AUTHORITY;provider.attachInfo(context,info);
+        ShadowBinder.setCallingUid(Process.SYSTEM_UID);
+        assertFalse(provider.call("outdoorRefresh",null,null).getBoolean("outdoor_refresh_enabled"));
+        ShadowBinder.setCallingUid(context.getApplicationInfo().uid);
+        assertThrows(SecurityException.class,()->provider.call("outdoorRefresh",null,null));
+        ShadowBinder.setCallingUid(101000);
+        assertThrows(SecurityException.class,()->provider.call("outdoorRefresh",null,null));
+    }
+
     @Test public void providerAllowsOnlyOwnAndActualSystemUiUidAndNeverWrites() {
         PackageInfo systemUi = new PackageInfo();
         systemUi.packageName = ShadeStore.SYSTEM_UI;

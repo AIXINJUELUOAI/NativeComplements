@@ -69,10 +69,10 @@ public final class LockscreenFingerprintLayers {
             renderNode.setAccessible(true);
             var draw = ImageView.class.getDeclaredMethod("onDraw", Canvas.class);
             module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (size == DEFAULT_SIZE || hideForeground) return chain.proceed();
+                if (size == DEFAULT_SIZE || hideBackground || hideForeground) return chain.proceed();
                 var image = (ImageView) chain.getThisObject();
                 int id = image.getId();
-                if (id != foregroundId && (id != backgroundId || hideBackground)) return chain.proceed();
+                if (id != backgroundId) return chain.proceed();
                 if (!(image.getParent() instanceof ViewGroup entry) || entry.getId() != entryId
                         || !entries.containsKey(entry)) return chain.proceed();
 
@@ -137,7 +137,7 @@ public final class LockscreenFingerprintLayers {
 
     private void applySize(ViewGroup entry, EntryStyle stock) {
         if (!sizeAvailable() || entry.getId() != entryId) return;
-        boolean enlarged = !hideForeground && size > DEFAULT_SIZE;
+        boolean enlarged = !hideBackground && !hideForeground && size > DEFAULT_SIZE;
         entry.setClipChildren(!enlarged && stock.clipChildren());
         // The keyguard parent clips this view's render node. Leave its other children alone.
         if (entry.getParent() instanceof ViewGroup parent) {
@@ -148,7 +148,6 @@ public final class LockscreenFingerprintLayers {
                 Log.w(TAG, "Could not update fingerprint clipping", error);
             }
         }
-        entry.findViewById(foregroundId).invalidate();
         entry.findViewById(backgroundId).invalidate();
         entry.invalidate();
     }

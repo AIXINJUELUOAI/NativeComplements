@@ -25,7 +25,7 @@ internal fun QsGridSettings() {
     val update = { option: Option, value: Int -> QsGridPreferences.set(context, option, value) }
     GroupTitle("磁贴外观")
     SettingsGroup {
-        ToggleRow("原生圆形磁贴", "将单格磁贴居中显示为圆形，沿用系统图标和按压动效。",
+        ToggleRow("原生圆形磁贴",
             value = values.getValue(ROUND_TILES) != 0) { update(ROUND_TILES, if (it) 1 else 0) }
         SliderRow("磁贴标签字号", value = values.getValue(LABEL_SIZE), range = LABEL_SIZE.min..LABEL_SIZE.max, unit = "%") {
             update(LABEL_SIZE, it)
@@ -45,7 +45,7 @@ private fun GridOrientation(title: String, columns: Option, rows: Option, compac
     GroupTitle(title)
     SettingsGroup {
         val columnCounts = listOf(0) + (2..columns.max)
-        SliderRow("每行列数", "修改行列数后重载系统界面。", value = columnCounts.indexOf(values.getValue(columns)),
+        SliderRow("每行列数", value = columnCounts.indexOf(values.getValue(columns)),
             range = columnCounts.indices, unit = "", steps = columnCounts.size - 2,
             valueLabel = { if (it == 0) "系统默认" else "${columnCounts[it]} 列" }) { update(columns, columnCounts[it]) }
         RowCount("完整面板每页行数", rows, values.getValue(rows), update)

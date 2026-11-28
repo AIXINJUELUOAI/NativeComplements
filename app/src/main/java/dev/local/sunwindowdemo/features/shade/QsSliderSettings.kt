@@ -35,16 +35,16 @@ internal fun QsSliderSettings() {
     SettingsGroup {
         SliderRow("亮度条显示", value = brightness, range = 0..2, unit = "",
             steps = 1, valueLabel = { brightnessModes[it] }) { QsSliderPreferences.set(context, BRIGHTNESS_VISIBILITY, it) }
-        ToggleRow("自适应亮度快捷按钮", "亮度条右侧的 A 按钮可切换自适应亮度，长按打开显示设置。",
+        ToggleRow("自适应亮度快捷按钮",
             value = values.getValue(ADAPTIVE_BRIGHTNESS_SHORTCUT) != 0, enabled = brightness != 2) {
             change(ADAPTIVE_BRIGHTNESS_SHORTCUT, it)
         }
-        ToggleRow("媒体音量条", "在原生快捷设置中实时调节媒体音量。", value = volume) { change(MEDIA_SLIDER, it) }
-        ToggleRow("音量条常驻", "下拉一次就显示在磁贴上方。",
+        ToggleRow("媒体音量条", value = volume) { change(MEDIA_SLIDER, it) }
+        ToggleRow("音量条常驻",
             value = values.getValue(VOLUME_COMPACT) != 0, enabled = volume) { change(VOLUME_COMPACT, it) }
-        ToggleRow("亮度和音量分行显示", "关闭时两个滑杆并排。", value = values.getValue(SLIDER_LAYOUT) != 0,
+        ToggleRow("亮度和音量分行显示", value = values.getValue(SLIDER_LAYOUT) != 0,
             enabled = volume && brightness != 2) { change(SLIDER_LAYOUT, it) }
-        SettingRow("添加媒体音量磁贴", "点按磁贴静音或恢复到设定音量。", onClick = {
+        SettingRow("添加媒体音量磁贴", onClick = {
             context.getSystemService(StatusBarManager::class.java)?.requestAddTileService(
                 ComponentName(context, QsMediaVolumeTile::class.java), context.getString(R.string.qs_media_volume_tile),
                 Icon.createWithResource(context, R.drawable.ic_game_volume_up), context.mainExecutor,

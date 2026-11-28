@@ -47,6 +47,7 @@ import dev.local.sunwindowdemo.features.motion.MotionStore
 import dev.local.sunwindowdemo.features.suggestions.SuggestionScreen
 import dev.local.sunwindowdemo.features.suggestions.SuggestionAppsScreen
 import dev.local.sunwindowdemo.features.shade.ShadeScreen
+import dev.local.sunwindowdemo.features.shade.ShadeSection
 import dev.local.sunwindowdemo.features.shade.ShadeStore
 import dev.local.sunwindowdemo.home.AboutScreen
 import dev.local.sunwindowdemo.home.HostRestartActions
@@ -117,11 +118,11 @@ fun ModuleApp(
             if (!searchOpen) {
             if (page == Page.BackgroundApp && appPackage != null) BackgroundAppActions(appPackage)
             if (page == Page.Motion) MotionActions()
-            if (page == Page.Shade) IconButton(onClick = {
+            if (page == Page.StatusBar) IconButton(onClick = {
                 ShadeStore.setIconScale(context, true, 100)
                 ShadeStore.setIconScale(context, false, 100)
             }) {
-                Icon(Icons.Default.Refresh, contentDescription = "仅将通知图标和系统状态图标大小恢复为 100%，不更改其他设置")
+                Icon(Icons.Default.Refresh, contentDescription = "恢复图标大小")
             }
             if (selectingIcons) {
                 TextButton(onClick = {
@@ -141,7 +142,10 @@ fun ModuleApp(
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
-            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
+            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() },
+                onStatusBar = { navigate(Page.StatusBar) }, onControlCenter = { navigate(Page.ControlCenter) })
+            Page.StatusBar -> ShadeScreen(bottomInset, section = ShadeSection.StatusBar)
+            Page.ControlCenter -> ShadeScreen(bottomInset, section = ShadeSection.ControlCenter)
             Page.Motion -> MotionScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.GameMode -> GameModeScreen(controller.apps, controller.catalogLoaded, bottomInset,
                 onQuick = { navigate(Page.GameQuick) }, onBarrage = { navigate(Page.Barrage) }, onCorner = { navigate(Page.GameCorner) },
