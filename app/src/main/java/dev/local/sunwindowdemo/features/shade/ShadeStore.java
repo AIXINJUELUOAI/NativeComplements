@@ -32,6 +32,7 @@ public final class ShadeStore {
         result.putBoolean("drawerMonet", drawerMonet(context));
         result.putBoolean("appVolume", preferences(context).getBoolean("app_volume", false));
         result.putBoolean("appVolumePercentage", appVolumePercentage(context));
+        QsSliderPreferences.writeTo(context, result);
         result.putBoolean("desktopDoubleTapSleep", desktopDoubleTapSleep(context));
         result.putBoolean("lockscreenDoubleTapSleep", lockscreenDoubleTapSleep(context));
         result.putBoolean("hideUdfpsBackground", hideUdfpsBackground(context));

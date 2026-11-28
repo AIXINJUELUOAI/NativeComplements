@@ -349,6 +349,12 @@ public final class SettingsBackup {
         bools(shade, "hide_udfps_background", "hide_udfps_foreground");
         shade.put("udfps_size", number(50, 200));
         bools(group(groups, "navbar_immersive"), "enabled");
+        shade.put("qs_brightness_visibility", number(0, 2));
+        shade.put("qs_adaptive_brightness_shortcut", number(0, 1));
+        shade.put("qs_media_slider", number(0, 1));
+        shade.put("qs_volume_compact", number(0, 1));
+        shade.put("qs_slider_layout", number(0, 1));
+        shade.put("qs_volume_unmute", number(1, 100));
         Map<String, Field> edge = group(groups, "edge_touch"); bools(edge, "enabled", "left_enabled", "right_enabled");
         edge.put("left_width_dp", number(1, 48)); edge.put("right_width_dp", number(1, 48));
         edge.put("height_percent", number(20, 100)); edge.put("position_percent", number(0, 100)); edge.put("corner_dp", number(0, 64));

@@ -117,6 +117,7 @@ public final class StatusBarOffset {
             }
             LockscreenFingerprintLayers.update(read.config(), pixelOs);
             if (retryLoad != null) main.removeCallbacks(retryLoad);
+            NativeQsSliders.update(read.config());
             if (!read.live()) { retryLoad=()->load(context);main.postDelayed(retryLoad,snapshot.retryDelay(3000)); }
         });
     }
