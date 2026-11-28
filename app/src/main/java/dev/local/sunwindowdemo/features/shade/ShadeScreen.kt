@@ -129,8 +129,8 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                     ToggleRow("视频悬浮窗保持高刷",
                         value = floatingCallRefresh) { ShadeStore.setFloatingCallRefresh(context, it) }
                     displayExtras()
+                    OutdoorRefreshOptions()
                 }
-                OutdoorRefreshOptions()
             }
             if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
                 GroupTitle("音量")
