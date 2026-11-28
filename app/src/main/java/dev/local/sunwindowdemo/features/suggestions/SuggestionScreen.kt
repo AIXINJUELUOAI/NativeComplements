@@ -3,7 +3,6 @@ package dev.local.sunwindowdemo.features.suggestions
 import android.Manifest
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
-import android.media.AudioManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
@@ -106,7 +105,7 @@ fun SuggestionScreen(controller: WindowController, onSupportedApps: () -> Unit) 
             leading = { SuggestionIcon(R.drawable.ic_suggestion_awake, awakeTone) })
         SplitSwitchRow("蓝牙音频设备", bluetoothSubtitle, config.getBoolean("bluetooth"), { toggle("bluetooth", it) },
             { sheet = SuggestionSheet.Bluetooth }, leading = { SuggestionIcon(R.drawable.ic_suggestion_bluetooth, bluetoothTone) })
-        SplitSwitchRow("蓝牙耳机音量", "${config.getInt("headset_volume_limit", 1)} 档上限",
+        SplitSwitchRow("蓝牙耳机音量", "${config.getInt("headset_volume_percent", 10)}%",
             config.getBoolean("headset_volume"), { toggle("headset_volume", it) },
             { sheet = SuggestionSheet.HeadsetVolume },
             leading = { SuggestionIcon(R.drawable.ic_suggestion_headphones, bluetoothTone) })
@@ -152,20 +151,11 @@ fun SuggestionScreen(controller: WindowController, onSupportedApps: () -> Unit) 
                     SuggestionSheet.HeadsetVolume -> {
                         Text("蓝牙耳机音量", style = MaterialTheme.typography.headlineSmall,
                             modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-                        val maxVolume = remember(context) {
-                            runCatching { context.getSystemService(AudioManager::class.java)
-                                ?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15 }
-                                .getOrDefault(15).coerceIn(1, 150)
-                        }
                         SettingsGroup {
-                            if (maxVolume > 1) {
-                                IconSliderRow("媒体音量上限", value = config.getInt("headset_volume_limit", 1).coerceIn(1, maxVolume),
-                                    range = 1..maxVolume, unit = " 档",
-                                    onCommit = { SuggestionStore.setHeadsetVolumeLimit(context, it) },
-                                    leading = { SuggestionIcon(R.drawable.ic_suggestion_headphones, bluetoothTone) })
-                            } else {
-                                SettingRow("媒体音量上限", "1 档")
-                            }
+                            IconSliderRow("耳机初始音量上限", value = config.getInt("headset_volume_percent", 10),
+                                range = 1..100, unit = "%",
+                                onCommit = { SuggestionStore.setHeadsetVolumePercent(context, it) },
+                                leading = { SuggestionIcon(R.drawable.ic_suggestion_headphones, bluetoothTone) })
                         }
                     }
                     SuggestionSheet.Otp -> {

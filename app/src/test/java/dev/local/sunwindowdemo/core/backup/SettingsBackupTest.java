@@ -119,6 +119,26 @@ public class SettingsBackupTest {
         assertEquals("[\"优惠\"]",prefs("sms_blocking").getString("sim1_keywords",""));assertFalse(prefs("corner").getBoolean("enabled",true));
     }
 
+    @Test public void headsetPercentageAndLegacyBackupsRestoreTheirUnits(){
+        var audio=app.getSystemService(android.media.AudioManager.class);
+        org.robolectric.Shadows.shadowOf(audio).setStreamMaxVolume(15);
+        prefs("suggestions").edit().putInt("headset_volume_percent",75).commit();
+        SettingsBackup.restore(context,SettingsBackup.parse(value("suggestions","headset_volume_limit","3")));
+        var legacy=dev.local.sunwindowdemo.features.suggestions.SuggestionStore.read(context);
+        assertEquals(3,legacy.getInt("headset_volume_limit"));
+        assertEquals(20,legacy.getInt("headset_volume_percent"));
+        dev.local.sunwindowdemo.features.suggestions.SuggestionStore.setHeadsetVolumePercent(context,40);
+        byte[] exported=SettingsBackup.export(context);
+        assertFalse(new String(exported,StandardCharsets.UTF_8).contains("headset_volume_limit"));
+        prefs("suggestions").edit().remove("headset_volume_percent").putInt("headset_volume_limit",2).commit();
+        SettingsBackup.restore(context,SettingsBackup.parse(exported));
+        var percent=dev.local.sunwindowdemo.features.suggestions.SuggestionStore.read(context);
+        assertEquals(40,percent.getInt("headset_volume_percent"));
+        assertFalse(percent.containsKey("headset_volume_limit"));
+        for(int invalid:new int[]{0,101})assertThrows(IllegalArgumentException.class,
+                ()->SettingsBackup.parse(value("suggestions","headset_volume_percent",Integer.toString(invalid))));
+    }
+
     @Test public void structuredRulesOrderedListsLegacyNumbersAndMigrationRoundTrip(){
         String rules="{\"example.one\":{\"mode\":\"STRICT\",\"batch\":\"FREEZE\",\"processes\":{\"example.one:worker\":\"TRIM\"},\"keep_active\":true,\"protect_background\":true}}";
         String locks="{\"example.one\":{\"delay\":30,\"budget\":15,\"period\":60},\"example.two\":false}";

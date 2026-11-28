@@ -36,6 +36,7 @@ final class BluetoothHeadsetVolume implements AutoCloseable {
     private final Set<Integer> handled = new HashSet<>();
     private final Runnable apply = this::applyToHeadset;
     private int limit;
+    private int legacyLimit;
     private int routedId = -1;
     private boolean callbackRegistered;
     private Object routeListener;
@@ -61,11 +62,13 @@ final class BluetoothHeadsetVolume implements AutoCloseable {
         worker.post(this::observe);
     }
 
-    void configure(int newLimit) {
-        if (newLimit < 0 || newLimit > 150) throw new IllegalArgumentException("headset volume limit");
+    void configure(int newLimit, int newLegacyLimit) {
+        if (newLimit < 0 || newLimit > 100 || newLegacyLimit < 0 || newLegacyLimit > 150)
+            throw new IllegalArgumentException("headset volume limit");
         worker.post(() -> {
-            if (limit == newLimit) return;
+            if (limit == newLimit && legacyLimit == newLegacyLimit) return;
             limit = newLimit;
+            legacyLimit = newLegacyLimit;
             schedule();
         });
     }
@@ -118,7 +121,10 @@ final class BluetoothHeadsetVolume implements AutoCloseable {
                 publish(null);
             }
             if (route == null || handled.contains(id) || !isHeadset(route)) return;
-            int target = Math.min(limit, audio.getStreamMaxVolume(STREAM));
+            int max = audio.getStreamMaxVolume(STREAM);
+            if (max < 1) return;
+            // Round down to avoid exceeding the percentage cap; retain a non-muted minimum.
+            int target = legacyLimit > 0 ? Math.min(legacyLimit, max) : Math.max(1, max * limit / 100);
             if (target < 1 || target < audio.getStreamMinVolume(STREAM)) return;
             int previous = audio.getStreamVolume(STREAM);
             boolean muted = audio.isStreamMute(STREAM) || previous == 0;
@@ -128,7 +134,7 @@ final class BluetoothHeadsetVolume implements AutoCloseable {
                 audio.setStreamVolume(STREAM, target, 0);
                 worker.postDelayed(() -> confirmVolume(id, previous), 200);
             } else {
-                publish(new Hint(muted ? "蓝牙耳机媒体已静音" : "蓝牙耳机媒体音量 " + previous + " 档", false));
+                publish(new Hint(muted ? "蓝牙耳机媒体已静音" : "蓝牙耳机媒体音量 " + percentage(previous), false));
             }
             handled.add(id);
         } catch (RuntimeException | LinkageError unavailable) {
@@ -146,11 +152,15 @@ final class BluetoothHeadsetVolume implements AutoCloseable {
                 publish(new Hint("蓝牙耳机媒体已静音", false));
             } else {
                 boolean reduced = current < previous;
-                publish(new Hint((reduced ? "蓝牙耳机媒体音量已降至 " : "蓝牙耳机媒体音量 ") + current + " 档", reduced));
+                publish(new Hint((reduced ? "蓝牙耳机媒体音量已降至 " : "蓝牙耳机媒体音量 ") + percentage(current), reduced));
             }
         } catch (RuntimeException | LinkageError unavailable) {
             Log.i("NativeComplements", "SUGGESTIONS_HEADSET_VOLUME_CHECK_UNAVAILABLE");
         }
+    }
+
+    private String percentage(int value) {
+        return Math.max(0, Math.min(100, Math.round(value * 100f / Math.max(1, audio.getStreamMaxVolume(STREAM))))) + "%";
     }
 
     private boolean isHeadset(AudioDeviceInfo device) {

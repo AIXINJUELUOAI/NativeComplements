@@ -192,14 +192,14 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     private void configureHeadsetVolume() {
         if (!enabled("headset_volume")) {
             clearHeadsetVolume();
-            if (headsetVolume != null) headsetVolume.configure(0);
+            if (headsetVolume != null) headsetVolume.configure(0, 0);
             return;
         }
         try {
             if (headsetVolume == null && audio != null) {
                 headsetVolume = new BluetoothHeadsetVolume(context, audio, main, this::offerHeadsetVolume);
             }
-            if (headsetVolume != null) headsetVolume.configure(settings.getInt("headset_volume_limit", 1));
+            if (headsetVolume != null) headsetVolume.configure(settings.getInt("headset_volume_percent", 10), settings.getInt("headset_volume_limit", 0));
         } catch (RuntimeException unavailable) {
             status("HEADSET_VOLUME_UNAVAILABLE");
         }
