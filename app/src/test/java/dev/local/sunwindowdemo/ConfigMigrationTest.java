@@ -38,6 +38,26 @@ public class ConfigMigrationTest {
         assertEquals(expected,prefs.getBoolean("longBackWindow",!expected));
     }
 
+    @Test public void readingAnOldListCannotOverwriteANewerShortcutCommit(){
+        Config writer=new Config(context);
+        for(String old:new String[]{"[\"example.old\"]","[\"example.old\",\"obsolete:key\"]"}){
+            prefs.edit().putString("targets",old).commit();
+            var intercept=new java.util.concurrent.atomic.AtomicBoolean(true);
+            SharedPreferences racing=(SharedPreferences)Proxy.newProxyInstance(getClass().getClassLoader(),
+                    new Class<?>[]{SharedPreferences.class},(proxy,method,args)->{
+                Object read=method.invoke(prefs,args);
+                if(method.getName().equals("getString")&&"targets".equals(args[0])&&intercept.getAndSet(false))
+                    writer.targets(java.util.List.of("quick:wifi"),java.util.List.of("Wi-Fi"));
+                return read;
+            });
+            Config reader=new Config(new ContextWrapper(context){
+                @Override public SharedPreferences getSharedPreferences(String name,int mode){return racing;}
+            });
+            reader.targets();
+            assertEquals(java.util.List.of("quick:wifi"),writer.targets());
+            assertEquals("Wi-Fi",writer.targetLabels().get("quick:wifi"));
+        }
+    }
     @Test public void freshEmptyInstallDefaultsOffAndStaysOffAfterOtherSettingsAppear(){
         assertMigrated(false);
         assertEquals(Map.of("longBackWindow",false,"enabled",false),prefs.getAll());

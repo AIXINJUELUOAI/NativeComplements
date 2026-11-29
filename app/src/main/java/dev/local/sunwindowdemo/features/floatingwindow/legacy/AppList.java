@@ -71,7 +71,7 @@ public final class AppList {
         Panel panel=view instanceof Tabs tabs?tabs.apps:(Panel)view;
         int first=panel.list.getFirstVisiblePosition();View top=panel.list.getChildAt(0);int offset=top==null?0:top.getTop();
         panel.apps=List.copyOf(apps);
-        panel.appRows.clear();for(AppCatalog.App app:apps)panel.appRows.add(ShortcutTarget.app(panel.c,app));
+        panel.appRows.clear();for(AppCatalog.App app:apps)if(Rules.validPackage(app.pkg))panel.appRows.add(ShortcutTarget.app(panel.c,app));
         panel.chosen.replaceAll(target->{ShortcutTarget updated=ShortcutTarget.fromKey(panel.c,target.key(),apps);return updated!=null?updated:target;});
         panel.renderSelected();panel.refreshRows();panel.list.setSelectionFromTop(first,offset);
     }
@@ -302,7 +302,7 @@ public final class AppList {
             if(!page)setBackground(round(container,28));
             setClipToOutline(!page);setClipToPadding(false);setOnClickListener(v->{});
             setNestedScrollingEnabled(colors!=null);
-            for(AppCatalog.App app:apps)appRows.add(ShortcutTarget.app(c,app));
+            for(AppCatalog.App app:apps)if(Rules.validPackage(app.pkg))appRows.add(ShortcutTarget.app(c,app));
             for(ShortcutTarget item:initial)if(item!=null&&ShortcutTarget.validKey(item.key())&&selectedIndex(item.key())<0&&chosen.size()<Config.MAX_TARGETS)chosen.add(item);
             header=new LinearLayout(c);header.setOrientation(VERTICAL);
             manage=button("管理",this::toggleEditing);manage.setBackground(null);manage.setTextColor(text);manage.setIncludeFontPadding(false);manage.setGravity(Gravity.CENTER_VERTICAL|Gravity.RIGHT);

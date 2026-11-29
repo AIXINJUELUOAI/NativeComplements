@@ -18,8 +18,15 @@ public final class ConfigProvider extends ContentProvider {
         } catch(android.content.pm.PackageManager.NameNotFoundException e){throw new SecurityException(e);}
         if("targets".equals(method)){
             ArrayList<String> keys=extras==null?null:extras.getStringArrayList("targets");
-            new Config(getContext()).targets(keys,extras==null?null:extras.getStringArrayList("labels"));
-            changed(getContext());Bundle saved=new Bundle();saved.putBoolean("saved",true);return saved;
+            ArrayList<String> labels=extras==null?null:extras.getStringArrayList("labels");
+            long identity=Binder.clearCallingIdentity();
+            try {
+                new Config(getContext()).targets(keys,labels);
+                // The authoritative commit succeeded even if SystemUI cannot receive the refresh.
+                try { changed(getContext()); }
+                catch(RuntimeException failure){android.util.Log.w("NativeComplements","SETTINGS_NOTIFY_FAILED "+failure.getClass().getSimpleName());}
+                Bundle saved=new Bundle();saved.putBoolean("saved",true);return saved;
+            } finally { Binder.restoreCallingIdentity(identity); }
         }
         if(!"read".equals(method))throw new IllegalArgumentException("method");
         new Config(getContext()); // Migrate before exporting, even if the manager has not opened yet.

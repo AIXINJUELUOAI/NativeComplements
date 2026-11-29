@@ -9,6 +9,7 @@ import java.util.Set;
 
 public final class Config {
     static final int MAX_TARGETS=12;
+    private static final Object shortcutLock=new Object();
     static final int DEFAULT_WINDOW_DIM=20;
     public static final String HOST_PREFERENCES=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.hostPreferences();
     final SharedPreferences prefs;
@@ -65,16 +66,19 @@ public final class Config {
         return new ArrayList<>(unique);
     }
     public List<String> targets() {
-        if(!prefs.contains("targets"))return apps();
+        String stored=prefs.getString("targets",null);
+        if(stored==null)return apps();
         Set<String> unique=new LinkedHashSet<>();
-        try{org.json.JSONArray array=new org.json.JSONArray(prefs.getString("targets","[]"));
+        try{org.json.JSONArray array=new org.json.JSONArray(stored);
             for(int n=0;n<array.length()&&unique.size()<MAX_TARGETS;n++){
                 String key=array.optString(n,"");if(ShortcutTarget.validKey(key))unique.add(key);
             }
         }catch(org.json.JSONException ignored){}
         List<String> result=new ArrayList<>(unique);
         String clean=new org.json.JSONArray(result).toString();
-        if(hostPreferences==null&&!clean.equals(prefs.getString("targets","[]"))){
+        if(hostPreferences==null&&!clean.equals(stored))synchronized(shortcutLock){
+            // A manager read may overlap a SystemUI provider write on another thread.
+            if(!stored.equals(prefs.getString("targets",null)))return result;
             org.json.JSONObject labels=new org.json.JSONObject();
             try{org.json.JSONObject old=new org.json.JSONObject(prefs.getString("targetLabels","{}"));
                 for(String key:result)labels.put(key,old.optString(key,""));
@@ -105,14 +109,16 @@ public final class Config {
         return labels;
     }
     void targets(List<String> keys,List<String> names) {
-        if(names==null&&keys!=null){
-            java.util.Map<String,String> previous=targetLabels();names=new ArrayList<>();
-            for(String key:keys)names.add(previous.getOrDefault(key,""));
+        synchronized(shortcutLock){
+            if(names==null&&keys!=null){
+                java.util.Map<String,String> previous=targetLabels();names=new ArrayList<>();
+                for(String key:keys)names.add(previous.getOrDefault(key,""));
+            }
+            org.json.JSONObject labels=validateTargets(keys,names);
+            List<String> packages=new ArrayList<>();for(String key:keys)if(Rules.validPackage(key))packages.add(key);
+            if(!prefs.edit().putString("targets",new org.json.JSONArray(keys).toString())
+                .putString("apps",String.join(",",packages)).putString("targetLabels",labels.toString()).commit())throw new IllegalStateException("shortcut save failed");
         }
-        org.json.JSONObject labels=validateTargets(keys,names);
-        List<String> packages=new ArrayList<>();for(String key:keys)if(Rules.validPackage(key))packages.add(key);
-        if(!prefs.edit().putString("targets",new org.json.JSONArray(keys).toString())
-            .putString("apps",String.join(",",packages)).putString("targetLabels",labels.toString()).commit())throw new IllegalStateException("shortcut save failed");
     }
     void apps(List<String> apps) { targets(apps); }
     Set<String> blocked() { return new LinkedHashSet<>(prefs.getStringSet("blocked", Set.of())); }

@@ -276,10 +276,13 @@ class QuickFunctionsTest {
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("快捷应用与功能"))
         compose.onNodeWithText("快捷应用与功能").performClick()
         compose.onNodeWithContentDescription("跳转到J").assertDoesNotExist()
-        compose.onNodeWithText("甲应用").performScrollTo()
+        // The new picker indexes this independent list on Dispatchers.Default.
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("甲应用").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("甲应用"))
         compose.onNodeWithContentDescription("甲应用", useUnmergedTree = true).assertIsOff().performClick()
         compose.onNodeWithContentDescription("甲应用，点击移除，长按拖动调整顺序").assertIsDisplayed()
-        compose.onNodeWithText("乙应用").performScrollTo()
+        compose.onNode(hasScrollToNodeAction() and hasAnyDescendant(hasText("添加应用")))
+            .performScrollToNode(hasContentDescription("乙应用"))
         compose.onNodeWithContentDescription("乙应用", useUnmergedTree = true).assertIsOff().performClick()
         val alpha = compose.onNodeWithContentDescription("甲应用，点击移除，长按拖动调整顺序")
         val beta = compose.onNodeWithContentDescription("乙应用，点击移除，长按拖动调整顺序")

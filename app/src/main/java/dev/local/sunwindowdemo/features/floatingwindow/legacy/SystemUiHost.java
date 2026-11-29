@@ -16,6 +16,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 public final class SystemUiHost extends ContextWrapper implements ComponentCallbacks {
     static final int OVERLAY_TYPE=2017;
@@ -314,13 +315,16 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private final SharedPreferences.OnSharedPreferenceChangeListener prefListener=(p,k)->{main.removeCallbacks(reload);main.post(reload);};
     private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
         public void onReceive(Context c,Intent i){
+            if(Intent.ACTION_USER_UNLOCKED.equals(i.getAction())){loadApps();loadSettings();return;}
             if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){resumePoll();return;}
             navigationBlockUntil=0;cancelOpenWait();hideFan();hidePanel();removeHot();if(controls!=null)hideControls();refresh();Wire.send(SystemUiHost.this,"STATUS");
             if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){main.removeCallbacks(poll);polling=false;}else resumePoll();
         }
     };
     private final BroadcastReceiver packageReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){dev.local.sunwindowdemo.core.LauncherTargets.invalidate();loadApps();}};
-    private int catalogGeneration;
+    private int catalogGeneration,catalogFailures;
+    private boolean catalogLoading;
+    private final Runnable reloadCatalog=this::loadApps;
     private final Runnable iconsReloaded=()->main.post(()->{if(!cleaned)loadApps();});
     private void initialize() {
         cleaned=false;connected=true;live=this;
@@ -339,6 +343,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         Wire.send(this,"STATUS");
         config.prefs.registerOnSharedPreferenceChangeListener(prefListener);
         IntentFilter screen=new IntentFilter(Intent.ACTION_SCREEN_OFF);screen.addAction(Intent.ACTION_USER_PRESENT);screen.addAction(Intent.ACTION_SCREEN_ON);
+        screen.addAction(Intent.ACTION_USER_UNLOCKED);
         registerReceiver(screenReceiver,screen,Context.RECEIVER_NOT_EXPORTED);
         IntentFilter pkgs=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);pkgs.addAction(Intent.ACTION_PACKAGE_REMOVED);pkgs.addAction(Intent.ACTION_PACKAGE_CHANGED);pkgs.addDataScheme("package");
         registerReceiver(packageReceiver,pkgs,Context.RECEIVER_NOT_EXPORTED);
@@ -350,17 +355,34 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         loadApps();loadSettings();resumePoll();
     }
     private void loadApps() {
+        if(cleaned)return;
+        main.removeCallbacks(reloadCatalog);
         int generation=++catalogGeneration;
+        if(catalogLoading)return;
+        catalogLoading=true;
         new Thread(()->{
-            List<AppCatalog.App> apps=AppCatalog.load(this);
-            main.post(()->{
-                if(!connected||cleaned||generation!=catalogGeneration)return;all=apps;
-                if(menuContent!=null)AppList.updateApps(menuContent,apps);
-                if(fan!=null)fan.updateApps(apps);
-                if(openWaitIcon!=null)for(AppCatalog.App app:apps)if(app.pkg.equals(openWaitState.packageName())){openWaitIcon.setImageDrawable(app.icon);break;}
-                refresh();
-            });
+            try{
+                List<AppCatalog.App> apps=AppCatalog.load(this);
+                main.post(()->catalogLoaded(generation,apps,null));
+            }catch(RuntimeException|LinkageError failure){
+                main.post(()->catalogLoaded(generation,null,failure));
+            }
         },"window-app-catalog").start();
+    }
+    private void catalogLoaded(int generation,List<AppCatalog.App> apps,Throwable failure){
+        catalogLoading=false;
+        if(!connected||cleaned)return;
+        if(generation!=catalogGeneration){loadApps();return;}
+        if(failure!=null){
+            if(catalogFailures++==0)android.util.Log.w("NativeComplements","CATALOG_LOAD_FAILED "+failure.getClass().getSimpleName());
+            main.postDelayed(reloadCatalog,Math.min(60_000L,3000L<<Math.min(catalogFailures-1,5)));
+            return;
+        }
+        catalogFailures=0;all=apps;
+        if(menuContent!=null)AppList.updateApps(menuContent,apps);
+        if(fan!=null)fan.updateApps(apps);
+        if(openWaitIcon!=null)for(AppCatalog.App app:apps)if(app.pkg.equals(openWaitState.packageName())){openWaitIcon.setImageDrawable(app.icon);break;}
+        refresh();
     }
     private void updateOverlayPriority(){
         for(View overlay:new View[]{panel,openWait})if(overlay!=null&&overlay.getLayoutParams() instanceof WindowManager.LayoutParams p){
@@ -484,7 +506,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     private void showFan(boolean isRight,View hot) {
         if(panel!=null||openWait!=null||!allowed())return;
-        List<ShortcutTarget> selected=selectedTargets();
+        List<ShortcutTarget> selected=selectedTargets(false);
         List<ShortcutTarget> shortcuts=selected.subList(0,Math.min(config.fanCount(),selected.size()));
         dev.local.sunwindowdemo.features.diagnostics.Diagnostics.event(this,"systemui","fan_shown");
         fan=new FanView(this,shortcuts,isRight,dp(config.icon()),dp(config.radius()),bottom(),config.selectionDistance());lastSelection=-1;
@@ -539,10 +561,16 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             sendBroadcast(new Intent(state).setPackage(launcher),null,options);
         sendBroadcast(new Intent(state).setPackage(BackBridge.PACKAGE),null,options);
     }
-    private List<ShortcutTarget> selectedTargets(){
+    private List<ShortcutTarget> selectedTargets(boolean editingMenu){
         List<ShortcutTarget> selected=new ArrayList<>();
+        Map<String,String> labels=null;
         for(String key:config.targets()){
             ShortcutTarget target=ShortcutTarget.fromKey(this,key,all);
+            if(target==null&&editingMenu&&Rules.validPackage(key)){
+                // A temporarily missing launcher activity must survive editing other shortcuts.
+                if(labels==null)labels=config.targetLabels();
+                target=ShortcutTarget.app(this,new AppCatalog.App(key,labels.getOrDefault(key,key),getPackageManager().getDefaultActivityIcon()));
+            }
             if(target!=null)selected.add(target);
         }
         return selected;
@@ -551,15 +579,22 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         ArrayList<String> keys=new ArrayList<>(),labels=new ArrayList<>();for(ShortcutTarget target:targets){keys.add(target.key());labels.add(target.label.length()>200?target.label.substring(0,200):target.label);}
         View savingPanel=panel;
         settingsWorker.execute(()->{
-            try{Config.validateTargets(keys,labels);
+            try{
                 android.os.Bundle extras=new android.os.Bundle();extras.putStringArrayList("targets",keys);extras.putStringArrayList("labels",labels);
                 android.os.Bundle result=getContentResolver().call(android.net.Uri.parse("content://"+ConfigProvider.AUTHORITY),"targets",null,extras);
                 if(result==null||!result.getBoolean("saved"))throw new IllegalStateException("settings save");
-                android.os.Bundle snapshot=getContentResolver().call(android.net.Uri.parse("content://"+ConfigProvider.AUTHORITY),"read",null,null);
-                if(snapshot==null)throw new IllegalStateException("settings read after save");
-                ConfigProvider.copy(snapshot,config.prefs);
-                main.post(()->{if(!cleaned&&panel==savingPanel)done.accept(true);});
-            }catch(Exception e){main.post(()->{if(!cleaned&&panel==savingPanel){done.accept(false);}});}
+            }catch(RuntimeException failure){
+                android.util.Log.w("NativeComplements","SHORTCUT_SAVE_FAILED "+failure.getClass().getSimpleName());
+                main.post(()->{if(!cleaned&&panel==savingPanel)done.accept(false);});
+                return;
+            }
+            // Mirror only the three committed shortcut fields. The provider also notifies other readers.
+            try{config.targets(keys,labels);}
+            catch(RuntimeException failure){
+                android.util.Log.w("NativeComplements","SHORTCUT_CACHE_FAILED "+failure.getClass().getSimpleName());
+                main.post(()->{if(!cleaned)loadSettings();});
+            }
+            main.post(()->{if(!cleaned&&panel==savingPanel)done.accept(true);});
         });
     }
     private void showPanel() {
@@ -569,7 +604,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             @Override public boolean dispatchKeyEvent(KeyEvent e){if(e.getKeyCode()==KeyEvent.KEYCODE_BACK){if(e.getAction()==KeyEvent.ACTION_UP)backPanel();return true;}return super.dispatchKeyEvent(e);}
         };
         outside.setBackgroundColor(Color.TRANSPARENT);outside.setOnClickListener(v->hidePanel());
-        View content=AppList.create(this,all,selectedTargets(),target->{hidePanel();launch(target.key(),false);},this::saveTargets,
+        View content=AppList.create(this,all,selectedTargets(true),target->{hidePanel();launch(target.key(),false);},this::saveTargets,
             quick==null?List.of():quick.entries(),this::quickAction);menuContent=content;
         AppList.blur(content,config.menuBlur());
         content.setOnClickListener(v->{});

@@ -61,6 +61,55 @@ public class PersistenceFailureTest {
         @Override public int update(Uri u,ContentValues v,String s,String[] a){throw new UnsupportedOperationException();}
     }
 
+    @Test public void shortcutCommitSurvivesNotificationFailureAndNeedsNoFollowUpRead()throws Exception {
+        Context app=RuntimeEnvironment.getApplication();
+        var authority=new ConfigProvider();
+        Context manager=new ContextWrapper(app){
+            @Override public void sendBroadcast(Intent intent,String permission,Bundle options){throw new SecurityException("broadcast unavailable");}
+        };
+        ProviderInfo info=new ProviderInfo();info.authority=ConfigProvider.AUTHORITY;authority.attachInfo(manager,info);
+        AtomicInteger calls=new AtomicInteger();
+        register(ConfigProvider.AUTHORITY,new Provider(){
+            @Override public Bundle call(String method,String arg,Bundle extras){
+                calls.incrementAndGet();
+                if(!"targets".equals(method))throw new IllegalStateException("reads unavailable");
+                return authority.call(method,arg,extras);
+            }
+        },app);
+        var constructor=SystemUiHost.class.getDeclaredConstructor(Context.class);constructor.setAccessible(true);
+        var host=constructor.newInstance(app);
+        var cache=app.getSharedPreferences("shortcut-host",0);cache.edit().clear().putBoolean("doubleClose",true).commit();
+        var worker=(ExecutorService)ReflectionHelpers.getField(host,"settingsWorker");
+        try {
+            dev.local.sunwindowdemo.Config.hostPreferences=cache;
+            var local=new dev.local.sunwindowdemo.Config(app);
+            dev.local.sunwindowdemo.Config.hostPreferences=null;
+            ReflectionHelpers.setField(host,"config",local);
+            var missing="example.notlisted";
+            local.targets(java.util.List.of(missing),java.util.List.of("Saved label"));
+            var select=SystemUiHost.class.getDeclaredMethod("selectedTargets",boolean.class);select.setAccessible(true);
+            @SuppressWarnings("unchecked") var selected=(java.util.List<ShortcutTarget>)select.invoke(host,true);
+            assertEquals("Saved label",selected.get(0).label);
+            assertTrue(((java.util.List<?>)select.invoke(host,false)).isEmpty());
+            selected.add(ShortcutTarget.fromKey(app,"quick:wifi",java.util.List.of()));
+            AtomicBoolean saved=new AtomicBoolean();
+            var save=SystemUiHost.class.getDeclaredMethod("saveTargets",java.util.List.class,java.util.function.Consumer.class);
+            save.setAccessible(true);save.invoke(host,selected,(java.util.function.Consumer<Boolean>)saved::set);
+            worker.submit(()->{}).get(5,TimeUnit.SECONDS);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(saved.get());assertEquals(1,calls.get());
+            var expected=java.util.List.of(missing,"quick:wifi");
+            assertEquals(expected,local.targets());assertTrue(cache.getBoolean("doubleClose",false));
+            assertEquals(expected,new dev.local.sunwindowdemo.Config(manager).targets());
+            ShadowBinder.setCallingUid(android.os.Process.myUid()+100000);
+            assertThrows(SecurityException.class,()->authority.call("targets",null,new Bundle()));
+            assertEquals(expected,local.targets());
+        }finally {
+            ShadowBinder.setCallingUid(android.os.Process.myUid());
+            dev.local.sunwindowdemo.Config.hostPreferences=null;worker.shutdownNow();
+        }
+    }
+
     @Test public void historyCommitResultReachesProviderSavedFlag(){
         Context app=RuntimeEnvironment.getApplication();
         SharedPreferences real=BarrageStore.prefs(app);real.edit().clear().commit();
