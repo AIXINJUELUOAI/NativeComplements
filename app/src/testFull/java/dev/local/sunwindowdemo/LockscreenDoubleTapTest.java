@@ -16,6 +16,31 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=35)
 public class LockscreenDoubleTapTest {
+    interface Interaction {}
+    interface State {int getState();int getCurrentOrUpcomingState();boolean isDozing();boolean isDreaming();}
+    public static class Bouncer {
+        public boolean isBouncerShowing(){return false;}
+        public boolean isVisibleState(){return false;}
+    }
+    static class Controller implements State {
+        private final State mStatusBarStateController=this;
+        private final Bouncer mPrimaryBouncerInteractor=new Bouncer(),mAlternateBouncerInteractor=new Bouncer();
+        private boolean mExpandAnimationRunning,mTouchCancelled;
+        private int next=1;
+        Interaction handler(){return new Interaction(){@Override public String toString(){return Controller.this.toString();}};}
+        public int getState(){return 1;}public int getCurrentOrUpcomingState(){return next;}
+        public boolean isDozing(){return false;}public boolean isDreaming(){return false;}
+    }
+    static class Shade {private Interaction mInteractionEventHandler;}
+    @Test public void sourceInterfaceHandlerChecksItsRealOwnerAndUpcomingState()throws Exception {
+        var access=new LockscreenDoubleTap.KeyguardAccess(Shade.class,Controller.class);
+        var shade=new Shade();var controller=new Controller();
+        assertFalse(access.showing(shade));shade.mInteractionEventHandler=controller.handler();
+        assertTrue(access.showing(shade));controller.next=0;assertFalse(access.showing(shade));
+        controller.next=1;controller.mTouchCancelled=true;assertFalse(access.showing(shade));
+        shade.mInteractionEventHandler=new Interaction(){};assertFalse(access.showing(shade));
+    }
+
     @Test public void staleAndMissingSettingsNeverEnableSleep() {
         Bundle config = new Bundle();
         config.putBoolean("lockscreenDoubleTapSleep", true);
