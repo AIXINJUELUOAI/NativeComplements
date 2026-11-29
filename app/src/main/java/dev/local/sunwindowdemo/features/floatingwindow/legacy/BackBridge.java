@@ -31,7 +31,7 @@ public final class BackBridge extends XposedModule {
                     Object result=chain.proceed();Application app=(Application)chain.getArg(0);
                     if(PACKAGE.equals(app.getPackageName()))main.post(()->{
                         ProductFeatures.connectSystemUi(app,this::note);
-                        try{connect(app);}catch(Exception e){note("HOST_FAILED "+e);}
+                        connect(app);
                     });
                     return result;
                 });
@@ -145,8 +145,9 @@ public final class BackBridge extends XposedModule {
         note("EDGE_BACK_ADMISSION_CALLBACK_READY " + invoke.getDeclaringClass().getSimpleName());
     }
     private Runnable reconnect;
+    private int connectFailures;
     private synchronized void connect(Context c){
-        if(context!=null&&SystemUiHost.live!=null)return;
+        if(context!=null&&SystemUiHost.live!=null&&connectFailures==0)return;
         if(reconnect!=null){main.removeCallbacks(reconnect);reconnect=null;}
         Context app=c.getApplicationContext();
         try{
@@ -162,10 +163,11 @@ public final class BackBridge extends XposedModule {
             }
             SystemUiHost.start(app);
             if(SystemUiHost.live==null)throw new IllegalStateException("host initialization failed");
-            SystemUiHost.live.publish(true);note("BACK_CONNECTED");
-        }catch(RuntimeException failure){
-            note("BACK_CONNECT_RETRY "+failure.getClass().getSimpleName());
-            reconnect=()->connect(app);main.postDelayed(reconnect,3000);
+            SystemUiHost.live.publish(true);connectFailures=0;note("BACK_CONNECTED");
+        }catch(RuntimeException|LinkageError failure){
+            if(connectFailures++==0)note("BACK_CONNECT_RETRY "+failure.getClass().getSimpleName());
+            reconnect=()->connect(app);
+            main.postDelayed(reconnect,Math.min(60_000L,3000L<<Math.min(connectFailures-1,5)));
         }
     }
     private synchronized void configure(Intent i){

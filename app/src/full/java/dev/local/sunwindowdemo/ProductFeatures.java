@@ -33,14 +33,16 @@ final class ProductFeatures {
         BarrageHeadsUp.install(module,loader,note);
     }
     static void connectSystemUi(android.app.Application app,Consumer<String> note){
-        try{dev.local.sunwindowdemo.features.shade.LandscapeShade.connect(app);}
-        catch(RuntimeException unavailable){note.accept("SHADE_CONNECT_FAILED "+unavailable.getClass().getSimpleName());}
-        try{dev.local.sunwindowdemo.features.shade.StatusBarOffset.connect(app);}
-        catch(RuntimeException unavailable){note.accept("STATUS_BAR_CONNECT_FAILED "+unavailable.getClass().getSimpleName());}
-        dev.local.sunwindowdemo.features.shade.SignalDisplay.connect(app);
-        DesktopSleepHost.connect(app,note);
-        LockscreenDoubleTap.connect(app,note);
-        RotationSuggestion.connect(app);
+        connect("SHADE",()->dev.local.sunwindowdemo.features.shade.LandscapeShade.connect(app),note);
+        connect("STATUS_BAR",()->dev.local.sunwindowdemo.features.shade.StatusBarOffset.connect(app),note);
+        connect("SIGNAL",()->dev.local.sunwindowdemo.features.shade.SignalDisplay.connect(app),note);
+        connect("DESKTOP_SLEEP",()->DesktopSleepHost.connect(app,note),note);
+        connect("LOCKSCREEN_SLEEP",()->LockscreenDoubleTap.connect(app,note),note);
+        connect("ROTATION",()->RotationSuggestion.connect(app),note);
+    }
+    private static void connect(String feature,Runnable startup,Consumer<String> note){
+        try{startup.run();}
+        catch(RuntimeException|LinkageError unavailable){note.accept(feature+"_CONNECT_FAILED "+unavailable.getClass().getSimpleName());}
     }
     static void installLauncher(XposedModule module,ClassLoader loader,Consumer<String> note){
         dev.local.sunwindowdemo.features.minusone.LauncherMinusOne.install(module,loader,note);
@@ -119,13 +121,14 @@ final class ProductFeatures {
         private volatile dev.local.sunwindowdemo.features.edgetouch.EdgeTouchHost edgeTouch;
         FullHostExtras(Context context){this.context=context;}
         public void startCompanions(){
-            try{suggestions=new SuggestionHost(context.getApplicationContext());}catch(RuntimeException unavailable){android.util.Log.w("NativeComplements","SUGGESTIONS_HOST_UNAVAILABLE");}
-            edgeTouch=new dev.local.sunwindowdemo.features.edgetouch.EdgeTouchHost(context.getApplicationContext());
+            try{suggestions=new SuggestionHost(context.getApplicationContext());}catch(RuntimeException|LinkageError unavailable){android.util.Log.w("NativeComplements","SUGGESTIONS_HOST_UNAVAILABLE");}
+            try{edgeTouch=new dev.local.sunwindowdemo.features.edgetouch.EdgeTouchHost(context.getApplicationContext());}
+            catch(RuntimeException|LinkageError unavailable){android.util.Log.w("NativeComplements","EDGETOUCH_HOST_UNAVAILABLE",unavailable);}
         }
         public void startBarrage(){
-            try{barrage=new BarrageHost(context);}catch(RuntimeException unavailable){android.util.Log.w("NativeComplements","BARRAGE_HOST_UNAVAILABLE",unavailable);}
+            try{barrage=new BarrageHost(context);}catch(RuntimeException|LinkageError unavailable){android.util.Log.w("NativeComplements","BARRAGE_HOST_UNAVAILABLE",unavailable);}
             try{gameMode=new GameModeHost(context,pkg->{dev.local.sunwindowdemo.Wire.openApp(context,pkg,false);return kotlin.Unit.INSTANCE;},id->{quick(id);return kotlin.Unit.INSTANCE;});}
-            catch(RuntimeException unavailable){android.util.Log.w("NativeComplements","GAMEMODE_HOST_UNAVAILABLE",unavailable);}
+            catch(RuntimeException|LinkageError unavailable){android.util.Log.w("NativeComplements","GAMEMODE_HOST_UNAVAILABLE",unavailable);}
         }
         private void quick(String id){SystemUiHost host=SystemUiHost.live;if(host!=null)host.quickAction(id);}
         public void notification(NotificationListenerService source,StatusBarNotification notification){if(suggestions!=null)suggestions.notification(source,notification);if(barrage!=null)barrage.notification(notification);}
