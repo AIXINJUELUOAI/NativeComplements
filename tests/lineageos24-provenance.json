@@ -8,47 +8,72 @@
   },
   "frameworks_base": {
     "repository": "https://github.com/LineageOS/android_frameworks_base.git",
-    "commit": "5c6d4b35dc4a65cae62391fab5e64386738e6692",
-    "branch": "lineage-24.0"
+    "commit": "7d9b4820ef6ac0d72dfd1616094f53b18726e7fe",
+    "branch": "lineage-24.0",
+    "manifest_path": "frameworks/base",
+    "checkout": "frameworks_base"
   },
   "frameworks_native": {
     "repository": "https://github.com/LineageOS/android_frameworks_native.git",
-    "commit": "46018f54b42489de960c62c3db9de131abce43ea",
-    "branch": "lineage-24.0"
+    "commit": "a96adf2c6e62dbb22299cd83bbb9ea4bc569e985",
+    "branch": "lineage-24.0",
+    "manifest_path": "frameworks/native",
+    "checkout": "frameworks_native"
   },
   "frameworks_libs_systemui": {
     "repository": "https://github.com/LineageOS/android_frameworks_libs_systemui.git",
     "commit": "0e181d3d5dd8456ee158d9ac8725d9cd59fecd28",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "frameworks/libs/systemui",
+    "checkout": "frameworks_libs_systemui"
   },
   "launcher3": {
     "repository": "https://github.com/LineageOS/android_packages_apps_Launcher3.git",
-    "commit": "fd5398ae59ca898b7907a376df4bd293692ad0fe",
-    "branch": "lineage-24.0"
+    "commit": "3e0e4f1955992788768547ae2c4115537bc957a6",
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/apps/Launcher3",
+    "checkout": "Launcher3"
   },
   "telecomm": {
     "repository": "https://github.com/LineageOS/android_packages_services_Telecomm.git",
     "commit": "d75099ec2298dff41dd7607c667344990c52e044",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/services/Telecomm",
+    "checkout": "packages_services/Telecomm"
   },
   "telephony": {
     "repository": "https://github.com/LineageOS/android_frameworks_opt_telephony.git",
     "commit": "3e3411c08a55b32f42dd5d7cbcd10bc33c12f705",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "frameworks/opt/telephony",
+    "checkout": "frameworks_opt_telephony"
   },
   "telephony_app": {
     "repository": "https://github.com/LineageOS/android_packages_services_Telephony.git",
     "commit": "2d0e6fb0059b8c1cab748f6f04453c9955a14fe3",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/services/Telephony",
+    "checkout": "packages_services_Telephony"
   },
   "themepicker": {
     "repository": "https://github.com/LineageOS/android_packages_apps_ThemePicker.git",
     "commit": "d5a70ebd9cd04dd9e5a98a74efab4bea319248d9",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/apps/ThemePicker",
+    "checkout": "packages_apps_ThemePicker"
   },
   "wallpaperpicker2": {
     "repository": "https://github.com/LineageOS/android_packages_apps_WallpaperPicker2.git",
     "commit": "faf11f2e8e1e36b07e3163831d34190ab7187265",
-    "branch": "lineage-24.0"
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/apps/WallpaperPicker2",
+    "checkout": "packages_apps_WallpaperPicker2"
+  },
+  "settings": {
+    "repository": "https://github.com/LineageOS/android_packages_apps_Settings.git",
+    "branch": "lineage-24.0",
+    "manifest_path": "packages/apps/Settings",
+    "checkout": "packages_apps_Settings",
+    "commit": "36bc9693eeafa68dd303f47a1dd8ed3ca5aa1a76"
   }
 }

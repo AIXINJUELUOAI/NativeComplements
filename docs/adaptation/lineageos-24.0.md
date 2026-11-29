@@ -14,7 +14,7 @@
 
 | 范围 | 接入与保留边界 |
 |---|---|
-| 小窗 | 共用 FrameworkAccess、任务准入和恢复；参数布局按宿主真实方法解析，不复制引擎 |
+| 小窗 | 共用 FrameworkAccess、任务准入和恢复；参数布局按宿主真实方法解析。快捷入口按模块提交结果确认，缺失应用保留已存顺序，后端预检失败时释放已安装的子 Hook |
 | 返回／通知／截图 | 保留原生角落准入、通知正文原 PendingIntent、派发前回退与派发后不重发；字段／getter 仅局部解析，不恢复长侧滑 |
 | 桌面与图标 | getter、缓存参数及协变返回值局部解析，空白双击仍核真实桌面状态；不自动写 Minimal／ThemePreference |
 | 导航 | 保既有 SystemUI／Taskbar owner、显示器及原生手势边界，不恢复旧逐应用模板 |
@@ -23,9 +23,11 @@
 | 后台管理 | freezeBinder 参数按真实方法解析，返回值不算调用参数；WakeLock 仅保已确证单布尔 setter，未知不猜测 |
 | 暗处 AOD | mDozeHost 接口／实现按可赋值关系解析，保用户、系统 AOD、原生省电和接近保护；不丢已有接近事件回调 |
 | 来电／短信／边缘 | 共用规则与原生执行；电话作用域仅短信使用，不扩大 Provider 或输入过滤授权 |
+| 锁屏与弹幕 | 锁屏验证实际触摸处理器、当前与即将进入的状态及指纹区域。弹幕按宿主的决策类型和构造顺序创建替换结果，保留原生全屏意图。 |
+| 显示与音量 | 悬浮通话沿用前台窗口刷新率投票。手动峰值亮度与分应用音量沿用 dada、API 37 门限。亮度服从原生 HDR、剩余时长、省电和温控，音量接入原生面板与侧栏。 |
 
 ## 资料与验证
 
-[固定来源清单](<../../tests/lineageos24-provenance.json>)及[源码合同检查](<../../tests/verify_lineageos24.py>)引用官方 `lineage-24.0` 的 framework、SystemUI、Launcher3、Telecomm、Telephony 与 ThemePicker。检查需要仓库外固定源码；缺少资料输出 **SKIP**，不记通过。
+[固定来源清单](<../../tests/lineageos24-provenance.json>)及[源码合同检查](<../../tests/verify_lineageos24.py>)引用官方 `lineage-24.0` 的 framework、SystemUI、Launcher3、Settings、Telecomm、Telephony 与主题选择器。检查需要仓库外固定源码；缺少资料输出 **SKIP**，不记通过。
 
 源码目标、主机回归、R8／签名检查与设备效果分别判断，不凭方法存在或构建成功宣称全部适配。未随仓库提供的设备材料不作验收依据，也不要求补材料才允许使用。当前入口见[接入索引](<README.md>)；历史由 [Git 提交](https://github.com/AIXINJUELUOAI/NativeComplements/commits/main) 保留，不在此复制合并过程或逐轮回执。不自动安装、重启、改 LSPosed 或设备设置。

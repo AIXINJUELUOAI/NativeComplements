@@ -10,7 +10,9 @@ import json
 import re
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT.parent / "域外源码库" / "LineageOS-24.0"
@@ -22,24 +24,22 @@ def fail(message: str) -> None:
     raise AssertionError(message)
 
 
+@lru_cache(maxsize=None)
 def text(relative: str) -> str:
     path = SOURCE / relative
     if path.is_file():
         return path.read_text(encoding="utf-8", errors="replace")
-    for prefix in ("frameworks_base", "frameworks_libs_systemui", "Launcher3",
-                   "packages_services/Telecomm", "packages_apps_ThemePicker",
-                   "packages_apps_WallpaperPicker2", "frameworks_opt_telephony",
-                   "packages_services_Telephony"):
-        if relative.startswith(prefix + "/"):
-            repo = SOURCE / prefix
-            inner = relative[len(prefix) + 1:]
-            try:
-                return subprocess.check_output(
-                    ["git", "-C", str(repo), "show", f"HEAD:{inner}"],
-                    text=True, stderr=subprocess.DEVNULL,
-                )
-            except (OSError, subprocess.CalledProcessError):
-                break
+    for repo in (path, *path.parents):
+        if not (repo / ".git").exists():
+            continue
+        inner = path.relative_to(repo)
+        try:
+            return subprocess.check_output(
+                ["git", "-C", str(repo), "show", f"HEAD:{inner.as_posix()}"],
+                text=True, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            break
     fail(f"missing LineageOS source: {relative}")
 
 
@@ -53,64 +53,38 @@ def has_not(relative: str, pattern: str, label: str) -> None:
         fail(f"{label}: {relative} unexpectedly matches /{pattern}/")
 
 
-def commit(relative: str) -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "-C", str(SOURCE / relative), "rev-parse", "HEAD"],
-            text=True, stderr=subprocess.DEVNULL,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        return ""
-
-
-def repo_head(key: str) -> str:
-    if key == "manifest":
-        try:
-            return subprocess.check_output(
-                ["git", "-C", str(MANIFEST), "rev-parse", "HEAD"],
-                text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-        except (OSError, subprocess.CalledProcessError):
-            return ""
-    return commit({
-        "frameworks_base": "frameworks_base",
-        "frameworks_native": "frameworks_native",
-        "frameworks_libs_systemui": "frameworks_libs_systemui",
-        "launcher3": "Launcher3",
-        "telecomm": "packages_services/Telecomm",
-        "telephony": "frameworks_opt_telephony",
-        "telephony_app": "packages_services_Telephony",
-        "themepicker": "packages_apps_ThemePicker",
-        "wallpaperpicker2": "packages_apps_WallpaperPicker2",
-    }.get(key, key))
-
-
 def main() -> None:
-    if not SOURCE.is_dir():
-        print(f"SKIP: LineageOS source not present at {SOURCE}")
-        return
     data = json.loads(PROVENANCE.read_text(encoding="utf-8"))
-    manifest_file = MANIFEST / "default.xml"
-    if not manifest_file.is_file():
-        fail("missing official LineageOS manifest checkout")
-    manifest = manifest_file.read_text(encoding="utf-8")
-    if 'revision="refs/heads/lineage-24.0"' not in manifest:
-        fail("manifest is not pinned to lineage-24.0")
-    if 'path="packages/apps/Launcher3"' not in manifest:
-        fail("manifest does not contain Launcher3")
-    if 'path="packages/services/Telecomm"' not in manifest:
-        fail("manifest does not contain Telecomm")
-    if 'path="packages/apps/WallpaperPicker2"' not in manifest:
-        fail("manifest does not contain WallpaperPicker2")
-    for key, expected in data.items():
-        if key in {"distribution", "source_root"}:
+    pinned = {key: value for key, value in data.items() if isinstance(value, dict)}
+    checkouts = {key: (MANIFEST if key == "manifest" else SOURCE / spec["checkout"])
+                 for key, spec in pinned.items()}
+    missing = [str(path) for path in checkouts.values() if not (path / ".git").exists()]
+    if missing:
+        print("SKIP: missing official LineageOS checkout(s): " + ", ".join(missing))
+        return
+    for key, repo in checkouts.items():
+        actual = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        if actual != pinned[key]["commit"]:
+            fail(f"{key} commit changed: {actual} != {pinned[key]['commit']}")
+
+    manifest = ElementTree.parse(MANIFEST / "default.xml").getroot()
+    default = manifest.find("default")
+    remotes = {node.get("name"): node for node in manifest.findall("remote")}
+    projects = {node.get("path"): node for node in manifest.findall("project")}
+    for include in manifest.findall("include"):
+        fragment = ElementTree.parse(MANIFEST / include.attrib["name"]).getroot()
+        projects.update({node.get("path"): node for node in fragment.findall("project")})
+    for key, spec in pinned.items():
+        if key == "manifest":
             continue
-        if isinstance(expected, dict):
-            actual = repo_head(key)
-            if not actual:
-                fail(f"missing local checkout for {key}")
-            if actual != expected["commit"]:
-                fail(f"{key} commit changed: {actual} != {expected['commit']}")
+        project = projects.get(spec["manifest_path"])
+        if default is None or project is None:
+            fail(f"{key} is missing from the manifest")
+        remote = project.get("remote", default.get("remote"))
+        revision = project.get("revision") or remotes[remote].get("revision") or default.get("revision")
+        if (remote != "github" or revision != "refs/heads/" + spec["branch"]
+                or spec["repository"] != f"https://github.com/{project.get('name')}.git"):
+            fail(f"{key} upstream or branch differs from the manifest")
 
     # Framework/task/transition/lifecycle shapes used by WindowEngine and SunWindowModule.
     wm = "frameworks_base/services/core/java/com/android/server/wm"
@@ -351,8 +325,8 @@ def main() -> None:
     has("Launcher3/quickstep/src/com/android/quickstep/RecentsAnimationDeviceState.java",
         r"public NavBarPosition getNavBarPosition\(\)", "LOS native navigation axis")
     for edge in ("Left", "Right"):
-        has("Launcher3/quickstep/src/com/android/quickstep/util/NavBarPosition.java",
-            rf"public (?:final )?boolean is{edge}Edge\(\)", f"LOS {edge.lower()} navigation edge")
+        has("Launcher3/quickstep/src/com/android/quickstep/util/NavBarPosition.kt",
+            rf"val is{edge}Edge: Boolean", f"LOS {edge.lower()} navigation edge")
     has("Launcher3/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java",
         r"private View findWorkspaceView\(List<IBinder> launchCookies, TaskView sourceTaskView\)",
         "LOS swipe workspace view")
@@ -640,6 +614,67 @@ def main() -> None:
     has(f"{ui}/statusbar/pipeline/mobile/ui/binder/MobileIconBinder.kt",
         r"\): ModernStatusBarViewBinding", "LOS mobile binder return")
 
+    has(f"{ui}/statusbar/pipeline/mobile/ui/binder/MobileIconBinder.kt",
+        r"return object : ModernStatusBarViewBinding", "LOS mobile binding implementation")
+    shade = f"{ui}/shade/NotificationShadeWindowView"
+    has(shade + ".java", r"private InteractionEventHandler mInteractionEventHandler",
+        "LOS shade interaction handler interface")
+    has(shade + "Controller.java", r"setInteractionEventHandler\(new NotificationShadeWindowView.InteractionEventHandler",
+        "LOS shade controller owns the touch handler")
+    for member in ("mStatusBarStateController", "mPrimaryBouncerInteractor", "mAlternateBouncerInteractor",
+                   "mTouchCancelled", "mExpandAnimationRunning"):
+        has(shade + "Controller.java", rf"private (?:final )?\w+ {member}\b", f"LOS shade {member}")
+    has(f"{ui}/statusbar/StatusBarStateControllerImpl.java",
+        r"int getCurrentOrUpcomingState\(\)\s*\{\s*return mUpcomingState;", "LOS upcoming keyguard state")
+    decisions = f"{ui}/statusbar/notification/interruption/VisualInterruptionDecisionProviderImpl.kt"
+    has(decisions, r"class DecisionImpl\(override val shouldInterrupt: Boolean, override val logReason: String\)",
+        "LOS heads-up decision constructor")
+    for name in ("makeAndLogHeadsUpDecision", "makeUnloggedHeadsUpDecision"):
+        has(decisions, rf"override fun {name}\(entry: NotificationEntry\): Decision", f"LOS {name}")
+    for vote in ("Min", "Max"):
+        has(f"{wm}/RefreshRatePolicy.java", rf"float getPreferred{vote}RefreshRate\(WindowState w\)",
+            f"LOS floating call {vote} vote")
+    has(f"{wm}/RefreshRatePolicy.java", r"RefreshRateRange range = mNonHighRefreshRatePackages.get\(packageName\)",
+        "LOS floating call package range")
+    has("packages_apps_Settings/src/com/android/settings/applications/specialaccess/pictureinpicture/PictureInPictureSettings.java",
+        r"mIconDrawableFactory.getBadgedIcon\(appInfo, userId\)", "LOS Settings per-user icon call")
+    has("frameworks_base/core/java/android/util/IconDrawableFactory.java",
+        r"mPm.loadUnbadgedItemIcon\(itemInfo, appInfo\)", "LOS native unbadged icon before profile badge")
+    has("frameworks_base/packages/SettingsLib/src/com/android/settingslib/Utils.java",
+        r"appInfo.loadUnbadgedIcon\(context.getPackageManager\(\)\)", "LOS SettingsLib application icon artwork")
+
+    has(f"{wm}/ActivityRecord.java", r"boolean updateAndCheckVisibility\(boolean \w+, boolean \w+\)",
+        "LOS hidden-window visibility caller")
+    has(f"{wm}/ActivityTaskSupervisor.java",
+        r"int startActivityFromRecents\(int callingPid, int callingUid, int taskId,\s*SafeActivityOptions",
+        "LOS native recents task launch")
+    has(f"{wm}/SafeActivityOptions.java", r"ActivityOptions getOptions\(ActivityTaskSupervisor supervisor\)",
+        "LOS checked recents options")
+    has(f"{wm}/ActivityStartController.java",
+        r"void postStartActivityProcessingForLastStarter\(ActivityRecord r, int result,\s*Task", "LOS native task launch completion")
+    ops = "frameworks_base/services/core/java/com/android/server/appop"
+    has(f"{ops}/AppOpsUidStateTrackerImpl.java", r"int evalMode\(int uid, int code, int mode\)", "LOS UID mode evaluation")
+    has(f"{ops}/AppOpsService.java", r"int evaluateForegroundMode\(int uid, int op, int rawUidMode\)", "LOS foreground audio mode")
+    display = "frameworks_base/services/core/java/com/android/server/display"
+    has(f"{display}/DisplayPowerController.java", r"DisplayPowerController\(Context context, Injector injector,",
+        "LOS default display controller construction")
+    has(f"{display}/BrightnessRangeController.java", r"HighBrightnessModeController mHbmController;",
+        "LOS display HBM controller")
+    has(f"{display}/HighBrightnessModeController.java",
+        r"return !mIsHdrLayerPresent\s*&& \(mIsAutoBrightnessEnabled && mIsTimeAvailable && mIsInAllowedAmbientRange\s*&& !mIsBlockedByLowPowerMode\)",
+        "LOS native sunlight HBM gates")
+    volume = f"{ui}/volume/dialog"
+    has(f"{volume}/ui/binder/VolumeDialogViewBinder.kt",
+        r"fun CoroutineScope.bind\(dialog: Dialog, isVolumeDialogVertical: Boolean = true\)", "LOS side mixer entry")
+    has(f"{volume}/ui/viewmodel/VolumeDialogViewModel.kt", r"val touchableBoundsViews: MutableCollection<View>",
+        "LOS volume touchable bounds")
+    has(f"{volume}/VolumeDialog.kt", r"private val visibilityInteractor: VolumeDialogVisibilityInteractor",
+        "LOS volume dialog owner")
+    sheet = "frameworks_base/packages/SystemUI/compose/features/src/com/android/systemui/volume/panel/ui/composable/VolumePanelRoot.kt"
+    for name in ("Components", "BottomBar"):
+        has(sheet, rf"private fun VolumePanelComposeScope\.{name}\(\s*layout: ComponentsLayout,\s*modifier: Modifier = Modifier",
+            f"LOS volume sheet {name} parameters")
+
     # Signal stack and telephony callback classes.
     has(f"{ui}/statusbar/pipeline/shared/ui/composable/StackedMobileIcon.kt",
         r"fun StackedMobileIcon\(viewModel: StackedMobileIconViewModel, modifier: Modifier = Modifier\)",
@@ -806,7 +841,7 @@ def main() -> None:
     has(f"{telecom}/callfiltering/CallFilteringResult.java", r"public static Builder from\(", "LOS filtering builder.from")
 
     print("PASS: LineageOS 24.0 source contract "
-          "(framework/window, SystemUI, Launcher3/iconloader, Telecom, SMS/telephony); "
+          "(framework/window/display, SystemUI, Launcher3/iconloader, Settings, Telecom, SMS/telephony); "
           "static source only, no device behavior implied")
 
 
