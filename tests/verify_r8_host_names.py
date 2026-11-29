@@ -15,6 +15,12 @@ REQUIRED = {
     (PREFIX + "features/navbar/NavbarHost;", "install"): {
         "com.android.systemui.navigationbar.views.NavigationBar", "android.view.InsetsFrameProvider",
         "getBarLayoutParamsForRotation", "onInit", "draw", "callApplicationOnCreate", "IMMERSIVE_PREFLIGHT_READY"},
+    (PREFIX + "features/navbar/NavbarShadeVisibility;", "<init>"): {
+        "TYPE_NOTIFICATION_SHADE", "config_navBarInteractionMode", "mSourceConsumers", "getControl",
+        "getType", "getInsetsHint", "getAnimationType", "applyRequestedVisibilityAndPositionToControl"},
+    (PREFIX + "features/navbar/NavbarShadeVisibility;", "install"): {
+        "android.view.InsetsController", "android.view.inputmethod.ImeTracker$Token",
+        "android.view.InsetsSourceConsumer", "applyAnimation"},
     (PREFIX + "features/navbar/NavbarTaskbarHost;", "<init>"): {
         "context", "mIsDestroyed", "mDragLayer", "mWindowManager", "mWindowLayoutParams",
         "mBackgroundRenderer", "mControllers", "navbarButtonsViewController", "mTaskbarTransitions",

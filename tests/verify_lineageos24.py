@@ -176,6 +176,51 @@ def main() -> None:
         r"private void repositionNavigationBar\(int", "LOS navbar reposition")
     has(f"{ui}/navigationbar/views/NavigationBarTransitions.java",
         r"class NavigationBarTransitions extends BarTransitions", "LOS navbar transitions")
+    view = "frameworks_base/core/java/android/view"
+    has(f"{ui}/shade/ShadeWindowLayoutParams.kt", r"LayoutParams\.TYPE_NOTIFICATION_SHADE,",
+        "LOS keyguard window type")
+    has(f"{ui}/statusbar/phone/StatusBarKeyguardViewManager.java",
+        r"mNotificationShadeWindowController\.getWindowRootView\(\)\.getWindowInsetsController\(\)"
+        r"\s*\.hide\(navigationBars\(\)\)", "LOS legacy keyguard navigation request")
+    has(f"{ui}/scene/ui/viewmodel/SceneContainerViewModel.kt",
+        r"sceneKey == Scenes\.Lockscreen && !aodOrDozing\).*?"
+        r"windowInsetsController\.hide\(WindowInsetsCompat\.Type\.navigationBars\(\)\)",
+        "LOS Scene keyguard navigation request")
+    has(f"{wm}/DisplayPolicy.java",
+        r"void calculateInsetsFrame\(Rect inOutFrame, Insets insetsSize\).*?"
+        r"insetsSize\.bottom != 0\).*?else \{\s*inOutFrame\.setEmpty\(\);",
+        "LOS zero-size provider has an empty frame")
+    has(f"{wm}/InsetsSourceProvider.java",
+        r"mInsetsHint = mSource\.calculateInsets\(bounds, bounds, true", "LOS provider animation hint")
+    has(f"{view}/InsetsSource.java", r"if \(Insets\.NONE\.equals\(insets\)\) \{\s*return SIDE_NONE;",
+        "LOS zero-size inset side")
+    has(f"{view}/InsetsAnimationControlImpl.java",
+        r"side = InsetsSource\.getInsetSide\(control\.getInsetsHint\(\)\);\s*"
+        r"if \(side == SIDE_NONE && control\.getType\(\) == WindowInsets\.Type\.ime\(\)\)",
+        "LOS zero-hint animation side assignment")
+    has_not(f"{view}/InsetsAnimationControlImpl.java", r"updateLeashesForSide\(SIDE_NONE,",
+            "LOS default runner still omits zero-side surfaces")
+    has(f"{view}/InsetsController.java",
+        r"void applyAnimation\(@InsetsType final int types, boolean show, boolean skipsCallbacks,"
+        r"\s*@Nullable ImeTracker\.Token statsToken\).*?"
+        r"applyAnimation\(types, show, skipsAnim, skipsCallbacks, statsToken\);",
+        "LOS default navigation animation caller")
+    has(f"{view}/InsetsController.java",
+        r"void applyAnimation\(@InsetsType final int types, boolean show,\s*boolean skipsAnim,"
+        r" boolean skipsCallbacks, @Nullable ImeTracker\.Token statsToken\).*?"
+        r"null /\* frame \*/, null /\* bounds \*/", "LOS default hint-based animation")
+    has(f"{view}/InsetsController.java", r"SparseArray<InsetsSourceConsumer> mSourceConsumers =",
+        "LOS active inset consumers")
+    has(f"{view}/InsetsController.java", r"public int getAnimationType\(@InsetsType int type\)",
+        "LOS active animation type")
+    has(f"{view}/InsetsSourceConsumer.java",
+        r"boolean isRequestedVisible\(\) \{\s*return \(mController\.getRequestedVisibleTypes\(\) & getType\(\)\) != 0;",
+        "LOS consumer uses the owning window's current visibility request")
+    has(f"{view}/InsetsSourceConsumer.java",
+        r"void applyRequestedVisibilityAndPositionToControl\(\).*?mSourceControl\.getLeash\(\);"
+        r"\s*if \(leash == null\) \{\s*return;.*?boolean visible = isRequestedVisible\(\);"
+        r".*?mSurfaceParamsApplier\.applySurfaceParams\(.*?\.withVisibility\(visible\)",
+        "LOS consumer applies the current request to its owned surface")
     has("frameworks_base/telephony/java/android/telephony/TelephonyManager.java",
         r"public void registerTelephonyCallback\(\s*@NonNull @CallbackExecutor Executor executor,"
         r"\s*@NonNull TelephonyCallback callback\)", "LOS TelephonyManager.registerTelephonyCallback")

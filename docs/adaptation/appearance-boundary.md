@@ -11,6 +11,7 @@
 | 链路 | 维护合同 |
 |---|---|
 | 导航栏／Taskbar | [NavbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarHost.java>)与[NavbarTaskbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarTaskbarHost.java>)只对默认显示器、手势导航、存活的准确 owner 生效。原生先建参数，再清 navigationBars provider 尺寸；不改 IME overrides、手势 source、窗口几何、触区或 pill 明暗。仅所属背景 draw 临时空 clip，原 draw／动画照常，finally 恢复 Canvas |
+| 锁屏导航显隐 | LOS 24.0 的通知面板窗口决定 AOD、唤醒和认证时的导航可见性。开启沉浸后，SystemUI 在该窗口发起默认显隐时，将已请求的状态同步到零占位导航栏的原生控制表面。开关首次读到开启时也核对当前窗口，以覆盖桌面先接管导航栏的情况 |
 | 导航关闭 | main 调原生方法重建当前及四旋转参数，不用已修改尺寸恢复；Taskbar 仅向已附着的同 owner WM／root 提交重算参数，不写原生缓存。字段／方法及必要 caller deopt 预检失败撤销本后端；不能由共享 Launcher 包名推定任意 Taskbar ABI 已支持 |
 | 横屏双栏 | [LandscapeShade](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/LandscapeShade.java>)按真实 legacy／Hydrated 目标安装，只在开启、横屏且至少 600dp 覆盖。不强开 Scene、不改 DPI；native panel 更新顺序保留 |
 | Compose QS | [ComposeShadeLayout](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/ComposeShadeLayout.java>)按 repository 实际字段或 getter 选择接入，保留 Pixel 字段／emit 路径；LOS getter 按真实 repository 的 Resources 身份及精确求值调用栈，仅覆盖两项 bool 资源的本次求值，不把 suspend collect 的 ThreadLocal 当作异步作用域。原生配置 callback 为必要条件，关闭时刷新恢复；不写原生 Flow／readonly StateFlow／MutableState，不强开 Scene／Dual 或固定磁贴列数 |

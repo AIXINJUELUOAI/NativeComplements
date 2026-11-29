@@ -13,6 +13,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.view.Display;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import io.github.libxposed.api.*;
 import java.lang.reflect.Field;
@@ -33,6 +34,7 @@ final class NavbarHost {
     private Handler reader;
     private Application application;
     private XposedModule module;
+    private NavbarShadeVisibility shadeVisibility;
     private boolean enabled, observing;
     private final Runnable reload = this::readSettings;
     private final Runnable refresh = this::refreshBars;
@@ -94,6 +96,7 @@ final class NavbarHost {
                 host.connect((Application) chain.getArg(0));
                 return result;
             }));
+            host.shadeVisibility = NavbarShadeVisibility.install(module, loader, host, hooks);
             log(module, "IMMERSIVE_HOOK_READY hooks=" + hooks.size(), null);
             return host;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -187,6 +190,17 @@ final class NavbarHost {
         enabled = desired;
         log(module, "IMMERSIVE_APPLY enabled=" + enabled + " bars=" + bars.size(), null);
         refreshBars();
+        // Launcher can already own a zero-sized source when SystemUI receives its first snapshot.
+        if (desired) syncShadeVisibility(null);
+    }
+
+    void syncShadeVisibility(WindowInsetsController requestingController) {
+        if (!enabled || shadeVisibility == null || Looper.myLooper() != Looper.getMainLooper()) return;
+        try {
+            shadeVisibility.sync(requestingController);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            log(module, "IMMERSIVE_SHADE_SYNC_UNAVAILABLE", error);
+        }
     }
 
     private void refreshBars() {
