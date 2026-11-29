@@ -14,7 +14,9 @@ import android.util.Log;
 import android.view.Display;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedInterface;
+import java.util.ArrayList;
 import java.util.function.Consumer;
+import dev.local.sunwindowdemo.core.ReflectiveAccess;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
@@ -29,11 +31,22 @@ public final class ManualHbmModule {
     private boolean receiversRegistered;
     private Method updateHbmMode;
     private Method updatePowerState;
-    private Method supportsHbm;
-    private Field hbmEnabled;
-    private Field automatic;
-    private Field timeAvailable;
-    private Field lowPower;
+    private NativeHbm nativeHbm;
+
+    record NativeHbm(Method supports, Field enabled, Field automatic, Field timeAvailable, Field lowPower, Field hdr) {
+        static NativeHbm resolve(Class<?> type) throws ReflectiveOperationException {
+            return new NativeHbm(method(type, "deviceSupportsHbm", boolean.class),
+                    flag(type, "mHbmControllerIsEnabled"), flag(type, "mIsAutoBrightnessEnabled"),
+                    flag(type, "mIsTimeAvailable"), flag(type, "mIsBlockedByLowPowerMode"), flag(type, "mIsHdrLayerPresent"));
+        }
+        boolean available(Object controller) throws ReflectiveOperationException {
+            return enabled.getBoolean(controller) && Boolean.TRUE.equals(supports.invoke(controller));
+        }
+        boolean allowsManual(Object controller) throws ReflectiveOperationException {
+            return available(controller) && !automatic.getBoolean(controller) && !hdr.getBoolean(controller)
+                    && timeAvailable.getBoolean(controller) && !lowPower.getBoolean(controller);
+        }
+    }
 
     private ManualHbmModule() {}
 
@@ -44,39 +57,39 @@ public final class ManualHbmModule {
     }
 
     private void installHooks(XposedModule module, ClassLoader loader, Consumer<String> note) {
+        var hooks = new ArrayList<XposedInterface.HookHandle>();
         try {
             Class<?> dpc = Class.forName("com.android.server.display.DisplayPowerController", false, loader);
-            Field id = dpc.getField("mDisplayId");
-            Field context = dpc.getField("mContext");
-            Field handler = dpc.getField("mHandler");
-            Field range = dpc.getField("mBrightnessRangeController");
-            Field controller = range.getType().getField("mHbmController");
+            Field id = ReflectiveAccess.field(dpc, "mDisplayId");
+            Field context = ReflectiveAccess.field(dpc, "mContext");
+            Field handler = ReflectiveAccess.field(dpc, "mHandler");
+            Field range = ReflectiveAccess.field(dpc, "mBrightnessRangeController");
+            Field controller = ReflectiveAccess.field(range.getType(), "mHbmController");
             Class<?> hbm = controller.getType();
-
-            Method allowed = hbm.getMethod("isHbmCurrentlyAllowed");
-            updateHbmMode = hbm.getMethod("updateHbmMode");
-            updatePowerState = dpc.getMethod("sendUpdatePowerState");
-            supportsHbm = hbm.getMethod("deviceSupportsHbm");
-            hbmEnabled = hbm.getField("mHbmControllerIsEnabled");
-            automatic = hbm.getField("mIsAutoBrightnessEnabled");
-            timeAvailable = hbm.getField("mIsTimeAvailable");
-            lowPower = hbm.getField("mIsBlockedByLowPowerMode");
+            if (id.getType() != int.class || !Context.class.isAssignableFrom(context.getType())
+                    || !Handler.class.isAssignableFrom(handler.getType())) throw new NoSuchFieldException("display owner");
+            Method allowed = method(hbm, "isHbmCurrentlyAllowed", boolean.class);
+            updateHbmMode = method(hbm, "updateHbmMode", void.class);
+            updatePowerState = method(dpc, "sendUpdatePowerState", void.class);
+            nativeHbm = NativeHbm.resolve(hbm);
+            for (Method caller : new Method[]{method(hbm, "getCurrentBrightnessMax", float.class),
+                    method(hbm, "calculateHighBrightnessMode", int.class),
+                    method(range.getType(), "getCurrentBrightnessMax", float.class)}) {
+                if (!module.deoptimize(caller)) throw new IllegalStateException("HBM caller deoptimize");
+            }
 
             // Preserve the native mode calculation and change only the manual eligibility gate.
-            module.hook(allowed).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(allowed).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 boolean original = (Boolean) chain.proceed();
                 if (original) return true;
                 DisplaySession session = display;
                 return session != null && chain.getThisObject() == session.hbm()
                         && SystemClock.elapsedRealtime() < expiresAt
                         && nativeEligibility(session);
-            });
-            module.deoptimize(hbm.getMethod("getCurrentBrightnessMax"));
-            module.deoptimize(hbm.getMethod("calculateHighBrightnessMode"));
-            module.deoptimize(range.getType().getMethod("getCurrentBrightnessMax"));
+            }));
 
-            for (var constructor : dpc.getConstructors()) {
-                module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            for (var constructor : dpc.getDeclaredConstructors()) {
+                hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Object result = chain.proceed();
                     try {
                         Object instance = chain.getThisObject();
@@ -91,12 +104,27 @@ public final class ManualHbmModule {
                         Log.w(TAG, "Could not attach default display", error);
                     }
                     return result;
-                });
+                }));
             }
             note.accept("MANUAL_HBM_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException | LinkageError ignored) {}
             note.accept("MANUAL_HBM_UNAVAILABLE " + error.getClass().getSimpleName());
         }
+    }
+
+    private static Field flag(Class<?> owner, String name) throws NoSuchFieldException {
+        Field flag = ReflectiveAccess.field(owner, name);
+        if (flag.getType() != boolean.class || java.lang.reflect.Modifier.isStatic(flag.getModifiers()))
+            throw new NoSuchFieldException(name);
+        return flag;
+    }
+
+    private static Method method(Class<?> owner, String name, Class<?> result) throws NoSuchMethodException {
+        Method method = ReflectiveAccess.method(owner, name);
+        if (method.getReturnType() != result || java.lang.reflect.Modifier.isStatic(method.getModifiers()))
+            throw new NoSuchMethodException(name);
+        return method;
     }
 
     private void connect(Object dpc, Object hbm, Context context, Handler handler) {
@@ -163,8 +191,7 @@ public final class ManualHbmModule {
 
     private int availability(DisplaySession session) {
         try {
-            if (!Boolean.TRUE.equals(supportsHbm.invoke(session.hbm()))
-                    || !hbmEnabled.getBoolean(session.hbm())) return HbmControl.UNAVAILABLE;
+            if (!nativeHbm.available(session.hbm())) return HbmControl.UNAVAILABLE;
             int mode = Settings.System.getInt(session.context().getContentResolver(),
                     Settings.System.SCREEN_BRIGHTNESS_MODE,
                     Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
@@ -182,11 +209,8 @@ public final class ManualHbmModule {
 
     private boolean nativeEligibility(DisplaySession session) {
         try {
-            return hbmEnabled.getBoolean(session.hbm())
-                    && !automatic.getBoolean(session.hbm())
-                    && timeAvailable.getBoolean(session.hbm())
-                    && !lowPower.getBoolean(session.hbm());
-        } catch (IllegalAccessException | RuntimeException ignored) {
+            return nativeHbm.allowsManual(session.hbm());
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
             return false;
         }
     }
