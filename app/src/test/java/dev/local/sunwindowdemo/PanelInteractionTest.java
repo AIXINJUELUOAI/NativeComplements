@@ -82,6 +82,29 @@ public class PanelInteractionTest {
         assertTrue(sections[0]>=1);
         ListView list=(ListView)field(panel,"list");assertEquals(0,list.getPaddingRight());
     }
+    @Test public void slowIndexDragKeepsTheSameAlphabetAndRemainsVisibleAtTheTop()throws Exception {
+        List<AppCatalog.App> catalog=new ArrayList<>();
+        for(char c='A';c<='Z';c++)catalog.add(new AppCatalog.App("example.app"+c,""+c,null));
+        View menu=AppList.create(context,catalog,List.of(),t->{},(v,done)->done.accept(true),List.of(),id->{});
+        layoutMenu(menu);
+        Object panel=field(menu,"apps");
+        ListView list=(ListView)field(panel,"list");
+        View index=(View)field(panel,"index");
+        var listener=(android.widget.AbsListView.OnScrollListener)org.robolectric.util.ReflectionHelpers.getField(list,"mOnScrollListener");
+        index.layout(0,0,32,190);
+        listener.onScrollStateChanged(list,android.widget.AbsListView.OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);
+        int step=(Integer)field(index,"labelStep");assertTrue(step>1);
+        touch(index,MotionEvent.ACTION_DOWN,10,90);
+        index.layout(0,0,32,400);
+        listener.onScrollStateChanged(list,android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE);
+        listener.onScroll(list,0,6,26);
+        touch(index,MotionEvent.ACTION_MOVE,10,1);
+        assertEquals(View.VISIBLE,index.getVisibility());assertEquals(step,field(index,"labelStep"));
+        assertEquals(0,field(index,"active"));assertEquals(View.VISIBLE,((View)field(panel,"bubble")).getVisibility());
+        touch(index,MotionEvent.ACTION_CANCEL,10,1);
+        assertEquals(View.GONE,((View)field(panel,"bubble")).getVisibility());
+    }
+
     @Test public void mixedSelectionCapsAtTwelveAndThreeRows() throws Exception {
         List<AppCatalog.App> apps=new ArrayList<>();
         List<ShortcutTarget> selected=new ArrayList<>();

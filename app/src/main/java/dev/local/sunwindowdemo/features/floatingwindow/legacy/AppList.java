@@ -365,25 +365,40 @@ public final class AppList {
             FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(dp(40),dp(40),Gravity.TOP|Gravity.RIGHT);bp.rightMargin=dp(32);body.addView(bubble,bp);
             index=new IndexBar(c);index.setVisibility(INVISIBLE);index.setBackground(round((container&0x00ffffff)|0xe6000000,13));body.addView(index,new FrameLayout.LayoutParams(dp(26),-1,Gravity.RIGHT));
             list.setOnScrollListener(new AbsListView.OnScrollListener(){
-                public void onScrollStateChanged(AbsListView v,int state){scrolling=state!=SCROLL_STATE_IDLE;updateIndex();}
-                public void onScroll(AbsListView v,int first,int count,int total){updateIndex();if(getVisibility()==VISIBLE)setSelectedCollapsed(first>0);}
+                public void onScrollStateChanged(AbsListView v,int state){
+                    scrolling=state!=SCROLL_STATE_IDLE;updateIndex();
+                    if(!scrolling)updateAppHeader(v.getFirstVisiblePosition());
+                }
+                public void onScroll(AbsListView v,int first,int count,int total){updateIndex();updateAppHeader(first);}
             });
             renderSelected();refreshRows();
         }
         int dp(float n){return Math.round(n*c.getResources().getDisplayMetrics().density);}
         int appTileHeight(){return page?96:compact?66:72;}
         int sectionHeight(){return compact?22:26;}
+        void updateAppHeader(int first){
+            if(getVisibility()!=VISIBLE||indexTouching)return;
+            if(first>0)setSelectedCollapsed(true);
+            else if(!scrolling&&!list.canScrollVertically(-1))setSelectedCollapsed(false);
+        }
         void updateIndex(){
             if(index==null)return;
-            boolean scrolled=list.getFirstVisiblePosition()>0
-                || (!sharedHeader&&selectedScroll.getTop()+divider.getBottom()<=list.getPaddingTop());
             main.removeCallbacks(hideIndex);
-            if(rows.isEmpty()||!scrolled){index.animate().cancel();index.setVisibility(INVISIBLE);bubble.setVisibility(GONE);}
-            else if(scrolling||indexTouching){index.animate().cancel();index.setAlpha(1);index.setVisibility(VISIBLE);}
-            else if(index.getVisibility()==VISIBLE)main.postDelayed(hideIndex,650);
+            if(rows.isEmpty()){
+                index.animate().cancel();index.setVisibility(INVISIBLE);bubble.setVisibility(GONE);
+            }else if(scrolling||indexTouching){
+                // Keep the alphabet stable until this gesture and its fling have finished.
+                if(index.getVisibility()!=VISIBLE){
+                    index.labelStep=Math.max(1,(int)Math.ceil(dp(10)*ALPHABET.length()/(float)Math.max(1,index.getHeight())));
+                    index.setVisibility(VISIBLE);
+                }
+                index.animate().cancel();index.setAlpha(1f);
+            }else if(index.getVisibility()==VISIBLE)main.postDelayed(hideIndex,650);
         }
         void hideIndex(){
-            if(!scrolling&&!indexTouching)index.animate().alpha(0).setDuration(140).withEndAction(()->index.setVisibility(INVISIBLE)).start();
+            if(!scrolling&&!indexTouching)index.animate().alpha(0).setDuration(140).withEndAction(()->{
+                if(!scrolling&&!indexTouching)index.setVisibility(INVISIBLE);
+            }).start();
         }
         int color(int attr,int fallback){
             return themeColor(c,attr,fallback);
@@ -402,7 +417,7 @@ public final class AppList {
             if(page||!sharedHeader||selectedCollapsed==value||selectedScroll==null)return;
             selectedCollapsed=value;
             int current=selectedScroll.getHeight();
-            if(selectedAnimator!=null)selectedAnimator.cancel();
+            cancelSelectedAnimation();
             int width=selectedScroll.getWidth()>0?selectedScroll.getWidth():header.getWidth();
             selectedScroll.measure(View.MeasureSpec.makeMeasureSpec(Math.max(1,width),View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED));
@@ -421,8 +436,12 @@ public final class AppList {
             });
             selectedAnimator.start();
         }
+        void cancelSelectedAnimation(){
+            if(selectedAnimator==null)return;
+            selectedAnimator.removeAllListeners();selectedAnimator.cancel();selectedAnimator=null;
+        }
         void resetSelectedHeight(){
-            if(selectedAnimator!=null)selectedAnimator.cancel();
+            cancelSelectedAnimation();
             ViewGroup.LayoutParams params=selectedScroll.getLayoutParams();
             if(params!=null){params.height=selectedCollapsed?0:ViewGroup.LayoutParams.WRAP_CONTENT;selectedScroll.setLayoutParams(params);}
             selectedScroll.setAlpha(selectedCollapsed?0f:1f);
@@ -567,33 +586,49 @@ public final class AppList {
             }
             adapter.notifyDataSetChanged();boolean noRows=rows.isEmpty();
             empty.setText("暂无可启动的应用");
-            empty.setVisibility(noRows?VISIBLE:GONE);list.setVisibility(VISIBLE);updateIndex();bubble.setVisibility(GONE);
+            empty.setVisibility(noRows?VISIBLE:GONE);list.setVisibility(VISIBLE);index.lastPosition=-1;
+            updateIndex();if(!indexTouching)bubble.setVisibility(GONE);
         }
         @Override protected void onDetachedFromWindow(){disposed=true;main.removeCallbacksAndMessages(null);resetSelectedHeight();super.onDetachedFromWindow();}
 
         final class IndexBar extends View {
             final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-            int active=-1;
-            IndexBar(Context context){super(context);setContentDescription("按字母滑动定位，中文应用按拼音分组");setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+            int active=-1,labelStep=1,lastPosition=-1;
+            IndexBar(Context context){
+                super(context);setContentDescription("按字母滑动定位，中文应用按拼音分组");setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+                paint.setTextAlign(Paint.Align.CENTER);paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            }
             @Override protected void onDraw(Canvas canvas){
                 super.onDraw(canvas);float row=getHeight()/(float)ALPHABET.length();
-                paint.setTextAlign(Paint.Align.CENTER);paint.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));paint.setTextSize(Math.min(dp(11),Math.max(dp(6),row*.8f)));
-                int step=Math.max(1,(int)Math.ceil(dp(10)/Math.max(1,row)));
-                for(int i=0;i<ALPHABET.length();i++)if(i%step==0||i==ALPHABET.length()-1||i==active){
-                    paint.setColor(i==active?accent:secondary);Paint.FontMetrics fm=paint.getFontMetrics();
-                    canvas.drawText(ALPHABET.substring(i,i+1),getWidth()/2f,row*(i+.5f)-(fm.ascent+fm.descent)/2,paint);
+                paint.setTextSize(Math.min(dp(11),Math.max(dp(6),row*.8f)));
+                float baselineOffset=(paint.ascent()+paint.descent())/2f;
+                for(int i=0;i<ALPHABET.length();i++)if(i%labelStep==0||i==ALPHABET.length()-1){
+                    paint.setColor(i==active?accent:secondary);
+                    canvas.drawText(ALPHABET,i,i+1,getWidth()/2f,row*(i+.5f)-baselineOffset,paint);
                 }
             }
             @Override public boolean onTouchEvent(MotionEvent event){
                 int action=event.getActionMasked();
                 if(action==MotionEvent.ACTION_DOWN||action==MotionEvent.ACTION_MOVE){
-                    indexTouching=true;main.removeCallbacks(hideIndex);getParent().requestDisallowInterceptTouchEvent(true);active=Math.max(0,Math.min(26,(int)(event.getY()/Math.max(1,getHeight())*27)));
+                    if(!indexTouching){
+                        indexTouching=true;updateIndex();getParent().requestDisallowInterceptTouchEvent(true);
+                        if(selectedAnimator!=null)selectedAnimator.pause();
+                    }
+                    int letterAtTouch=Math.max(0,Math.min(ALPHABET.length()-1,(int)(event.getY()/Math.max(1,getHeight())*ALPHABET.length())));
+                    if(active!=letterAtTouch){
+                        active=letterAtTouch;bubble.setText(ALPHABET.substring(active,active+1));invalidate();
+                    }
                     int position=-1;for(int letter=active;letter<sectionPositions.length;letter++)if(sectionPositions[letter]>=0){position=sectionPositions[letter];break;}
                     if(position<0)for(int letter=active-1;letter>=0;letter--)if(sectionPositions[letter]>=0){position=sectionPositions[letter];break;}
-                    if(position>=0)list.setSelectionFromTop(position,0);
-                    bubble.setText(ALPHABET.substring(active,active+1));FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)bubble.getLayoutParams();p.topMargin=Math.max(0,Math.min(body.getHeight()-dp(40),(int)event.getY()-dp(20)));bubble.setLayoutParams(p);bubble.setVisibility(VISIBLE);invalidate();return true;
+                    if(position>=0&&position!=lastPosition){lastPosition=position;list.setSelectionFromTop(position,0);}
+                    bubble.setTranslationY(Math.max(0,Math.min(body.getHeight()-dp(40),event.getY()-dp(20))));
+                    bubble.setVisibility(VISIBLE);return true;
                 }
-                if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){getParent().requestDisallowInterceptTouchEvent(false);indexTouching=false;active=-1;bubble.setVisibility(GONE);invalidate();updateIndex();return true;}
+                if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL){
+                    getParent().requestDisallowInterceptTouchEvent(false);indexTouching=false;active=-1;lastPosition=-1;
+                    if(selectedAnimator!=null&&selectedAnimator.isPaused())selectedAnimator.resume();
+                    bubble.setVisibility(GONE);invalidate();updateAppHeader(list.getFirstVisiblePosition());updateIndex();return true;
+                }
                 return true;
             }
         }
