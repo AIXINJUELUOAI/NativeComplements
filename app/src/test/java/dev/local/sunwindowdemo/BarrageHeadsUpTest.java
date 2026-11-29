@@ -24,7 +24,14 @@ public class BarrageHeadsUpTest {
     }
     private BarrageHeadsUp.Targets targets()throws Exception{
         return new BarrageHeadsUp.Targets(null,null,Entry.class.getField("mSbn"),Decision.class.getField("shouldInterrupt"),
-            Decision.class.getConstructor(String.class,boolean.class),List.of());
+            BarrageHeadsUp.DecisionFactory.resolve(Decision.class),List.of());
+    }
+    public record SourceDecision(boolean shouldInterrupt,String logReason) {}
+    @Test public void sourceConstructorReceivesVerdictFirstAndForeignVerdictsStayNative()throws Exception{
+        var suppressed=(SourceDecision)BarrageHeadsUp.DecisionFactory.resolve(SourceDecision.class).suppressed();
+        assertFalse(suppressed.shouldInterrupt());assertEquals("barrage",suppressed.logReason());
+        Object other=new Object();
+        assertSame(other,BarrageHeadsUp.replace(targets(),entry(),other,sbn->{throw new AssertionError();}));
     }
     private Entry entry(){
         Entry e=new Entry();e.mSbn=new StatusBarNotification("example.chat","example.chat",1,null,12345,0,0,new Notification(),Process.myUserHandle(),100);return e;
