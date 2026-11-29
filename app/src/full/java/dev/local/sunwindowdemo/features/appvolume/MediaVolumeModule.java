@@ -16,6 +16,8 @@ import java.util.function.Consumer;
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import dev.local.sunwindowdemo.core.ReflectiveAccess;
 import java.util.Collection;
 import java.lang.reflect.Proxy;
 
@@ -47,8 +49,8 @@ public final class MediaVolumeModule {
             Class<?> modifier = Class.forName("androidx.compose.ui.Modifier", false, loader);
             Class<?> composer = Class.forName("androidx.compose.runtime.Composer", false, loader);
             Class<?> function = Class.forName("kotlin.jvm.functions.Function1", false, loader);
-            Method components = root.getMethod("Components", scope, layout, modifier, composer, int.class);
-            Method bottomBar = root.getMethod("BottomBar", scope, layout, modifier, composer, int.class);
+            Method components = section(root, "Components", scope, layout, modifier, composer);
+            Method bottomBar = section(root, "BottomBar", scope, layout, modifier, composer);
             Class<?> views = Class.forName("androidx.compose.ui.viewinterop.AndroidView_androidKt", false, loader);
             Method androidView = views.getMethod("AndroidView", function, modifier, function,
                     composer, int.class, int.class);
@@ -95,14 +97,28 @@ public final class MediaVolumeModule {
         }
     }
 
+    static Method section(Class<?> root, String name, Class<?> scope, Class<?> layout, Class<?> modifier,
+                          Class<?> composer) throws NoSuchMethodException {
+        Method target;
+        try {
+            target = root.getDeclaredMethod(name, scope, layout, modifier, composer, int.class, int.class);
+        } catch (NoSuchMethodException optimized) {
+            target = root.getDeclaredMethod(name, scope, layout, modifier, composer, int.class);
+        }
+        if (!Modifier.isStatic(target.getModifiers()) || target.getReturnType() != void.class)
+            throw new NoSuchMethodException(name);
+        target.setAccessible(true);
+        return target;
+    }
+
     private void installSideMixer(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> binder = Class.forName("com.android.systemui.volume.dialog.ui.binder.VolumeDialogViewBinder",
                 false, loader);
         Class<?> coroutineScope = Class.forName("kotlinx.coroutines.CoroutineScope", false, loader);
-        var viewModel = binder.getField("viewModel");
-        var touchable = viewModel.getType().getField("touchableBoundsViews");
+        var viewModel = ReflectiveAccess.field(binder, "viewModel");
+        var touchable = ReflectiveAccess.field(viewModel.getType(), "touchableBoundsViews");
         Class<?> dialogClass = Class.forName("com.android.systemui.volume.dialog.VolumeDialog", false, loader);
-        var visibility = dialogClass.getField("visibilityInteractor");
+        var visibility = ReflectiveAccess.field(dialogClass, "visibilityInteractor");
         Method resetTimeout = visibility.getType().getMethod("resetDismissTimeout");
         Class<?> params = Class.forName("androidx.constraintlayout.widget.ConstraintLayout$LayoutParams",
                 false, loader);
@@ -110,8 +126,10 @@ public final class MediaVolumeModule {
         var topToTop = params.getField("topToTop");
         var bottomToBottom = params.getField("bottomToBottom");
         var endToStart = params.getField("endToStart");
-        var vertical = dialogClass.getField("isVolumeDialogVertical");
+        var vertical = ReflectiveAccess.field(dialogClass, "isVolumeDialogVertical");
 
+        if (vertical.getType() != boolean.class || !Collection.class.isAssignableFrom(touchable.getType())
+                || resetTimeout.getReturnType() != void.class) throw new NoSuchFieldException("volume dialog");
         module.hook(binder.getMethod("bind", coroutineScope, Dialog.class, boolean.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
             Dialog dialog = (Dialog) chain.getArg(1);
             try {
@@ -143,10 +161,12 @@ public final class MediaVolumeModule {
                         layout.setMarginEnd(mixer.gap());
                         // ConstraintLayout resolves end-to-start to the inside edge in either layout direction.
                         if (rtl) mixer.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-                        root.addView(mixer, layout);
                         @SuppressWarnings("unchecked")
                         Collection<View> bounds = (Collection<View>) touchable.get(viewModel.get(chain.getThisObject()));
-                        mixer.setTouchableBounds(bounds);
+                        if (bounds != null) {
+                            mixer.setTouchableBounds(bounds);
+                            root.addView(mixer, layout);
+                        }
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException error) {
