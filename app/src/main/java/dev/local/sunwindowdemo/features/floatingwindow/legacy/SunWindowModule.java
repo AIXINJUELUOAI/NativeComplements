@@ -53,8 +53,8 @@ public final class SunWindowModule extends XposedModule {
         try {
             FrameworkAccess a = new FrameworkAccess(p.getClassLoader());
             WindowEngine engine = new WindowEngine(a, this::note);
-            engine.installCleanupGuard(this, p.getClassLoader());
-            WindowContinuation.install(this,a,engine,this::note);
+            engine.installCleanupGuard(this, p.getClassLoader(),handles);
+            WindowContinuation.install(this,a,engine,handles,this::note);
             audioBridge=WindowAudioContinuation.install(this,a,handles,this::note);
             engine.audioContinuation(audioBridge);
             handles.add(hook(a.systemReady).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
@@ -176,7 +176,7 @@ public final class SunWindowModule extends XposedModule {
                     a.method(a.activity,"makeActiveIfNeeded",a.activity),
                     a.method(a.activity,"shouldResumeActivity",a.activity),
                     a.method(a.activity,"relaunchActivityLocked",boolean.class,int.class)})
-                    note("MINI_LIFECYCLE_DEOPT method="+caller.getName()+" result="+deoptimize(caller));
+                    if(!deoptimize(caller))throw new IllegalStateException("mini lifecycle deopt "+caller.getName());
                 handles.addAll(lifecycleHooks);note("MINI_LIFECYCLE_READY resumeAndPause=true taskFocus=false");
             }catch(Throwable e){
                 for(XposedInterface.HookHandle handle:lifecycleHooks)try{handle.unhook();}catch(Throwable ignored){}
@@ -269,7 +269,7 @@ public final class SunWindowModule extends XposedModule {
                     engine.trace.resumed(token);engine.appResumed(token);return result;
                 }));
             }catch(Exception e){note("ACTIVITY_RESUME_OBSERVER_UNAVAILABLE "+FrameworkAccess.reason(e));}
-            ShareWindow.install(this,a,engine,this::note);
+            ShareWindow.install(this,a,engine,handles,this::note);
             // Target Android 17 signature, checked against the connected device's
             // services.jar. Configure related tasks before handleStartResult requests Shell playback; preserve flags.
             Class<?> starter=Class.forName("com.android.server.wm.ActivityStarter",false,p.getClassLoader());
@@ -326,13 +326,13 @@ public final class SunWindowModule extends XposedModule {
                         return result;
                     }finally{engine.activityStartResult(ticket,success);}
                 }));
-            engine.preflightReady();
             // WMS.main runs before AudioService: observe AAudio gains from player birth, not a guessed late baseline.
             handles.addAll(WindowAudio.install(this,p.getClassLoader(),this::note));
+            engine.preflightReady();
             note("HOOKS_READY count="+handles.size()+" version="+BuildConfig.VERSION_NAME+"; system scopes only");
         } catch (Throwable e) {
-            if(audioBridge!=null)audioBridge.close();
-            for (XposedInterface.HookHandle h : handles) try { h.unhook(); } catch (Throwable ignored) { }
+            if(audioBridge!=null)try{audioBridge.close();}catch(Throwable cleanup){e.addSuppressed(cleanup);}
+            for (int i=handles.size()-1;i>=0;i--) try { handles.get(i).unhook(); } catch (Throwable ignored) { }
             note("DISABLED signature-preflight " + FrameworkAccess.reason(e));
         }
     }

@@ -12,6 +12,7 @@ import android.view.Choreographer;
 import android.view.animation.PathInterpolator;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.function.Consumer;
 import org.json.*;
 
@@ -33,9 +34,10 @@ final class WindowEngine {
     private Choreographer frames,swipeFrames;
     private WindowAudio audio;
     private TaskCleanupGuard cleanup;
-    void installCleanupGuard(io.github.libxposed.api.XposedModule module,ClassLoader loader){
+    void installCleanupGuard(io.github.libxposed.api.XposedModule module,ClassLoader loader,
+                             List<io.github.libxposed.api.XposedInterface.HookHandle> handles){
         TaskCleanupGuard guard=new TaskCleanupGuard(log);
-        if(guard.install(module,loader))cleanup=guard;
+        if(guard.install(module,loader,handles))cleanup=guard;
     }
     private boolean visibleResumeReady;
     void visibleResumeReady(){visibleResumeReady=true;}

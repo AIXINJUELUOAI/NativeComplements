@@ -49,7 +49,8 @@ final class WindowContinuation {
             }
         }
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
+    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,
+                        List<XposedInterface.HookHandle> installed,Consumer<String> log){
         List<XposedInterface.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> fragment=Class.forName("com.android.server.wm.TaskFragment",false,a.task.getClassLoader());
@@ -72,7 +73,9 @@ final class WindowContinuation {
                 boolean nativeVisible=(Boolean)chain.proceed();return nativeVisible||engine.continueHiddenActivity(chain.getThisObject());
             }));
             // Callers may already contain ART-inlined visibility checks.
-            module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class));
+            if(!module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class)))
+                throw new IllegalStateException("continuation visibility deopt");
+            installed.addAll(hooks);
             engine.continuationReady();log.accept("EDGE_CONTINUATION_READY hooks="+hooks.size());
         }catch(Throwable failure){
             for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}

@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.os.Bundle;
 import io.github.libxposed.api.*;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.function.Consumer;
 
 /** Optional early native routing: keep the real Intent, grants, result chain and start verdict. */
@@ -74,7 +75,8 @@ final class ShareWindow {
         String scheme=intent.getData()==null?null:intent.getData().getScheme();
         return !"tel".equalsIgnoreCase(scheme)&&!"voicemail".equalsIgnoreCase(scheme);
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
+    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,
+                        List<XposedInterface.HookHandle> installed,Consumer<String> log){
         java.util.List<XposedInterface.HookHandle> handles=new java.util.ArrayList<>();
         try{
             ClassLoader loader=a.task.getClassLoader();
@@ -172,6 +174,7 @@ final class ShareWindow {
                     if(previousForeground==null)engine.launchForeground.remove();else engine.launchForeground.set(previousForeground);
                 }
             }));
+            installed.addAll(handles);
             log.accept("SHARE_WINDOW_READY inter-app source/result/URI chain preserved");
         }catch(Throwable error){for(XposedInterface.HookHandle handle:handles)try{handle.unhook();}catch(Throwable ignored){}log.accept("SHARE_WINDOW_UNAVAILABLE "+FrameworkAccess.reason(error));}
     }

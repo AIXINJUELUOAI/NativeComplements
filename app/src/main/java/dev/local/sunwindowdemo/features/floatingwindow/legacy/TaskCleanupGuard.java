@@ -38,13 +38,13 @@ final class TaskCleanupGuard {
 
     TaskCleanupGuard(Consumer<String> log) { this.log = log; }
 
-    boolean install(XposedModule module, ClassLoader loader) {
+    boolean install(XposedModule module, ClassLoader loader, List<XposedInterface.HookHandle> handles) {
         try {
             Class<?> service = Class.forName("com.android.server.am.ActivityManagerService", false, loader);
             Method stop = service.getDeclaredMethod("forceStopPackage", String.class, int.class);
             if (stop.getReturnType() != void.class) throw new NoSuchMethodException("forceStopPackage");
             stop.setAccessible(true);
-            module.hook(stop).setPriority(XposedInterface.PRIORITY_HIGHEST)
+            handles.add(module.hook(stop).setPriority(XposedInterface.PRIORITY_HIGHEST)
                 .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                     Key key = new Key((String) chain.getArg(0), (Integer) chain.getArg(1));
                     boolean automatic = automatic(Binder.getCallingUid(), Binder.getCallingPid(),
@@ -52,7 +52,7 @@ final class TaskCleanupGuard {
                     Request incoming = new Request(chain.getThisObject(), new Object[]{key.pkg, key.user}, stop);
                     if (delay(key, incoming, automatic, SystemClock.elapsedRealtime(), replay.get())) return null;
                     return chain.proceed();
-                });
+                }));
             log.accept("CLEANUP_GUARD_READY graceMs=" + GRACE_MS);
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
