@@ -9,6 +9,7 @@ import java.util.Arrays;
 final class QsSliderPreferences {
     enum Option {
         BRIGHTNESS_VISIBILITY("brightness_visibility", 0, 2, 0),
+        BRIGHTNESS_BOTTOM("brightness_bottom", 0, 1, 0),
         ADAPTIVE_BRIGHTNESS_SHORTCUT("adaptive_brightness_shortcut", 0, 1, 0),
         MEDIA_SLIDER("media_slider", 0, 1, 0),
         VOLUME_COMPACT("volume_compact", 0, 1, 0),

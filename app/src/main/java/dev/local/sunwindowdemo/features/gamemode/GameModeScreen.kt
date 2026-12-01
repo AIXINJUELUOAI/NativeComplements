@@ -188,7 +188,7 @@ private fun QuickIcon(id: String) {
         "rotation" -> R.drawable.ic_game_screen_rotation; "mute" -> R.drawable.ic_game_volume_off
         "screenshot" -> R.drawable.ic_game_screenshot; "record" -> R.drawable.ic_game_screen_record
         "flashlight" -> R.drawable.ic_qs_flashlight; "airplane" -> R.drawable.ic_qs_airplane
-        "current" -> R.drawable.ic_qs_current_window; "autobrightness" -> R.drawable.ic_game_brightness_6
+        "current" -> R.drawable.ic_quick_current; "autobrightness" -> R.drawable.ic_game_brightness_6
         "batterysaver" -> R.drawable.ic_qs_battery_saver; "darkmode" -> R.drawable.ic_qs_dark_mode
         else -> return Glyph("apps")
     }

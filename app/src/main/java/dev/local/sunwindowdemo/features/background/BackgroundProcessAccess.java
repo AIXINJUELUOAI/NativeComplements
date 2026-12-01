@@ -38,9 +38,15 @@ final class BackgroundProcessAccess {
     }
 
     private record ProcessStart(int pid, long sequence) {}
+    private record TrimRequest(ProcessStart start, long foregroundChange) {}
     private record CacheStateAccess(Method getState, Method setState) {}
+    private record WorkAccess(Method direct, Method implicit) {
+        boolean working(Object process) throws ReflectiveOperationException {
+            return (Integer) direct.invoke(process) != 0 || (Integer) implicit.invoke(process) != 0;
+        }
+    }
     private record ReclaimKey(int uid, String pkg, String name) {}
-    private record ReclaimTarget(Object app, ProcessStart start, ReclaimKey key, long session) {}
+    private record ReclaimTarget(Object app, ProcessStart start, ReclaimKey key, long session, int adj) {}
 
     private final BackgroundHost host;
     private final Class<?> process;
@@ -55,14 +61,15 @@ final class BackgroundProcessAccess {
     private final Method getThread;
     private final Method kill;
     private final CacheStateAccess cacheState;
+    private final WorkAccess nativeWork;
     private volatile StrictFreezer strict;
     // Held under the process lock. The record key distinguishes PID reuse.
-    private final Map<Object, ProcessStart> pendingTrim = new WeakHashMap<>();
+    private final Map<Object, TrimRequest> pendingTrim = new WeakHashMap<>();
     private final Map<Object, ProcessStart> cacheExemptions = new WeakHashMap<>();
     private final Map<Object, ProcessStart> reclaimCandidates = new WeakHashMap<>();
     private boolean memoryCheckScheduled;
     // Only the host worker reads or writes the pressure round and session history.
-    private final BackgroundMemoryPressure pressure = new BackgroundMemoryPressure();
+    private final BackgroundMemoryPressure pressure = new BackgroundMemoryPressure(BackgroundMemoryPressure.totalKiB());
     private final Map<ReclaimKey, Long> reclaimed = new HashMap<>();
 
     private BackgroundProcessAccess(ClassLoader loader, BackgroundHost host) throws ReflectiveOperationException {
@@ -87,6 +94,12 @@ final class BackgroundProcessAccess {
                 method(record, "setCurProcState", void.class, int.class));
         } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("CACHE_STATE", failure); }
         cacheState = retention;
+        WorkAccess work = null;
+        try {
+            work = new WorkAccess(method(record, "getCurCpuTimeReasons", int.class),
+                method(record, "getCurImplicitCpuTimeReasons", int.class));
+        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("NATIVE_WORK", failure); }
+        nativeWork = work;
     }
 
     static void install(XposedModule module, ClassLoader loader, BackgroundHost host, Consumer<String> log) {
@@ -116,7 +129,10 @@ final class BackgroundProcessAccess {
             try {
                 host.freezerAccess(BackgroundFreezerAccess.install(module, loader, host,
                     access::shouldFreeze, access::blockFreeze));
-                try { access.strict = access.new StrictFreezer(module, loader, record); }
+                try {
+                    if (access.nativeWork == null) throw new NoSuchMethodException("native CPU work state");
+                    access.strict = access.new StrictFreezer(module, loader, record);
+                }
                 catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("STRICT_FREEZE", failure); }
             } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("FREEZER_METHODS", failure); }
             try {
@@ -165,7 +181,7 @@ final class BackgroundProcessAccess {
         if (app == null || realUid.getInt(record) != app.uid) return null;
         AppRule rule = host.rule(app);
         if (rule == null) return null;
-        boolean work = host.working(app.uid, rule);
+        boolean work = host.working(app.uid, rule) || (nativeWork != null && nativeWork.working(record));
         String processName = (String) name.get(record);
         if (processName == null) return null;
         String main = app.processName != null ? app.processName : app.packageName;
@@ -177,7 +193,7 @@ final class BackgroundProcessAccess {
         if (reclaim) action = Action.FREEZE;
         boolean message = rule.mode() == Mode.DEFAULT && action == Action.ALLOW
             && messageProcess(app.packageName, processName, main);
-        return new Decision(action, message, work, rule.mode(), app.uid, rule.keepActive() && action == Action.ALLOW,
+        return new Decision(action, message, work, rule.mode(), app.uid, keepRunning(rule, app.packageName, processName, main),
             reclaim);
     }
 
@@ -246,7 +262,7 @@ final class BackgroundProcessAccess {
             Decision current = decision(app);
             StrictRequest request = requests.get(app);
             int adj = (Integer) chain.getArg(5);
-            if (current == null || !usesStrictTiming(current.mode, current.action, false, adj)
+            if (current == null || current.keepRunnable() || !usesStrictTiming(current.mode, current.action, false, adj)
                     || getThread.invoke(app) == null) {
                 if (request != null) {
                     requests.remove(app);
@@ -330,6 +346,7 @@ final class BackgroundProcessAccess {
             }
         }
         Decision decision = decision(record);
+        if (decision == null || decision.keepRunnable() || decision.action != Action.TRIM) pendingTrim.remove(record);
         trackReclaim(record, decision);
         if (decision == null) return;
         int adj = (Integer) getAdj.invoke(record);
@@ -351,7 +368,7 @@ final class BackgroundProcessAccess {
 
     private boolean keepForOrdinaryCacheLimit(Object app) throws ReflectiveOperationException {
         Decision decision = decision(app);
-        if (decision == null || !decision.message) return false;
+        if (decision == null || (!decision.message && !decision.keepActive)) return false;
         ProcessStart start = processStart(app);
         if (start.pid() <= 0 || start.sequence() <= 0) return false;
         cacheExemptions.entrySet().removeIf(entry -> !isCurrentMessageProcess(entry.getKey(), entry.getValue()));
@@ -364,16 +381,17 @@ final class BackgroundProcessAccess {
     private boolean isCurrentMessageProcess(Object app, ProcessStart start) {
         try {
             Decision decision = decision(app);
-            return decision != null && decision.message && processStart(app).equals(start)
+            return decision != null && (decision.message || decision.keepActive) && processStart(app).equals(start)
                 && getThread.invoke(app) != null;
         } catch (ReflectiveOperationException failure) { return false; }
     }
 
     private void scheduleTrim(Object app) throws ReflectiveOperationException {
         ProcessStart start = processStart(app);
-        if (start.pid() <= 0 || start.sequence() <= 0 || start.equals(pendingTrim.get(app))) return;
-        pendingTrim.put(app, start);
-        host.worker.postDelayed(() -> trim(app, start), TRIM_DELAY_MS);
+        TrimRequest request = new TrimRequest(start, host.foregroundChange(realUid.getInt(app)));
+        if (start.pid() <= 0 || start.sequence() <= 0 || request.equals(pendingTrim.get(app))) return;
+        pendingTrim.put(app, request);
+        host.worker.postDelayed(() -> trim(app, request), TRIM_DELAY_MS);
     }
 
     private ProcessStart processStart(Object app) throws ReflectiveOperationException {
@@ -381,7 +399,7 @@ final class BackgroundProcessAccess {
     }
 
     private void trackReclaim(Object app, Decision decision) throws ReflectiveOperationException {
-        if (decision == null || !decision.reclaim || strict == null || host.manager() == null) {
+        if (decision == null || decision.keepRunnable() || !decision.reclaim || strict == null || host.manager() == null) {
             reclaimCandidates.remove(app);
             return;
         }
@@ -449,6 +467,7 @@ final class BackgroundProcessAccess {
                 }
             }
         }
+        targets.sort(java.util.Comparator.comparingInt(ReclaimTarget::adj).reversed());
         for (ReclaimTarget target : targets) {
             // cgroup reads stay outside the AM locks. Recheck the native process and freezer state after I/O.
             if (BackgroundObserver.readFrozen(Path.of("/proc", Integer.toString(target.start.pid))) != 1) continue;
@@ -471,24 +490,26 @@ final class BackgroundProcessAccess {
         if (current == null || !current.reclaim || current.keepRunnable() || freezer == null
                 || !start.equals(processStart(app)) || getThread.invoke(app) == null) return null;
         int adj = (Integer) getAdj.invoke(app);
-        if (adj < 0 || adj > CACHED_MAX_ADJ || !(Boolean) freezer.isFrozen.invoke(freezer.optRecord.get(app))) return null;
+        if (adj < CACHED_MIN_ADJ || adj > CACHED_MAX_ADJ || !(Boolean) freezer.isFrozen.invoke(freezer.optRecord.get(app))) return null;
         ApplicationInfo info = (ApplicationInfo) appInfo.get(app);
         ReclaimKey key = new ReclaimKey(current.uid, info.packageName, (String) name.get(app));
         long session = host.reclaimSession(current.uid);
         if (!host.canReclaim(current.uid) || reclaimed.getOrDefault(key, -1L) == session) return null;
-        return new ReclaimTarget(app, start, key, session);
+        return new ReclaimTarget(app, start, key, session, adj);
     }
 
-    private void trim(Object app, ProcessStart start) {
+    private void trim(Object app, TrimRequest request) {
         Object manager = host.manager();
         if (manager == null) return;
         try {
             synchronized (manager) {
                 synchronized (processLock.get(manager)) {
-                    if (!pendingTrim.remove(app, start) || !host.enabled()) return;
+                    if (pendingTrim.get(app) != request || !host.enabled()) return;
+                    pendingTrim.remove(app);
                     Decision current = decision(app);
                     if (current == null || current.keepRunnable() || current.action != Action.TRIM) return;
-                    if (!processStart(app).equals(start) || getThread.invoke(app) == null) return;
+                    if (!processStart(app).equals(request.start) || getThread.invoke(app) == null
+                            || host.foregroundChange(current.uid) != request.foregroundChange) return;
                     int adj = (Integer) getAdj.invoke(app);
                     if (adj >= CACHED_MIN_ADJ && adj <= CACHED_MAX_ADJ) {
                         kill.invoke(app, "NativeComplements process trim", "background process rule",

@@ -40,6 +40,10 @@ public final class BackgroundPolicy {
 
     static boolean canBatch(Action action) { return action == null || action == Action.ALLOW || action == Action.FREEZE; }
 
+    static boolean keepRunning(AppRule rule, String pkg, String process, String main) {
+        return rule.keepActive() && (process.equals(main) || messageProcess(pkg, process, main));
+    }
+
     /** Remain cached/freezable and killable; only improve the opted-in main process's cached rank. */
     static int backgroundAdj(AppRule rule, String process, String main, int nativeAdj) {
         return rule.protectBackground() && process.equals(main) && nativeAdj >= 900 && nativeAdj <= 999
@@ -47,10 +51,10 @@ public final class BackgroundPolicy {
     }
 
     public static Action action(AppRule rule, String pkg, String process, String main) {
+        if (keepRunning(rule, pkg, process, main)) return Action.ALLOW;
         Action override = rule.actions().get(process);
         if (override != null && (canBatch(override) || !process.equals(main))) return override;
         if (rule.batch() != null && canBatch(rule.batch())) return rule.batch();
-        if (rule.keepActive() && process.equals(main)) return Action.ALLOW;
         if (rule.mode() == Mode.STRICT) return Action.FREEZE;
         if (rule.mode() == Mode.SYSTEM) return null;
         return process.equals(main) || messageProcess(pkg, process, main) ? Action.ALLOW : Action.FREEZE;

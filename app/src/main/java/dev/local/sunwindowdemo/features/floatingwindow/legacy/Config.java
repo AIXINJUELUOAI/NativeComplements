@@ -50,6 +50,7 @@ public final class Config {
     boolean endOnClose() { return prefs.getBoolean("endOnClose", false); }
     boolean keepEdgeAwake() { return prefs.getBoolean("keepEdgeAwake", false); }
     boolean doubleClose() { return prefs.getBoolean("doubleClose", false); }
+    boolean contactSwitch() { return prefs.getBoolean("contactSwitch", false); }
     boolean notificationWindow() { return prefs.getBoolean("notificationWindow", true); }
     boolean landscapeShareWindow() { return prefs.getBoolean("landscapeShareWindow", true); }
     boolean swipeMini() { return prefs.getBoolean("swipeMini", false); }

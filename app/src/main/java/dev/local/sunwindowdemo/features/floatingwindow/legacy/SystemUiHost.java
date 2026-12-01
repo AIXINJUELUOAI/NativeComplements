@@ -6,6 +6,7 @@ import android.content.*;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.ResultReceiver;
 import android.os.Handler;
@@ -83,7 +84,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }};
     private void resumePoll(){if(cleaned||polling)return;polling=true;main.post(poll);}
     private void reloadSettings(){
-        if(cleaned)return;hideFan();removeHot();if(!config.enabled()){navigationBlockUntil=0;cancelOpenWait();hidePanel();}
+        if(cleaned)return;if(contacts!=null)contacts.refresh();hideFan();removeHot();if(!config.enabled()){navigationBlockUntil=0;cancelOpenWait();hidePanel();}
         if(panel instanceof FrameLayout outside&&outside.getChildCount()>0)AppList.blur(outside.getChildAt(0),config.menuBlur());
         if(!config.enabled()&&controls!=null){
             if("active".equals(backendState)||"recovery".equals(backendState))Wire.send(this,"RESTORE");
@@ -216,7 +217,22 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private ImageView openWaitIcon;
     private final OpenWaitState openWaitState=new OpenWaitState();
     private WindowControls controls,miniControls;
-    private void hideControls(){if(controls!=null)controls.hide();if(miniControls!=null)miniControls.hide();}
+    private ContactSwitchBar contacts;
+    private final Runnable publishContacts=()->{if(controls!=null)controls.updateContactInput();publish(false);};
+    void contactSwitchChanged(){main.removeCallbacks(publishContacts);if(!cleaned)main.post(publishContacts);}
+    void contactNotification(android.service.notification.StatusBarNotification notification){
+        if(contacts!=null)contacts.notification(notification);
+    }
+    int contactSwitchBlockMask(){return (!ready()?1:0)|(config==null||!config.enabled()?2:0)|(cleaned?4:0)|(delegatedToStandalone?8:0)|(!getSystemService(android.os.PowerManager.class).isInteractive()?1024:0)|(getSystemService(KeyguardManager.class).isKeyguardLocked()?2048:0);}
+    boolean contactSwitchConfigured(){return config!=null&&config.contactSwitch();}
+    boolean contactSettingsReady(){return settingsReady;}
+    int contactPackages(){return contacts==null?0:contacts.cachedPackages();}
+    boolean contactSwitchAllowed(){return contactSwitchConfigured()&&contactSwitchBlockMask()==0;}
+    boolean contactSwitchInteractive(){return contactSwitchAllowed()&&!keyboard&&!screenshotVisible&&!systemFocus
+        &&panel==null&&fan==null&&openWait==null;}
+    Rect contactInputBounds(int task,String token){return contacts==null?new Rect():contacts.inputBounds(task,token);}
+    void dispatchContactTouch(MotionEvent event){if(contacts!=null)contacts.dispatchTouch(event);}
+    private void hideControls(){if(contacts!=null)contacts.hide();if(controls!=null)controls.hide();if(miniControls!=null)miniControls.hide();}
     private boolean normalOccupied;
     private boolean dropAvailable(){return WindowHostPolicy.defaultSlot(backendState,normalOccupied);}
     private volatile HostExtras extras;
@@ -226,7 +242,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     void suggestionNotification(android.service.notification.NotificationListenerService source,android.service.notification.StatusBarNotification notification){
         main.post(()->{if(extras!=null)extras.notification(source,notification);});
     }
-    void suggestionNotificationRemoved(android.service.notification.StatusBarNotification notification){main.post(()->{if(extras!=null)extras.notificationRemoved(notification);});}
+    void suggestionNotificationRemoved(android.service.notification.StatusBarNotification notification){main.post(()->{if(contacts!=null)contacts.removed(notification);if(extras!=null)extras.notificationRemoved(notification);});}
     boolean suppressBarrageHeadsUp(android.service.notification.StatusBarNotification notification){return extras!=null&&extras.suppressBarrageHeadsUp(notification);}
     boolean rotationSuggestion(Runnable click,Runnable restore){return extras!=null&&extras.rotationSuggestion(click,restore);}
     void publishRotationSettings(){if(extras!=null)extras.publishRotationSettings();}
@@ -294,7 +310,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         Intent pinnedFrame="active".equals(backendState)?i.getParcelableExtra("pinnedFrame",Intent.class):null;
         pinnedTask=pinnedFrame==null?-1:pinnedFrame.getIntExtra("taskId",-1);
         publish(false);
-        try{if(!config.enabled()||!getSystemService(android.os.PowerManager.class).isInteractive()||getSystemService(KeyguardManager.class).isKeyguardLocked())hideControls();else {controls.update(i);
+        try{if(!config.enabled()||!getSystemService(android.os.PowerManager.class).isInteractive()||getSystemService(KeyguardManager.class).isKeyguardLocked())hideControls();else {controls.update(i);if(contacts!=null)contacts.update(i);
             Intent mini=i.getParcelableExtra("pinnedFrame",Intent.class);
             syncControlsOcclusion();
             if(mini==null)miniControls.hide();else miniControls.update(mini);
@@ -319,14 +335,18 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){main.removeCallbacks(poll);polling=false;}else resumePoll();
         }
     };
-    private final BroadcastReceiver packageReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){dev.local.sunwindowdemo.core.LauncherTargets.invalidate();loadApps();}};
+    private final BroadcastReceiver packageReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
+        if(contacts!=null&&Intent.ACTION_PACKAGE_REMOVED.equals(i.getAction())&&!i.getBooleanExtra(Intent.EXTRA_REPLACING,false)&&i.getData()!=null)
+            contacts.packageRemoved(i.getData().getSchemeSpecificPart());
+        dev.local.sunwindowdemo.core.LauncherTargets.invalidate();loadApps();
+    }};
     private int catalogGeneration;
     private final Runnable iconsReloaded=()->main.post(()->{if(!cleaned)loadApps();});
     private void initialize() {
         cleaned=false;connected=true;live=this;
         Config.hostPreferences=getSharedPreferences(Config.HOST_PREFERENCES,Context.MODE_PRIVATE);
         config=new Config(this);wm=getSystemService(WindowManager.class);
-        controls=new WindowControls(this);miniControls=new WindowControls(this);
+        controls=new WindowControls(this);miniControls=new WindowControls(this);try{contacts=new ContactSwitchBar(this);}catch(RuntimeException unavailable){android.util.Log.i("NativeComplements","CONTACT_SWITCH_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
         extras=ProductFeatures.hostExtras(this);
         extras.startCompanions();
         updateCompanionEnvironment();
@@ -335,7 +355,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         extras.startBarrage();
         updateCompanionEnvironment();
         Wire.listen(this::receiveFrame);
-        registerReceiver(backendReceiver,new IntentFilter(Wire.RESULT),null,main,Context.RECEIVER_EXPORTED);
+        registerReceiver(backendReceiver,new IntentFilter(Wire.RESULT),Wire.PERMISSION,main,Context.RECEIVER_EXPORTED);
         Wire.send(this,"STATUS");
         config.prefs.registerOnSharedPreferenceChangeListener(prefListener);
         IntentFilter screen=new IntentFilter(Intent.ACTION_SCREEN_OFF);screen.addAction(Intent.ACTION_USER_PRESENT);screen.addAction(Intent.ACTION_SCREEN_ON);
@@ -353,9 +373,13 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         int generation=++catalogGeneration;
         new Thread(()->{
             List<AppCatalog.App> apps=AppCatalog.load(this);
+            PaymentShortcuts.loadIcons(this);
             main.post(()->{
                 if(!connected||cleaned||generation!=catalogGeneration)return;all=apps;
-                if(menuContent!=null)AppList.updateApps(menuContent,apps);
+                if(menuContent!=null){
+                    AppList.updateApps(menuContent,apps);
+                    if(quick!=null)AppList.refreshQuick(menuContent,quick.entries());
+                }
                 if(fan!=null)fan.updateApps(apps);
                 if(openWaitIcon!=null)for(AppCatalog.App app:apps)if(app.pkg.equals(openWaitState.packageName())){openWaitIcon.setImageDrawable(app.icon);break;}
                 refresh();
@@ -363,6 +387,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         },"window-app-catalog").start();
     }
     private void updateOverlayPriority(){
+        if(contacts!=null)contacts.refresh();
         for(View overlay:new View[]{panel,openWait})if(overlay!=null&&overlay.getLayoutParams() instanceof WindowManager.LayoutParams p){
             int mask=WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             int next=screenshotVisible||systemFocus?p.flags|mask:p.flags&~mask;
@@ -511,6 +536,8 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
 
         int[] handles=controls==null?new int[0]:controls.protectedRects();
         int[] miniHandles=miniControls==null?new int[0]:miniControls.protectedRects();
+        int[] contactRects=contacts==null?new int[0]:contacts.protectedRects();
+        int previous=miniHandles.length;miniHandles=java.util.Arrays.copyOf(miniHandles,previous+contactRects.length);System.arraycopy(contactRects,0,miniHandles,previous,contactRects.length);
         int primaryLength=handles.length;handles=java.util.Arrays.copyOf(handles,primaryLength+miniHandles.length);
         System.arraycopy(miniHandles,0,handles,primaryLength,miniHandles.length);
         rects=java.util.Arrays.copyOf(rects,count);
@@ -724,5 +751,5 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     @Override public void onConfigurationChanged(Configuration c){cancelOpenWait();hideFan();hidePanel();removeHot();refresh();Wire.send(this,"STATUS");}
     @Override public void onLowMemory(){}
-    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();if(extras!=null)extras.closeBarrage();if(quick!=null){quick.close();quick=null;}if(extras!=null)extras.close();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(controls!=null){controls.close();}if(miniControls!=null)miniControls.close();Wire.listen(null);navigationBlockUntil=0;cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);hideFan();hidePanel();removeHot();publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
+    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();if(extras!=null)extras.closeBarrage();if(quick!=null){quick.close();quick=null;}if(extras!=null)extras.close();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(contacts!=null)contacts.close();if(controls!=null){controls.close();}if(miniControls!=null)miniControls.close();Wire.listen(null);navigationBlockUntil=0;cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);hideFan();hidePanel();removeHot();publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
 }

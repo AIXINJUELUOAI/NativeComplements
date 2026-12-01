@@ -11,6 +11,9 @@ import java.lang.reflect.Method;
 
 /** The real LauncherApps PendingIntent, with the user's sender admission and native verdict. */
 final class ShortcutStarter {
+    // ActivityManager.START_CANCELED in the native send verdict; do not infer cancellation from an exception or timeout.
+    static final int START_CANCELED=-96;
+
     @android.annotation.SuppressLint({"BlockedPrivateApi","SoonBlockedPrivateApi"})
     static android.os.IBinder sender(PendingIntent pending)throws Exception{
         Object target=PendingIntent.class.getDeclaredMethod("getTarget").invoke(pending);

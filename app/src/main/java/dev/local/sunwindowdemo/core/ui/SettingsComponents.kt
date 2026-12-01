@@ -104,6 +104,8 @@ fun IconSliderRow(title: String, subtitle: String? = null, value: Int, range: In
             }
             Slider(value = pending, onValueChange = { pending = it.roundToInt().toFloat() }, onValueChangeFinished = { onCommit(pending.roundToInt()) },
                 valueRange = range.first.toFloat()..range.last.toFloat(),
+                colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent,
+                    disabledActiveTickColor = Color.Transparent, disabledInactiveTickColor = Color.Transparent),
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = title })
             if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -147,7 +149,9 @@ fun SliderRow(title: String, subtitle: String? = null, value: Int, range: IntRan
             Text(valueLabel(pending.roundToInt()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
         Slider(value = pending, onValueChange = { pending = it.roundToInt().toFloat() }, onValueChangeFinished = { onCommit(pending.roundToInt()) },
-            valueRange = range.first.toFloat()..range.last.toFloat(), steps = steps,
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent,
+                disabledActiveTickColor = Color.Transparent, disabledInactiveTickColor = Color.Transparent), steps = steps,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = title })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -163,6 +167,8 @@ fun Hint(text: String) {
 fun Glyph(kind: String, container: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
           foreground: Color = MaterialTheme.colorScheme.primary) {
     val vector = when (kind) {
+        "desktopDisplay" -> R.drawable.ic_desktop_display
+        "systemControls" -> R.drawable.ic_system_controls
         "navbar" -> R.drawable.ic_navbar
         "barrage" -> R.drawable.ic_barrage_notes
         "game" -> R.drawable.gm_gamepad

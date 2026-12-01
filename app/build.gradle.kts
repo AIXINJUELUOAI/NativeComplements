@@ -11,8 +11,8 @@ android {
         applicationId = "dev.nativecomplements.module"
         minSdk = 34
         targetSdk = 37
-        versionCode = 292
-        versionName = "0.13.3"
+        versionCode = 328
+        versionName = "0.13.4-test36"
     }
     flavorDimensions += "product"
     productFlavors {

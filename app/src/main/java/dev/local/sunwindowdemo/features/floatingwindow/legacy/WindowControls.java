@@ -26,12 +26,12 @@ final class WindowControls {
     private boolean miniTouchActive;
     private String token,frame="";
     private int taskId=-1;
-    private float x,y,w,h,scale,normalScale=.75f;
+    private float x,y,w,h,scale,normalScale=.75f,handleOffset;
     private boolean appLandscape,systemBlocked;
     private String scaleZone="normal";
     private int barColor=0xfff0f2f2;
     private int logicalW,logicalH;
-    private boolean landscape,dragging;
+    private boolean landscape,dragging,handleLeft;
     private long sequence=-1;
     private long resizeGesture;
     private boolean motionPosted,transitioning,fullTransition,nativeHandle,inputPending,nativeSwipe;
@@ -95,6 +95,9 @@ final class WindowControls {
         inputPending=i.getBooleanExtra("inputPending",false);
         if(!i.getBooleanExtra("presented",false)&&!inputPending){hide();return;}
         nativeHandle=i.getBooleanExtra("nativeHandle",false);
+        float offset=i.getFloatExtra("handleOffset",0);
+        handleOffset=Float.isFinite(offset)?offset:0;
+        handleLeft=i.getBooleanExtra("handleLeft",false);
         barColor=i.getIntExtra("barColor",0xfff0f2f2);
         String next=i.getStringExtra("frame"),key=i.getStringExtra("token");
         if(!Wire.validToken(key))return;
@@ -164,6 +167,7 @@ final class WindowControls {
             mini.setOnTouchListener(new View.OnTouchListener(){
                 float downX,downY,baseX,baseY,endX,endY,barBaseX,barBaseY;
                 boolean moving,edgeTouch,edgePressed,edgeMoving;
+                long touchDown=-1;
                 Geometry.Placement basePlacement;
                 View edgeView;
                 final Runnable edgeHold=()->{
@@ -174,8 +178,14 @@ final class WindowControls {
                     scheduleMotion("EDGE_BAR_DRAG",0,barBaseX,barBaseY);
                 };
                 public boolean onTouch(View v,MotionEvent e){
-                    if(!Objects.equals(boundToken,token)||!"mini".equals(frame)||transitioning||systemBlocked){clearEdgeHold();edgePressed=false;return true;}
-                    if(e.getActionMasked()==MotionEvent.ACTION_DOWN){
+                    int action=e.getActionMasked();
+                    if(!Objects.equals(boundToken,token)||!"mini".equals(frame)||transitioning||systemBlocked){
+                        touchDown=-1;clearEdgeHold();edgePressed=false;return true;
+                    }
+                    if(action==MotionEvent.ACTION_DOWN)touchDown=e.getDownTime();
+                    else if(action!=MotionEvent.ACTION_OUTSIDE&&touchDown!=e.getDownTime())return true;
+                    if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)touchDown=-1;
+                    if(action==MotionEvent.ACTION_DOWN){
                         clearEdgeHold();
                         edgeTouch=edgeHidden;edgePressed=edgeTouch;edgeMoving=false;edgeView=v;
                         if(edgeTouch){
@@ -246,19 +256,32 @@ final class WindowControls {
                     @Override public boolean onSingleTapUp(MotionEvent e){if(!new Config(c).doubleClose())send("CLOSE",0,0,0);return true;}
                     @Override public boolean onDoubleTap(MotionEvent e){if(new Config(c).doubleClose())send("CLOSE",0,0,0);return true;}
                 });
-                outside.setOnTouchListener((v,e)->{closeTaps.onTouchEvent(e);return true;});add(outside);
+                outside.setOnTouchListener(new View.OnTouchListener(){
+                    private boolean contactStream;
+                    @Override public boolean onTouch(View v,MotionEvent event){
+                        if(event.getActionMasked()==MotionEvent.ACTION_DOWN){
+                            contactStream=host instanceof SystemUiHost ui&&ui.contactInputBounds(taskId,token)
+                                .contains((int)event.getRawX(),(int)event.getRawY());
+                        }
+                        if(contactStream&&host instanceof SystemUiHost ui)ui.dispatchContactTouch(event);
+                        else closeTaps.onTouchEvent(event);
+                        return true;
+                    }
+                });add(outside);
             }
             View bar=new ClearView(){final Paint p=new Paint(3);@Override protected void onDraw(Canvas cv){
                 super.onDraw(cv);p.setColor(barColor);p.setAlpha(Math.round(255*Math.max(0,Math.min(1,barAlpha))));
                 if(nativeHandle)return;
                 MotionStyle.Bar b=MotionStyle.bar(scale);float length=dp(b.length()),thickness=dp(b.thickness());
                 float gap=dp(b.margin());float radius=thickness/2;
-                if(landscape)cv.drawRoundRect(gap,(getHeight()-length)/2,gap+thickness,(getHeight()+length)/2,radius,radius,p);
-                else cv.drawRoundRect((getWidth()-length)/2,gap,(getWidth()+length)/2,gap+thickness,radius,radius,p);
+                if(landscape){
+                    float left=(handleLeft?x-gap-handleOffset-thickness:x+w+gap+handleOffset)-params.get(5).x;
+                    cv.drawRoundRect(left,(getHeight()-length)/2,left+thickness,(getHeight()+length)/2,radius,radius,p);
+                }else cv.drawRoundRect((getWidth()-length)/2,gap,(getWidth()+length)/2,gap+thickness,radius,radius,p);
             }};
             bar.setContentDescription("小窗缩放白条：向内推缩小，向外拉全屏");
             bar.setOnTouchListener(new View.OnTouchListener(){
-                float start,startScale;int axis,pointer;
+                float start,startScale;int axis,pointer,direction;
                 public boolean onTouch(View v,MotionEvent e){
                     int action=e.getActionMasked();
                     if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_UP&&e.getPointerId(e.getActionIndex())==pointer){
@@ -269,27 +292,37 @@ final class WindowControls {
                     if(action==MotionEvent.ACTION_DOWN){
                         resizeGesture=e.getDownTime();pointer=e.getPointerId(0);
                         dragging=true;start=landscape?e.getRawX():e.getRawY();startScale=scale;
+                        direction=landscape&&handleLeft?-1:1;
                         scaleZone=landscape?"normal":GestureMath.release(scale,normalScale,appLandscape,landscape);axis=landscape?logicalW:logicalH;
                         return true;
                     }
                     int index=e.findPointerIndex(pointer);
                     if(resizeGesture==0||resizeGesture!=e.getDownTime()||index<0)return true;
-                    float delta=(landscape?e.getRawX(index):e.getRawY(index))-start;
-                    if(action==MotionEvent.ACTION_MOVE){
-                        if(landscape){String next=GestureMath.horizontalRelease(delta,dp(48));if(!next.equals(scaleZone)){scaleZone=next;if(!"normal".equals(next))v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);}v.setAlpha("normal".equals(next)?1:.65f);
+                    float delta=((landscape?e.getRawX(index):e.getRawY(index))-start)*direction;
+                    if(landscape){
+                        if(action==MotionEvent.ACTION_MOVE){String next=GestureMath.horizontalRelease(delta,dp(48));if(!next.equals(scaleZone)){scaleZone=next;if(!"normal".equals(next))v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);}v.setAlpha("normal".equals(next)?1:.65f);
                             float maximum=Math.min((displayW-dp(8))/(float)logicalW,(displayH-dp(8))/(float)logicalH);
-                            sendMoveScale(GestureMath.horizontalScale(startScale,delta,dp(48),maximum));return true;}
-                        sendMoveScale(GestureMath.clampScale(GestureMath.dragScale(startScale,delta,axis),normalScale,appLandscape,landscape));return true;}
-                    if(action==MotionEvent.ACTION_UP){
-                        float end=GestureMath.clampScale(GestureMath.dragScale(startScale,delta,axis),normalScale,appLandscape,landscape);
-                        // One final sample + commit, rather than stale MOVE, RESIZE and RELEASE messages.
-                        v.setAlpha(1);
-                        if(landscape){String next=GestureMath.horizontalRelease(delta,dp(48));endResize("full".equals(next)?"FULL":"mini".equals(next)?"MINI":"NORMAL",0);}
-                        else endResize("END_RESIZE",end);
+                            float requested=GestureMath.horizontalScale(startScale,delta,dp(48),maximum);
+                            sendMoveScale(requested,requested);
+                        }else if(action==MotionEvent.ACTION_UP){
+                            v.setAlpha(1);String next=GestureMath.horizontalRelease(delta,dp(48));
+                            endResize("full".equals(next)?"FULL":"mini".equals(next)?"MINI":"NORMAL",0);
+                        }
+                    }else if(action==MotionEvent.ACTION_MOVE||action==MotionEvent.ACTION_UP){
+                        float requested=GestureMath.clampScale(GestureMath.dragScale(startScale,delta,axis),normalScale,appLandscape,false);
+                        if(action==MotionEvent.ACTION_MOVE)sendMoveScale(requested,GestureMath.portraitPreview(startScale,requested));
+                        // Commit the final request without drawing an uncapped frame.
+                        else{v.setAlpha(1);endResize("END_RESIZE",requested);}
                     }
                     return true;
                 }
             });add(bar);
+            View contacts=new ClearView();
+            contacts.setOnTouchListener((v,event)->{
+                if(host instanceof SystemUiHost ui)ui.dispatchContactTouch(event);
+                return true;
+            });
+            add(contacts);
         }
 
     }
@@ -350,15 +383,15 @@ final class WindowControls {
         if(token!=null)Wire.control(c,op,token,taskId,motionScale,motionX,motionY,"RESIZE".equals(op)?resizeGesture:0);
     }
     private void sendMove(String op,float px,float py){scheduleMotion(op,0,px,py);}
-    private void sendMoveScale(float s){
-        // Track the drag locally for zone feedback; the native transaction draws the bar.
-        float cx=x+w/2,cy=y+h/2;scale=s;w=logicalW*s;h=logicalH*s;x=cx-w/2;y=cy-h/2;
-        String next=GestureMath.release(s,normalScale,appLandscape,landscape);
+    private void sendMoveScale(float requested,float preview){
+        // Keep local occlusion geometry consistent with the rendered preview.
+        float cx=x+w/2,cy=y+h/2;scale=preview;w=logicalW*preview;h=logicalH*preview;x=cx-w/2;y=cy-h/2;
+        String next=GestureMath.release(requested,normalScale,appLandscape,landscape);
         if(!landscape&&!next.equals(scaleZone)){
             scaleZone=next;if(!"normal".equals(next)&&views.size()>5)views.get(5).performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
         // The touch stream remains captured; the visible bar moves in the task transaction.
-        barAlpha=1;scheduleMotion("RESIZE",s,0,0);
+        barAlpha=1;scheduleMotion("RESIZE",requested,0,0);
     }
     private void send(String op,float value,float x,float y){flushMotion();if(token!=null)Wire.control(c,op,token,taskId,value,x,y);}
     Region contentOcclusion(){
@@ -367,6 +400,9 @@ final class WindowControls {
         region.set(new Rect((int)Math.floor(x),(int)Math.floor(y),(int)Math.ceil(x+w),(int)Math.ceil(y+h)));
         if(views.size()>5&&views.get(5).getVisibility()==View.VISIBLE){
             WindowManager.LayoutParams p=params.get(5);region.op(p.x,p.y,p.x+p.width,p.y+p.height,Region.Op.UNION);
+        }
+        if(views.size()>6&&views.get(6).getVisibility()==View.VISIBLE){
+            WindowManager.LayoutParams p=params.get(6);region.op(p.x,p.y,p.x+p.width,p.y+p.height,Region.Op.UNION);
         }
         return region;
     }
@@ -515,15 +551,24 @@ final class WindowControls {
         for(int n=1;n<=4;n++)views.get(n).setContentDescription(closeDescription);
         rect(1,0,0,d.width(),Math.max(0,y));rect(2,0,y,Math.max(0,x),h);
         rect(3,x+w,y,Math.max(0,d.width()-x-w),h);rect(4,0,y+h,d.width(),Math.max(0,d.height()-y-h));
-        views.get(5).setContentDescription(landscape?"小窗白条：左滑迷你，右滑全屏":"小窗白条：上滑迷你，下滑全屏");
+        views.get(5).setContentDescription(landscape?(handleLeft?"小窗白条：右滑迷你，左滑全屏":"小窗白条：左滑迷你，右滑全屏")
+            :"小窗白条：上滑迷你，下滑全屏");
         MotionStyle.Bar b=MotionStyle.bar(scale);
         float length=dp(b.length()),thickness=dp(b.thickness()),margin=dp(b.margin());
         float touchLength=Math.max(dp(120),length+dp(64)),touchDepth=dp(72);
-        if(landscape)rect(5,x+w-dp(12),y+h/2-touchLength/2,touchDepth,touchLength);
-        else rect(5,x+w/2-touchLength/2,y+h-dp(12),touchLength,touchDepth);
+        if(landscape)rect(5,handleLeft?Math.min(x,x-handleOffset+dp(12))-touchDepth:Math.max(x+w,x+w+handleOffset-dp(12)),
+            y+h/2-touchLength/2,touchDepth,touchLength);
+        else rect(5,x+w/2-touchLength/2,y+h+handleOffset-dp(12),touchLength,touchDepth);
+        layoutContactInput();
         if(!nativeHandle&&views.size()>5)views.get(5).invalidate();
         changed();
     }
+    private void layoutContactInput(){
+        Rect contact=!systemBlocked&&!transitioning&&"normal".equals(frame)&&host instanceof SystemUiHost ui
+            ?ui.contactInputBounds(taskId,token):new Rect();
+        rect(6,contact.left,contact.top,contact.width(),contact.height());
+    }
+    void updateContactInput(){if(views.size()>6){layoutContactInput();changed();}}
     int[] protectedRects(){
         int[] bounds=unoccludedProtectedRects();
         if(bounds.length!=4||!"mini".equals(frame))return bounds;

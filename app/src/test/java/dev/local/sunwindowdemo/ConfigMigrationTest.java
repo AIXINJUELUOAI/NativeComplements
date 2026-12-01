@@ -104,6 +104,12 @@ public class ConfigMigrationTest {
             boolean expected=row==1||row==2;
             assertTrue(destination.edit().putString("stale","remove me").commit());
             Bundle snapshot=provider.call("read",null,null);
+            // Finish the provider process's async projection before simulating a different host
+            // in this same JVM, or clearing its preferences for the next installation scenario.
+            java.util.concurrent.Executor worker=org.robolectric.util.ReflectionHelpers.getStaticField(
+                    dev.local.sunwindowdemo.core.WindowBackendEligibility.class,"WORKER");
+            var drained=new java.util.concurrent.CountDownLatch(1);worker.execute(drained::countDown);
+            assertTrue(drained.await(5,java.util.concurrent.TimeUnit.SECONDS));
             assertNotNull(snapshot);assertTrue(snapshot.containsKey("longBackWindow"));
             assertEquals(expected,snapshot.getBoolean("longBackWindow",!expected));
             assertEquals(expected,prefs.getBoolean("longBackWindow",!expected));

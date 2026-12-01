@@ -30,11 +30,14 @@ internal fun QsSliderSettings() {
     fun change(option: Option, enabled: Boolean) = QsSliderPreferences.set(context, option, if (enabled) 1 else 0)
     val volume = values.getValue(MEDIA_SLIDER) != 0
     val brightness = values.getValue(BRIGHTNESS_VISIBILITY)
-    val brightnessModes = listOf("完整展开时", "下拉一次就显示", "隐藏")
+    val brightnessModes = listOf("完整展开时", "始终显示", "隐藏")
     GroupTitle("快捷设置滑杆")
     SettingsGroup {
         SliderRow("亮度条显示", value = brightness, range = 0..2, unit = "",
             steps = 1, valueLabel = { brightnessModes[it] }) { QsSliderPreferences.set(context, BRIGHTNESS_VISIBILITY, it) }
+        ToggleRow("亮度条置底", value = values.getValue(BRIGHTNESS_BOTTOM) != 0, enabled = brightness == 1) {
+            change(BRIGHTNESS_BOTTOM, it)
+        }
         ToggleRow("自适应亮度快捷按钮",
             value = values.getValue(ADAPTIVE_BRIGHTNESS_SHORTCUT) != 0, enabled = brightness != 2) {
             change(ADAPTIVE_BRIGHTNESS_SHORTCUT, it)

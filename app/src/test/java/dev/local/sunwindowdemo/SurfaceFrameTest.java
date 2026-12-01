@@ -179,7 +179,7 @@ public class SurfaceFrameTest {
         var looper=org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper());
         assertTrue(cover.step(false,true));looper.idleFor(java.time.Duration.ofMillis(600));
         assertTrue(cover.step(false,true));
-        assertTrue(cover.decorate(decoration,new Geometry.Placement(900,1600,.7f,200,300),1,false,1,true));
+        assertTrue(cover.decorate(decoration,new Geometry.Placement(900,1600,.7f,200,300),1,false,1,0,false,true));
         assertTrue(cover.step(true,true));assertFalse(lastApplied.shown.contains(dim));assertFalse(lastApplied.shown.contains(bar));
         looper.idleFor(java.time.Duration.ofMillis(100));assertTrue(cover.step(true,true));
         assertTrue(lastApplied.alpha.get(dim)>0&&lastApplied.alpha.get(dim)<.4f);
@@ -189,6 +189,34 @@ public class SurfaceFrameTest {
         looper.idleFor(java.time.Duration.ofMillis(150));assertFalse(cover.step(true,true));
         decoration.update(task,parent,new Geometry.Placement(900,1600,.7f,200,300),1,false,1,true);
         assertEquals(.4f,((TransactionShadow)Shadow.extract(task.pending)).alpha.get(dim),.0001f);
+    }
+    @Test @LooperMode(LooperMode.Mode.PAUSED)
+    public void normalEntryWaitsForContactsAndUsesTheVisibilityPose()throws Exception{
+        FrameworkAccess access=access();Task task=new Task(),parent=new Task();
+        TaskCover cover=coverFixture();
+        set(cover,"a",access);set(cover,"task",task);set(cover,"parent",parent);set(cover,"iconDrawn",true);
+        set(cover,"background",ReflectionHelpers.callConstructor(SurfaceControl.class));
+        set(cover,"icon",ReflectionHelpers.callConstructor(SurfaceControl.class));
+        var target=new Geometry.Placement(900,1600,1,200,300);
+        var bounds=new RectF(200,300,1100,1900);
+        set(cover,"from",new RectF(bounds));set(cover,"to",new RectF(bounds));set(cover,"decorationBounds",new RectF());
+        set(cover,"color",new float[]{.94f,.94f,.94f});set(cover,"iconSize",100);set(cover,"splashPx",162f);
+        long start=android.os.SystemClock.elapsedRealtime();
+        set(cover,"duration",320L);set(cover,"fadeDuration",150L);set(cover,"began",start);
+        set(cover,"fadeIn",true);set(cover,"entryAt",-1L);set(cover,"fadeAt",-1L);set(cover,"hiddenAt",-1L);
+        TaskVisibilityGuard mask=new TaskVisibilityGuard(access,task);set(mask,"finished",true);set(cover,"mask",mask);
+        var ready=new java.util.concurrent.atomic.AtomicBoolean();
+        cover.normalEntry(value->value,ready::get);
+        assertTrue(cover.step(false,true,start+100));
+        assertEquals(0,cover.companionAlpha(),0);
+        ready.set(true);
+        cover.step(false,true,start+101);
+        cover.step(false,true,start+101+MotionStyle.VISIBILITY_MS/2);
+        var sample=MotionStyle.visibility(target,.5f);
+        assertEquals(sample.alpha(),cover.companionAlpha(),.001f);
+        assertEquals(sample.placement().x(),cover.companionBounds().left,.001f);
+        assertEquals(sample.placement().y(),cover.companionBounds().top,.001f);
+        assertEquals(sample.placement().width()*sample.placement().scale(),cover.companionBounds().width(),.001f);
     }
     @Test @LooperMode(LooperMode.Mode.PAUSED)
     public void coveredPresentationIsReusedOnlyWhileOpaqueAndRefreshedBeforeReveal()throws Exception{
@@ -297,7 +325,9 @@ public class SurfaceFrameTest {
         set(cover,"a",access);set(cover,"task",first);set(cover,"parent",parent);set(cover,"iconDrawn",true);
         set(cover,"background",background);set(cover,"icon",icon);
         set(cover,"from",new RectF(100,200,800,1600));set(cover,"to",new RectF(100,200,800,1600));
-        set(cover,"decorationBounds",new RectF());set(cover,"color",new float[]{.94f,.94f,.94f});
+        var painted=new RectF(100,200,800,1600);
+        set(cover,"decorationBounds",new RectF(painted));set(cover,"color",new float[]{.94f,.94f,.94f});
+        set(cover,"drawnAlpha",1f);set(cover,"drawnRadius",36f);
         set(cover,"iconSize",100);set(cover,"splashPx",162f);set(cover,"duration",320L);set(cover,"fadeDuration",150L);
         set(cover,"fadeAt",-1L);set(cover,"entryAt",-1L);set(cover,"hiddenAt",-1L);
         TaskVisibilityGuard old=new TaskVisibilityGuard(access,first);set(cover,"mask",old);
@@ -313,6 +343,10 @@ public class SurfaceFrameTest {
         assertTrue(lastApplied.shown.contains(root));assertTrue(lastApplied.shown.contains(background));assertTrue(lastApplied.shown.contains(icon));
         assertEquals(Integer.valueOf(0),lastApplied.layers.get(background));assertEquals(Integer.valueOf(1),lastApplied.layers.get(icon));
         assertSame(second.mSurfaceControl,lastApplied.relativeTo.get(root));
+        assertEquals(painted,cover.companionBounds());
+        assertEquals(36,lastApplied.radii.get(background),0);
+        cover.step(false,true,ReflectionHelpers.<Long>getField(cover,"motionAt")+320);
+        assertEquals(new RectF(200,300,830,1420),cover.companionBounds());
         assertEquals(48,lastApplied.radii.get(background),0);
         assertTrue(cover.canRetarget());assertFalse(cover.reusesPresentation(pose));
         cover.close();assertFalse(cover.mask.holding());

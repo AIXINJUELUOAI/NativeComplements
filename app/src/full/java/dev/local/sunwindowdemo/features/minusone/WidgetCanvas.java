@@ -44,7 +44,8 @@ final class WidgetCanvas extends FrameLayout {
     int top(Slot slot) { return slot.row() * (grid.cellHeight() + grid.gapY()); }
 
     void place(ResizableWidgetFrame frame, Slot slot) {
-        var params = new LayoutParams(grid.width(slot.columns()), grid.height(slot.rows()));
+        var params = new LayoutParams(grid.width(slot.columns()), grid.height(slot.rows()),
+                android.view.Gravity.TOP | android.view.Gravity.LEFT);
         params.leftMargin = left(slot);
         params.topMargin = top(slot);
         frame.setLayoutParams(params);

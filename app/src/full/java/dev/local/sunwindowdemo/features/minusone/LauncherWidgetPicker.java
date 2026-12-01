@@ -65,15 +65,18 @@ final class LauncherWidgetPicker {
         });
     }
 
+    static Intent pickerIntent() {
+        return new Intent(Intent.ACTION_PICK)
+                .setClassName(WidgetPickerHandoff.LAUNCHER, WidgetPickerHandoff.PICKER)
+                .putExtra("ui_surface", "widgets")
+                .putExtra("picker_title", "添加到负一屏")
+                .putExtra(WidgetPickerHandoff.FOR_FEED, true);
+    }
+
     private static void watchRequests(Context context) {
         var observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
             @Override public void onChange(boolean selfChange) {
-                var intent = new Intent(Intent.ACTION_PICK)
-                        .setClassName(WidgetPickerHandoff.LAUNCHER, WidgetPickerHandoff.PICKER)
-                        .putExtra("ui_surface", "widgets_hub")
-                        .putExtra("picker_title", "添加到负一屏")
-                        .putExtra(WidgetPickerHandoff.FOR_FEED, true);
-                var picker = PendingIntent.getActivity(context, 0, intent,
+                var picker = PendingIntent.getActivity(context, 0, pickerIntent(),
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT);
                 try {
                     MinusOneSettings.publishWidgetPicker(context, picker);

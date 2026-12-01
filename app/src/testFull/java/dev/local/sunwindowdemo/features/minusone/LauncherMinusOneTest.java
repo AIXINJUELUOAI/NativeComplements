@@ -10,11 +10,17 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class LauncherMinusOneTest {
-    @Test public void expandedFeedHidesTheWholeTopShadowInsteadOfMovingItsEdge() {
-        var bounds = new RectF(12, 0, 1200, 200);
-        LauncherMinusOne.hideTopScrim(bounds);
-        assertTrue(bounds.isEmpty());
-        assertEquals(12, bounds.left, .01f);
-        assertEquals(200, bounds.bottom, .01f);
+    @Test public void topShadowRemainsWholeOnDesktopAndHandsOffOnlyTheCoveredWidth() {
+        var original = new RectF(0, 0, 1200, 200);
+        for (boolean rtl : new boolean[]{false, true}) {
+            for (float progress : new float[]{0, .01f, .5f, 1, .5f, .01f, 0}) {
+                var bounds = new RectF(original);
+                LauncherMinusOne.limitTopShadow(bounds, progress, rtl);
+                assertEquals(rtl ? 0 : 1200 * progress, bounds.left, .01f);
+                assertEquals(rtl ? 1200 * (1 - progress) : 1200, bounds.right, .01f);
+                assertEquals(original.top, bounds.top, .01f);
+                assertEquals(original.bottom, bounds.bottom, .01f);
+            }
+        }
     }
 }

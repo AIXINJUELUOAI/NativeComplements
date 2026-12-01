@@ -126,7 +126,7 @@ public final class LauncherMinusOne {
             watchGrid(app, loader, reload, recreateOverlay, note);
             LauncherWidgetPicker.install(module, loader, app, note);
             installTransparentStartingView(module, loader, note);
-            installOverlayScrim(module, loader, note);
+            installTopShadowHandoff(module, loader, note);
             note.accept("MINUS_ONE_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             note.accept("MINUS_ONE_CONNECT_FAILED " + unavailable.getClass().getSimpleName());
@@ -137,7 +137,7 @@ public final class LauncherMinusOne {
         return target != null && PACKAGE.equals(target.packageName) && ACTIVITY.equals(target.name);
     }
 
-    private static void installOverlayScrim(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    private static void installTopShadowHandoff(XposedModule module, ClassLoader loader, Consumer<String> note) {
         var hooks = new java.util.ArrayList<XposedInterface.HookHandle>();
         try {
             var manager = Class.forName("com.google.android.apps.nexuslauncher.overlay.TaskFragmentOverlayManager", false, loader);
@@ -148,13 +148,15 @@ public final class LauncherMinusOne {
             var getRoot = activity.getType().getMethod("getRootView");
             var scrim = field(rootType, "mSysUiScrim");
             var topBounds = field(scrimType, "mTopMaskRect");
-            var progressByRoot = new WeakHashMap<View, Float>();
+            var coverage = new WeakHashMap<View, Float>();
             hooks.add(module.hook(manager.getDeclaredMethod("onOverlayScrollChanged", float.class))
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                         Object owner = chain.getThisObject();
                         if (isOurOverlay((ActivityInfo) target.get(owner))) {
                             var root = (View) getRoot.invoke(activity.get(owner));
-                            progressByRoot.put(root, (Float) chain.getArg(0));
+                            float progress = (Float) chain.getArg(0);
+                            if (Float.isFinite(progress) && progress > 0) coverage.put(root, progress);
+                            else coverage.remove(root);
                             root.invalidate();
                         }
                         return chain.proceed();
@@ -164,7 +166,7 @@ public final class LauncherMinusOne {
                         Object owner = chain.getThisObject();
                         if (isOurOverlay((ActivityInfo) target.get(owner))) {
                             var root = (View) getRoot.invoke(activity.get(owner));
-                            progressByRoot.remove(root);
+                            coverage.remove(root);
                             root.invalidate();
                         }
                         return chain.proceed();
@@ -172,13 +174,12 @@ public final class LauncherMinusOne {
             hooks.add(module.hook(rootType.getDeclaredMethod("dispatchDraw", Canvas.class))
                     .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                         var root = (View) chain.getThisObject();
-                        Float progress = progressByRoot.get(root);
-                        if (progress == null || progress <= 0) return chain.proceed();
+                        Float progress = coverage.get(root);
+                        if (progress == null) return chain.proceed();
                         var bounds = (RectF) topBounds.get(scrim.get(root));
                         float left = bounds.left, right = bounds.right;
-                        // The transparent feed must not reveal a second shadow when native
-                        // input preparation briefly shows the launcher during vertical drags.
-                        hideTopScrim(bounds);
+                        // The feed draws its own top shadow. Leave the uncovered desktop's native shadow in place.
+                        limitTopShadow(bounds, progress, root.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
                         try { return chain.proceed(); }
                         finally { bounds.left = left; bounds.right = right; }
                     }));
@@ -189,8 +190,11 @@ public final class LauncherMinusOne {
         }
     }
 
-    static void hideTopScrim(RectF bounds) {
-        bounds.right = bounds.left;
+    static void limitTopShadow(RectF bounds, float coverage, boolean rtl) {
+        if (!Float.isFinite(coverage) || coverage <= 0 || bounds.isEmpty()) return;
+        float covered = bounds.width() * Math.min(1, coverage);
+        if (rtl) bounds.right -= covered;
+        else bounds.left += covered;
     }
 
     private static void watchGrid(Application app, ClassLoader loader, Method reload, Method recreateOverlay,

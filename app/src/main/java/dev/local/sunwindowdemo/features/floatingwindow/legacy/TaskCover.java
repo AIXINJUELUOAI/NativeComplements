@@ -12,6 +12,7 @@ import android.view.Display;
 
 /** A temporary sibling subtree. App buffers and lifecycle continue underneath it. */
 final class TaskCover {
+    private static final int COVER_MOTION_MS=320;
     TaskVisibilityGuard mask;
     private final FrameworkAccess a;
     private final Context iconContext;
@@ -36,10 +37,12 @@ final class TaskCover {
     private int taskLayer;
     private float ownerAlpha;
     private boolean fadeIn;
+    private android.animation.TimeInterpolator normalEntryCurve;
+    private java.util.function.BooleanSupplier entryReady;
     private TaskDecoration decoration;
     private Geometry.Placement decorationCanvas;
     private final RectF decorationBounds=new RectF();
-    private float decorationDensity,decorationAlpha,exitAlpha=1;
+    private float decorationDensity,decorationAlpha,decorationHandleOffset,exitAlpha=1;
     private long decorationAt=-1;
     private boolean decorationLandscape,decorationEntry,presentationVisible=true;
     private int preparedWidth,preparedHeight;
@@ -50,6 +53,12 @@ final class TaskCover {
     private float drawnRadius,exitCoverAlpha=1;
     @FunctionalInterface interface Reveal { void prepare() throws Exception; }
     private Reveal beforeReveal;
+    @FunctionalInterface interface Companion { void frame(SurfaceControl.Transaction tx,RectF pose,float alpha,float radius)throws Exception; }
+    private Companion companion;
+    void companion(Companion value){companion=value;}
+    void normalEntry(android.animation.TimeInterpolator curve,java.util.function.BooleanSupplier ready){
+        normalEntryCurve=curve;entryReady=ready;
+    }
     TaskCover(FrameworkAccess a,Context context,Object task,Object parent,String pkg,
             RectF from,RectF to,float radiusFrom,float radiusTo,float ownerAlpha,boolean fadeIn)throws Exception{
         this.a=a;this.task=task;this.parent=parent;this.from=new RectF(from);this.to=new RectF(to);
@@ -65,7 +74,7 @@ final class TaskCover {
         iconSize=Math.max(48,Math.min(512,Math.round(splashPx)));
         float animationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
-        duration=Math.max(0,Math.round(320*animationScale));fadeDuration=Math.max(0,Math.round(150*animationScale));
+        duration=Math.max(0,Math.round(COVER_MOTION_MS*animationScale));fadeDuration=Math.max(0,Math.round(150*animationScale));
         mask=new TaskVisibilityGuard(a,task);
         try{
             root=build("NativeComplements-cover-root",-1,(SurfaceControl)a.field(parent,"mSurfaceControl"));
@@ -152,11 +161,14 @@ final class TaskCover {
             mask.release(0);
             mask=nextMask;task=nextTask;parent=nextParent;independentLayer=false;
             refreshScreenCorners();
-            from.set(bounds);to.set(bounds);radiusFrom=radiusTo=cornerRadius(bounds,screenBounds,screenRadius,radius);
-            began=SystemClock.elapsedRealtime();entryAt=fadeAt=hiddenAt=-1;
-            fadeIn=false;notBefore=0;motionAt=gestureAt=-1;gestureHold=false;preparedWidth=preparedHeight=0;
+            normalEntryCurve=null;entryReady=null;
+            from.set(decorationBounds);to.set(bounds);radiusFrom=drawnRadius;
+            radiusTo=cornerRadius(bounds,screenBounds,screenRadius,radius);
+            began=SystemClock.elapsedRealtime();
+            motionAt=from.equals(to)&&radiusFrom==radiusTo?began-duration:began;
+            gestureAt=-1;gestureHold=false;preparedWidth=preparedHeight=0;
             decoration=null;decorationAt=-1;exitAlpha=1;
-            paint(1,1);
+            paint(0,drawnAlpha);
         }catch(Exception error){
             try{nextMask.release(0);}
             catch(Exception cleanup){error.addSuppressed(cleanup);android.util.Log.w("NativeComplements","COVER_HANDOFF_MASK_RELEASE_FAILED",cleanup);}
@@ -174,26 +186,38 @@ final class TaskCover {
         return reuse;
     }
     float preparedDensity(){return preparedDensity;}
+    float companionRadius(){return drawnRadius;}
+    RectF companionBounds(){return new RectF(decorationBounds);}
+    float companionAlpha(){
+        return companionAlpha(drawnAlpha);
+    }
+    private float companionAlpha(float coverAlpha){
+        return presentationVisible?(fadeAt>=0&&!exiting?1:Math.max(0,Math.min(1,coverAlpha))):0;
+    }
     String state(){
         return "closed="+closed+" exiting="+exiting+" holding="+mask.holding()+" fading="+(fadeAt>=0)
             +" alpha="+drawnAlpha+" reusedFrames="+reusedFrames+" preparedFrames="+preparedFrames+" from="+from+" to="+to
             +" gestureHold="+gestureHold+" rootValid="+(root!=null&&root.isValid())
             +" backgroundValid="+(background!=null&&background.isValid())+" iconValid="+(icon!=null&&icon.isValid());
     }
-    private boolean continuousDim;
+    private boolean continuousDim,decorationHandleLeft;
     void continuousDim(){continuousDim=true;}
     void entryDecorations(boolean entering){decorationEntry=entering;}
-    boolean decorate(TaskDecoration value,Geometry.Placement canvas,float density,boolean landscape,float alpha,boolean structural)throws Exception{
+    boolean decorate(TaskDecoration value,Geometry.Placement canvas,float density,boolean landscape,float alpha,float handleOffset,boolean handleLeft,boolean structural)throws Exception{
         decoration=value;decorationCanvas=canvas;decorationDensity=density;decorationLandscape=landscape;decorationAlpha=alpha;
-        return decorate(a.transaction(task),structural);
+        decorationHandleOffset=handleOffset;decorationHandleLeft=handleLeft;
+        return decorate(a.transaction(task),structural,drawnAlpha);
     }
-    private boolean decorate(Object tx,boolean structural)throws Exception{
+    private boolean decorate(Object tx,boolean structural,float coverAlpha)throws Exception{
         if(decoration==null)return false;
         float scale=decorationBounds.width()/decorationCanvas.width();
         Geometry.Placement pose=new Geometry.Placement(decorationCanvas.width(),Math.max(1,Math.round(decorationBounds.height()/scale)),
             scale,decorationBounds.left,decorationBounds.top);
-        MotionStyle.Decoration entry=decorationEntry?MotionStyle.entryDecoration(decorationProgress(),fadeIn):new MotionStyle.Decoration(1,1);
+        MotionStyle.Decoration entry=decorationEntry&&normalEntryCurve==null
+            ?MotionStyle.entryDecoration(decorationProgress(),fadeIn):new MotionStyle.Decoration(1,1);
         float alpha=presentationVisible?decorationAlpha*exitAlpha:0;
+        if(normalEntryCurve!=null)alpha=companionAlpha(coverAlpha);
+        decoration.handlePosition(decorationHandleOffset*scale/decorationCanvas.scale(),decorationHandleLeft);
         boolean drawn=decoration.update(task,parent,pose,decorationDensity,decorationLandscape,alpha*entry.handle(),continuousDim?(presentationVisible?1:0):alpha*entry.dim(),structural,tx);
         // Start once the app can present its decorations, including slow cold starts.
         if(decorationEntry&&drawn&&decorationAt<0)decorationAt=SystemClock.elapsedRealtime();
@@ -232,6 +256,7 @@ final class TaskCover {
     /** False means the caller must keep its normal non-cover gesture fallback. */
     boolean gesturePose(RectF bounds,float radius)throws Exception{
         if(!canRetarget()||!validPose(bounds,radius))return false;
+        normalEntryCurve=null;entryReady=null;
         if(!gestureHold)gestureAt=SystemClock.elapsedRealtime();
         gestureHold=true;
         from.set(bounds);to.set(bounds);
@@ -256,7 +281,7 @@ final class TaskCover {
     void resumeTo(RectF bounds,float radius){finishGesture(bounds,radius);}
     /** Milliseconds until the current pose motion reaches its target; 0 when idle or done. */
     long motionRemaining(long now){return motionAt<0?0:Math.max(0,motionAt+duration-now);}
-    void delayEntry(long delay){notBefore=SystemClock.elapsedRealtime()+Math.max(0,delay);}
+    void delayEntry(long delay){notBefore=Math.max(notBefore,SystemClock.elapsedRealtime()+Math.max(0,delay));}
     boolean exiting(){return exiting;}
     long exit(){
         if(exiting)return 0;
@@ -300,28 +325,40 @@ final class TaskCover {
         if(gestureHold){
             if(now-gestureAt>=30000)throw new IllegalStateException("cover gesture timeout");
         }else if(fadeAt<0&&now-began>=5000)throw new IllegalStateException("cover target frame timeout");
-        if(fadeIn&&visible&&entryAt<0&&now>=notBefore)entryAt=now;
+        if(fadeIn&&entryAt<0&&now>=notBefore&&(entryReady==null||entryReady.getAsBoolean()
+            ||now-Math.max(began,notBefore)>=ContactLayout.ENTRY_WAIT_MS))entryAt=now;
         long elapsed=fadeIn?(entryAt<0?0:now-entryAt):now-began;
         long motionElapsed=motionAt<0?elapsed:Math.max(0,now-motionAt);
-        float p=duration==0?1:Math.min(1,motionElapsed/(float)duration);
-        if(ready&&!gestureHold&&p==1&&(!fadeIn||elapsed>=fadeDuration)
-            &&(!decorationEntry||decorationProgress()==1)&&fadeAt<0){
+        boolean normalEntry=normalEntryCurve!=null;
+        long motionDuration=normalEntry?Math.round(duration*MotionStyle.VISIBILITY_MS/(float)COVER_MOTION_MS):duration;
+        float p=normalEntry&&entryAt<0?0:motionDuration==0?1:Math.min(1,motionElapsed/(float)motionDuration);
+        boolean reveal=ready&&!gestureHold&&p==1&&(!fadeIn||normalEntry||elapsed>=fadeDuration)
+            &&(!decorationEntry||normalEntry||decorationProgress()==1)&&fadeAt<0;
+        if(reveal){
             preparingReveal=true;
             try{if(beforeReveal!=null)beforeReveal.prepare();}
             finally{preparingReveal=false;}
-            mask.release(ownerAlpha);fadeAt=now;
+            fadeAt=now;
         }
-        if(fadeAt>=0&&now-fadeAt>=fadeDuration){close();return false;}
+        if(!reveal&&fadeAt>=0&&now-fadeAt>=fadeDuration){close();return false;}
         if(mask.holding())mask.hold();
-        float alpha=fadeAt<0?(fadeIn&&fadeDuration>0?Math.min(1,elapsed/(float)fadeDuration):1):1-(now-fadeAt)/(float)fadeDuration;
-        paint(1-(float)Math.pow(1-p,3),visible?alpha:0);
+        float pose=normalEntry?normalEntryCurve.getInterpolation(p):1-(float)Math.pow(1-p,3);
+        float alpha=fadeAt<0?(normalEntry?pose:fadeIn&&fadeDuration>0?Math.min(1,elapsed/(float)fadeDuration):1)
+            :fadeDuration==0?0:1-(now-fadeAt)/(float)fadeDuration;
+        paint(pose,alpha,reveal);
+        if(reveal&&fadeDuration==0){close();return false;}
         return true;
     }
-    private void paint(float p,float alpha)throws Exception{
+    private void paint(float p,float alpha)throws Exception{paint(p,alpha,false);}
+    private void paint(float p,float alpha,boolean reveal)throws Exception{
         drawIcon();
         if(exiting)exitAlpha=alpha;
         float x=from.left+(to.left-from.left)*p,y=from.top+(to.top-from.top)*p;
         float w=Math.max(1,from.width()+(to.width()-from.width())*p),h=Math.max(1,from.height()+(to.height()-from.height())*p);
+        if(normalEntryCurve!=null&&!exiting){
+            float inset=(1-MotionStyle.HIDDEN_SCALE)*(1-p)/2;
+            x+=w*inset;y+=h*inset;w*=1-2*inset;h*=1-2*inset;
+        }
         decorationBounds.set(x,y,x+w,y+h);
         float size=Math.min(splashPx,Math.min(w,h)*.405f)/iconSize;
         Rect pb=(Rect)a.call(parent,"getBounds");
@@ -338,19 +375,22 @@ final class TaskCover {
             a.call(tx,"setCornerRadius",new Class<?>[]{SurfaceControl.class,float.class},background,radius);
             a.call(tx,"setScale",new Class<?>[]{SurfaceControl.class,float.class,float.class},icon,size,size);
             a.call(tx,"setPosition",new Class<?>[]{SurfaceControl.class,float.class,float.class},icon,(w-iconSize*size)/2,(h-iconSize*size)/2);
-            if(mask.holding())mask.inTransaction(tx,null);
+            if(!reveal&&mask.holding())mask.inTransaction(tx,null);
             tx.setAlpha(root,alpha);
             a.call(tx,"show",new Class<?>[]{SurfaceControl.class},root);
             a.call(tx,"show",new Class<?>[]{SurfaceControl.class},background);
             a.call(tx,"show",new Class<?>[]{SurfaceControl.class},icon);
-            decorate(tx,false);
+            decorate(tx,false,alpha);
+            if(companion!=null)companion.frame(tx,new RectF(x,y,x+w,y+h),companionAlpha(alpha),radius);
             if(frameVsyncId>=0){
                 // Frame-pacing experiment: carry the same transaction metadata as the native
                 // SurfaceAnimationRunner; device comparison still determines the visual result.
                 a.call(tx,"setAnimationTransaction");
                 a.call(tx,"setFrameTimelineVsync",new Class<?>[]{long.class},frameVsyncId);
             }
+            if(reveal)mask.stageRelease(ownerAlpha,tx);
             tx.apply();
+            if(reveal)mask.releaseApplied();
             drawnAlpha=alpha;drawnRadius=radius;
         }
     }

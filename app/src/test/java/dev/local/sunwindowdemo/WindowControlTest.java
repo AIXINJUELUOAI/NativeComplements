@@ -53,7 +53,7 @@ public class WindowControlTest {
     }
     @Test public void resizeAndMiniDragPreserveVisualCenterAndCancelRestoresExactBase(){
         Geometry.Placement p=new Geometry.Placement(1000,1600,.75f,100,200);
-        Geometry.Placement resized=WindowControl.resize(p,.5f,.75f,false,false);
+        Geometry.Placement resized=WindowControl.resize(p,.5f,.75f,false,false,null).placement();
         assertEquals(475,resized.x()+resized.width()*resized.scale()/2,0);assertEquals(800,resized.y()+resized.height()*resized.scale()/2,0);
         WindowControl.Drag drag=WindowControl.drag(p,.8f,.6f,600,900);assertNotNull(drag);
         assertEquals(600,drag.placement().x()+drag.placement().width()*drag.placement().scale()/2,.001f);
@@ -62,7 +62,24 @@ public class WindowControlTest {
         Geometry.Placement committed=WindowControl.endDrag(p,drag.placement(),false);assertEquals(.75f,committed.scale(),0);
         assertEquals(600,committed.x()+committed.width()*committed.scale()/2,.001f);
         assertNull(WindowControl.drag(p,1,Float.NaN,0,0));assertNull(WindowControl.drag(p,1,0,Float.POSITIVE_INFINITY,0));
-        assertThrows(IllegalArgumentException.class,()->WindowControl.resize(p,Float.NaN,.75f,false,false));
+        assertThrows(IllegalArgumentException.class,()->WindowControl.resize(p,Float.NaN,.75f,false,false,null));
+    }
+    @Test public void portraitPreviewCapsTheActualPoseWithoutChangingTheReleaseTarget(){
+        for(boolean appLandscape:new boolean[]{false,true}){
+            Geometry.Placement start=new Geometry.Placement(1000,1600,.72f,100,200);
+            var small=WindowControl.resize(start,.70f,.75f,appLandscape,false,start);
+            assertEquals(.70f,small.placement().scale(),.0001f);
+            var shrink=WindowControl.resize(small.placement(),.28f,.75f,appLandscape,false,start);
+            assertEquals(.72f*.8f,shrink.placement().scale(),.0001f);
+            assertEquals("mini",GestureMath.release(shrink.requestedScale(),.75f,appLandscape,false));
+            var enlarge=WindowControl.resize(shrink.placement(),.96f,.75f,appLandscape,false,start);
+            assertEquals(.72f*1.15f,enlarge.placement().scale(),.0001f);
+            assertEquals("full",GestureMath.release(enlarge.requestedScale(),.75f,appLandscape,false));
+            assertEquals("normal",GestureMath.release(enlarge.placement().scale(),.75f,appLandscape,false));
+            assertEquals(460,enlarge.placement().x()+enlarge.placement().width()*enlarge.placement().scale()/2,.001f);
+            var horizontal=WindowControl.resize(start,.9f,.75f,appLandscape,true,start);
+            assertEquals(horizontal.requestedScale(),horizontal.placement().scale(),0);
+        }
     }
     @Test public void dockAndEdgeStateRespectNativeSafeAreaAndCancelDoesNotLoseHiddenPose(){
         Geometry.Placement p=new Geometry.Placement(1000,1600,.28f,800,200);

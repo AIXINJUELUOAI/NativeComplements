@@ -118,12 +118,7 @@ fun ModuleApp(
             if (!searchOpen) {
             if (page == Page.BackgroundApp && appPackage != null) BackgroundAppActions(appPackage)
             if (page == Page.Motion) MotionActions()
-            if (page == Page.StatusBar) IconButton(onClick = {
-                ShadeStore.setIconScale(context, true, 100)
-                ShadeStore.setIconScale(context, false, 100)
-            }) {
-                Icon(Icons.Default.Refresh, contentDescription = "恢复图标大小")
-            }
+            if (page == Page.SystemControls) HostRestartActions(systemUiOnly = true)
             if (selectingIcons) {
                 TextButton(onClick = {
                     iconSelection = if (selectedIcons.size == controller.apps.size) emptyList()
@@ -142,10 +137,8 @@ fun ModuleApp(
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
-            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() },
-                onStatusBar = { navigate(Page.StatusBar) }, onControlCenter = { navigate(Page.ControlCenter) })
-            Page.StatusBar -> ShadeScreen(bottomInset, section = ShadeSection.StatusBar)
-            Page.ControlCenter -> ShadeScreen(bottomInset, section = ShadeSection.ControlCenter)
+            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
+            Page.SystemControls -> ShadeScreen(bottomInset, section = ShadeSection.Controls)
             Page.Motion -> MotionScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.GameMode -> GameModeScreen(controller.apps, controller.catalogLoaded, bottomInset,
                 onQuick = { navigate(Page.GameQuick) }, onBarrage = { navigate(Page.Barrage) }, onCorner = { navigate(Page.GameCorner) },
@@ -175,6 +168,7 @@ fun ModuleApp(
                         onSuggestions = { navigate(Page.Suggestions) }, onMotion = { navigate(Page.Motion) },
                         onIcons = { navigate(Page.IconLayers) }, onGameMode = { navigate(Page.GameMode) },
                         onShade = { navigate(Page.Shade) },
+                        onSystemControls = { navigate(Page.SystemControls) },
                         onBackground = { navigate(Page.Background) },
                     )
 

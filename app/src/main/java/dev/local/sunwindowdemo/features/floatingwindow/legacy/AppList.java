@@ -98,6 +98,7 @@ public final class AppList {
 
     public record QuickEntry(String id,String label,Drawable icon) {}
     static View quickPage(Context c,List<QuickEntry> entries,Consumer<String> action){return new QuickPage(c,entries,action);}
+    static void refreshQuick(View root,List<QuickEntry> entries){if(root instanceof Tabs tabs){tabs.quickEntries=entries;tabs.apps.quickRefresher.run();}}
     static void updateQuick(View page,List<QuickEntry> entries){((QuickPage)page).update(entries);}
     private static int pixels(Context c,float value){return Math.round(value*c.getResources().getDisplayMetrics().density);}
     static int themeColor(Context c,int attr,int fallback){
@@ -110,6 +111,7 @@ public final class AppList {
     /** The same icon, caption, padding and touch feedback for applications and quick actions. */
     static final class IconTile extends LinearLayout {
         final FrameLayout artwork;final ImageView image;final TextView title;
+        final int iconSize;private EditBadge badge;
         IconTile(Context c,boolean compact,String label,Drawable icon,int text,int accent){
             this(c,compact,false,false,label,icon,text,accent);
         }
@@ -121,15 +123,17 @@ public final class AppList {
             setPadding(pixels(c,2),pixels(c,page?6:compact?2:4),pixels(c,2),pixels(c,2));
             GradientDrawable mask=new GradientDrawable();mask.setColor(Color.WHITE);mask.setCornerRadius(pixels(c,22));
             setBackground(new RippleDrawable(ColorStateList.valueOf((accent&0x00ffffff)|0x26000000),null,mask));
+            iconSize=pixels(c,page?52:compact?32:36);
             artwork=new FrameLayout(c);addView(artwork,new LinearLayout.LayoutParams(-1,pixels(c,page?60:compact?36:40)));
             image=new ImageView(c);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
             if(icon!=null&&icon.getConstantState()!=null)icon=icon.getConstantState().newDrawable(c.getResources()).mutate();
             image.setImageDrawable(icon);
             if(quick){
-                // Fixed white disc and black glyph: the on/off state never changes this appearance.
-                image.setImageTintList(ColorStateList.valueOf(0xff1b1c1f));
+                int glyphColor=QuickActionCatalog.shortcutColor(c,false);
+                int discColor=QuickActionCatalog.shortcutColor(c,true);
+                image.setImageTintList(ColorStateList.valueOf(glyphColor));
                 FrameLayout disc=new FrameLayout(c);
-                GradientDrawable circle=new GradientDrawable();circle.setShape(GradientDrawable.OVAL);circle.setColor(Color.WHITE);
+                GradientDrawable circle=new GradientDrawable();circle.setShape(GradientDrawable.OVAL);circle.setColor(discColor);
                 disc.setBackground(circle);
                 int discSize=pixels(c,compact?32:36),glyph=pixels(c,compact?18:20);
                 artwork.addView(disc,new FrameLayout.LayoutParams(discSize,discSize,Gravity.CENTER));
@@ -142,10 +146,30 @@ public final class AppList {
             title.setGravity(Gravity.TOP|Gravity.CENTER_HORIZONTAL);title.setSingleLine(true);title.setIncludeFontPadding(false);title.setEllipsize(TextUtils.TruncateAt.END);
             addView(title,new LinearLayout.LayoutParams(-1,pixels(c,page?20:17)));setContentDescription(label);
         }
+        void editing(boolean show,boolean selected,int background,int foreground){
+            if(!show){if(badge!=null){artwork.removeView(badge);badge=null;}return;}
+            if(badge==null){
+                badge=new EditBadge(getContext());badge.setTag("shortcut-edit-badge");
+                var params=new FrameLayout.LayoutParams(pixels(getContext(),22),pixels(getContext(),22),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+                badge.setTranslationX(iconSize/2f-pixels(getContext(),2));artwork.addView(badge,params);
+            }
+            badge.background=background;badge.foreground=foreground;badge.setSelected(selected);badge.invalidate();
+        }
+    }
+    /** Geometric marks avoid font baselines, glyph fallback and locale-dependent alignment. */
+    static final class EditBadge extends View {
+        int background,foreground;private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        EditBadge(Context context){super(context);setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);}
+        @Override protected void onDraw(Canvas canvas){
+            float x=getWidth()/2f,y=getHeight()/2f,r=Math.min(x,y);paint.setStyle(Paint.Style.FILL);paint.setColor(background);canvas.drawCircle(x,y,r,paint);
+            paint.setStyle(Paint.Style.STROKE);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeWidth(pixels(getContext(),1.5f));paint.setColor(foreground);
+            float arm=r*.3f;canvas.drawLine(x-arm,y,x+arm,y,paint);if(!isSelected())canvas.drawLine(x,y-arm,x,y+arm,paint);
+        }
     }
 
     private static final class QuickPage extends ScrollView {
         final LinearLayout rows;final Consumer<String> action;final boolean compact;
+        boolean editing;int badgeBackground,badgeForeground;
         final int text,accent;final ArrayList<IconTile> cells=new ArrayList<>();List<String> keys=List.of();
         QuickPage(Context c,List<QuickEntry> entries,Consumer<String> action){
             super(c);this.action=action;compact=c.getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
@@ -154,6 +178,7 @@ public final class AppList {
             setPadding(pixels(c,12),0,pixels(c,12),0);
             rows=new LinearLayout(c);rows.setOrientation(LinearLayout.VERTICAL);addView(rows,new ScrollView.LayoutParams(-1,-2));update(entries);
         }
+        void editing(boolean value,int background,int foreground){editing=value;badgeBackground=background;badgeForeground=foreground;for(IconTile cell:cells)cell.editing(value,false,background,foreground);}
         void update(List<QuickEntry> entries){
             List<String> next=entries.stream().map(QuickEntry::id).toList();Context c=getContext();
             if(entries.isEmpty()){
@@ -165,8 +190,9 @@ public final class AppList {
             if(!keys.equals(next)){
                 keys=next;cells.clear();rows.removeAllViews();LinearLayout row=null;
                 for(int i=0;i<entries.size();i++){
-                    if(i%4==0){row=new LinearLayout(c);rows.addView(row,new LinearLayout.LayoutParams(-1,pixels(c,compact?66:72)));}
-                    QuickEntry entry=entries.get(i);IconTile cell=new IconTile(c,compact,false,true,entry.label(),entry.icon(),text,accent);
+                    if(i%4==0){row=new LinearLayout(c);rows.addView(row,new LinearLayout.LayoutParams(-1,pixels(c,compact?82:86)));}
+                    QuickEntry entry=entries.get(i);IconTile cell=new IconTile(c,compact,false,PaymentShortcuts.target(entry.id())==null,entry.label(),entry.icon(),text,accent);
+                    cell.title.setSingleLine(false);cell.title.setMaxLines(2);cell.title.getLayoutParams().height=pixels(c,32);
                     cell.setOnClickListener(v->action.accept(entry.id()));cells.add(cell);
                     LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,-1,1);p.setMargins(pixels(c,2),0,pixels(c,2),0);row.addView(cell,p);
                 }
@@ -174,17 +200,18 @@ public final class AppList {
             }
             for(int i=0;i<entries.size();i++){
                 QuickEntry entry=entries.get(i);IconTile cell=cells.get(i);
-                cell.title.setText(entry.label());cell.image.setImageDrawable(entry.icon());
-                cell.setContentDescription(entry.label());
+                cell.title.setText(entry.label().replace("支付宝","支付宝\n").replace("微信","微信\n"));cell.image.setImageDrawable(entry.icon());
+                cell.setContentDescription(entry.label()+(editing?"，点击添加":""));
+                cell.editing(editing,false,badgeBackground,badgeForeground);
             }
         }
     }
 
     private static final class Tabs extends LinearLayout {
         final Panel apps;final View quick;
-        final TextView appTab,quickTab;boolean quickShown;
+        final TextView appTab,quickTab;boolean quickShown;List<QuickEntry> quickEntries;
         Tabs(Context c,Panel apps,List<QuickEntry> quickEntries,Consumer<String> quickAction){
-            super(c);this.apps=apps;setOrientation(VERTICAL);setClipToOutline(true);
+            super(c);this.apps=apps;this.quickEntries=quickEntries;setOrientation(VERTICAL);setClipToOutline(true);
             apps.setBackgroundColor(Color.TRANSPARENT);apps.setClipToOutline(false);
             apps.quickAction=quickAction;
             // The shared title/selected area stays above both tabs; the tab row
@@ -197,7 +224,7 @@ public final class AppList {
             quick=new QuickPage(c,availableQuick(quickEntries),id->{
                 if(apps.editing)apps.toggleQuick(id);else quickAction.accept(id);
             });
-            apps.quickRefresher=()->updateQuick((QuickPage)quick,availableQuick(quickEntries));
+            apps.quickRefresher=()->{((QuickPage)quick).editing(apps.editing,apps.tonal,apps.accent);updateQuick(quick,availableQuick(this.quickEntries));};
             quick.setOnScrollChangeListener((v,sx,sy,oldX,oldY)->{if(quickShown)apps.setSelectedCollapsed(sy>0);});
             FrameLayout pages=new FrameLayout(c);addView(pages,new LinearLayout.LayoutParams(-1,0,1));
             pages.addView(apps,new FrameLayout.LayoutParams(-1,-1));pages.addView(quick,new FrameLayout.LayoutParams(-1,-1));select(false);
@@ -448,7 +475,7 @@ public final class AppList {
             renderSelected();refreshRows();
         }
         void toggleQuick(String id){
-            QuickActionCatalog.Action action=QuickActionCatalog.find(id);
+            QuickActionCatalog.Action action=QuickActionCatalog.findWindow(id);
             ShortcutTarget target=action==null?null:ShortcutTarget.fromKey(c,QuickActionCatalog.key(id),apps);
             if(target!=null)toggle(target);
         }
@@ -548,11 +575,8 @@ public final class AppList {
             return true;
         }
         View tile(ShortcutTarget target){
-            IconTile cell=new IconTile(c,compact,page,target.quick,target.label,target.icon,text,accent);
-            if(editing) {
-                TextView badge=label(selectedIndex(target.key())>=0?"−":"+",16,accent);badge.setGravity(Gravity.CENTER);badge.setBackground(round(tonal,12));badge.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-                FrameLayout.LayoutParams b=new FrameLayout.LayoutParams(dp(22),dp(22),Gravity.TOP|Gravity.RIGHT);cell.artwork.addView(badge,b);
-            }
+            IconTile cell=new IconTile(c,compact,page,target.quick&&PaymentShortcuts.target(target.action)==null,target.label,target.icon,text,accent);
+            cell.editing(editing,selectedIndex(target.key())>=0,tonal,accent);
             cell.setContentDescription(target.label+(editing?(selectedIndex(target.key())>=0?"，已选，点击移除":"，点击添加"):""));
             return cell;
         }

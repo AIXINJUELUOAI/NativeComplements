@@ -65,6 +65,12 @@ final class Geometry {
         return new Placement(p.width(),p.height(),p.scale(),side<0?left-p.width()*p.scale()-gap:right+gap,p.y());
     }
     private static float clamp(float v,float low,float high){return Math.max(low,Math.min(v,Math.max(low,high)));}
+    /** Leave room below the normal portrait window without shifting it on contact reveal. */
+    static Placement portraitNormalOffset(Placement base,int displayWidth,int displayHeight,int minY,int lift){
+        if(displayHeight<=displayWidth)return base;
+        float y=Math.max(minY,base.y()-lift);
+        return y==base.y()?base:new Placement(base.width(),base.height(),base.scale(),base.x(),y);
+    }
     static Placement place(int logicalShort, boolean appLandscape,
             int left, int top, int right, int bottom, int margin) {
         if (logicalShort <= 0 || right <= left || bottom <= top || margin < 0)
@@ -74,7 +80,7 @@ final class Geometry {
         int h = appLandscape ? logicalShort : longSide;
         boolean displayPortrait = bottom - top >= right - left;
         float scale = appLandscape ? (displayPortrait ? .9f : .75f)
-            : (displayPortrait ? .75f : 1f);
+            : (displayPortrait ? .80f : 1f);
         if (appLandscape == displayPortrait) scale *= (float) logicalShort / longSide;
         int availableW = right - left - 2 * margin;
         int availableH = bottom - top - 2 * margin;

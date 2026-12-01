@@ -13,6 +13,7 @@ final class ProductFeatures {
     private ProductFeatures() {}
     static void installServer(XposedModule module,ClassLoader loader,Consumer<String> note){
         SuggestionEnvironment.install(module,loader,note);
+        dev.local.sunwindowdemo.features.minusone.MinusOneWidgetRefresh.install(module,loader,note);
         dev.local.sunwindowdemo.features.manualhbm.ManualHbmModule.install(module,loader,note);
         installUndimSuggestion(module,loader,note);
         dev.local.sunwindowdemo.features.edgetouch.EdgeInputFilter.install(module,loader,note);
@@ -36,6 +37,7 @@ final class ProductFeatures {
     }
     static void installNotifications(XposedModule module,ClassLoader loader,Consumer<String> note){
         installSuggestionNotifications(module,loader,note);
+        ContactNotifications.install(module,loader,note);
         BarrageHeadsUp.install(module,loader,note);
     }
     static void connectSystemUi(android.app.Application app,Consumer<String> note){

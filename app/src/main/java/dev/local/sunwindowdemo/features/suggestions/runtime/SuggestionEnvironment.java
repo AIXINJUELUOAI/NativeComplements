@@ -158,7 +158,7 @@ final class SuggestionEnvironment {
                 int systemUi=context.getPackageManager().getPackageUid(BackBridge.PACKAGE,0);
                 boolean ownOverlay=(Integer)owningUid.invoke(focus)==systemUi&&BackBridge.PACKAGE.equals(p.packageName)
                     &&("NativeComplements-suggestions".equals(title)||"NativeComplements-controls".equals(title)
-                        ||"NativeComplements-dismiss".equals(title)||"NativeComplements-suggestion-dismiss".equals(title));
+                        ||"NativeComplements-contacts".equals(title)||"NativeComplements-dismiss".equals(title)||"NativeComplements-suggestion-dismiss".equals(title));
                 boolean system=(p.type>=WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW||BackBridge.PACKAGE.equals(p.packageName))&&!ownOverlay;
                 for(Object hiding:(List<?>)hidingWindows.get(service))if(windowDisplay.invoke(hiding)==display&&visible(hiding)){system=true;break;}
                 boolean keyboard=visible(imeWindow.invoke(display));Rect rect=(Rect)bounds.invoke(display);

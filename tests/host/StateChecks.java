@@ -21,8 +21,12 @@ public final class StateChecks {
         eq("mini",GestureMath.release(.59f,.68f,true,true));
         eq("full",GestureMath.release(.87f,.68f,true,true));
         eq("mini",GestureMath.release(.5f*.65f/.9f,.5f,true,false));
-        if(GestureMath.dragScale(.75f,-100,2133)>=.75f)throw new AssertionError("up must shrink");
-        if(GestureMath.dragScale(.75f,100,2133)<=.75f)throw new AssertionError("down must enlarge");
+        if(Math.abs(GestureMath.dragScale(.75f,-100,1000)-.60f)>.0001f)throw new AssertionError("portrait shrink gain");
+        if(Math.abs(GestureMath.dragScale(.75f,100,1000)-.90f)>.0001f)throw new AssertionError("portrait growth gain");
+        eq("normal",GestureMath.release(GestureMath.dragScale(.75f,70,1000),.75f,false,false));
+        eq("full",GestureMath.release(GestureMath.dragScale(.75f,80,1000),.75f,false,false));
+        eq("normal",GestureMath.release(GestureMath.dragScale(.75f,-95,1000),.75f,false,false));
+        eq("mini",GestureMath.release(GestureMath.dragScale(.75f,-105,1000),.75f,false,false));
         for(boolean app:new boolean[]{false,true})for(boolean display:new boolean[]{false,true}){
             float normal=app==display?(app?.68f:.75f):.50625f;
             float max=(app==display?.96f:1.1f)*normal/(app==display?(app?.68f:.75f):.9f);
@@ -32,11 +36,11 @@ public final class StateChecks {
             eq("full",GestureMath.release(max,normal,app,display));
         }
         if(GestureMath.clampScale(.001f,.2f,false,false)!=.2f)throw new AssertionError("small safe-area fit");
-        // Landscape fit can be .98: the old absolute 1.1 cap never reached full.
+        // A fitted landscape pose can start at .98; the scale clamp must not cap at 1.1.
         for(boolean app:new boolean[]{false,true}){
             Geometry.Placement p=Geometry.place(1200,app,0,0,2670,1200,12);
-            float right=GestureMath.clampScale(GestureMath.dragScale(p.scale(),300,p.width()),p.scale(),app,true);
-            float left=GestureMath.clampScale(GestureMath.dragScale(p.scale(),-400,p.width()),p.scale(),app,true);
+            float right=GestureMath.clampScale(p.scale()*2,p.scale(),app,true);
+            float left=GestureMath.clampScale(0,p.scale(),app,true);
             eq("full",GestureMath.release(right,p.scale(),app,true));
             eq("mini",GestureMath.release(left,p.scale(),app,true));
         }

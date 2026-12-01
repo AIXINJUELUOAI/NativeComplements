@@ -5,6 +5,8 @@ import android.app.ActivityOptions;
 import android.content.*;
 import android.content.res.Configuration;
 import android.view.WindowManager;
+import android.view.SurfaceControl;
+import android.view.Display;
 import android.graphics.*;
 import android.os.*;
 import android.util.AtomicFile;
@@ -46,6 +48,7 @@ final class WindowEngine {
     private IBinder uiLease;
     private long uiSeen;
     private boolean uiReady;
+    private int uiContactPackages;
     private volatile boolean landscapeShareWindow,endOnClose,keepEdgeAwake;
     private static final long END_ON_CLOSE_GRACE_MS=60_000;
     private record PendingAppEnd(TaskCleanupGuard.Key key,int uid){}
@@ -75,6 +78,24 @@ final class WindowEngine {
      * It equals task when that task holds focus, and differs when a focused floating window covers it. */
     record NativeForeground(Object task,String pkg,int userId,Object display,int mode,boolean owned,Object fullscreen) {}
     final ThreadLocal<NativeForeground> launchForeground=new ThreadLocal<>();
+    static final class LaunchAttempt {
+        final Object request,source;final int caller,flags;
+        Object ticket;boolean consumed;
+        LaunchAttempt(Object request,Object source,int caller,int flags){this.request=request;this.source=source;this.caller=caller;this.flags=flags;}
+    }
+    final ThreadLocal<LaunchAttempt> launchAttempt=new ThreadLocal<>();
+    /** Only a verified same-UID continuation of an explicit launch is acquired before its first client configuration. */
+    void beforeNativeResume(Object request){
+        LaunchAttempt attempt=launchAttempt.get();Session s=active;
+        if(attempt==null||attempt.request!=request||attempt.ticket!=null||s==null||s.launchFlow==null
+            ||!s.launchFlow.continuing(SystemClock.elapsedRealtime())||!s.explicitWindow)return;
+        try{
+            if(attempt.caller!=s.uid||a.integer(request,"getUid")!=s.uid||!s.pkg.equals(a.field(request,"packageName")))return;
+            attempt.ticket=activityStarting(attempt.source,request,request,attempt.flags,attempt.caller);
+            if(attempt.ticket!=null)log.accept("LAUNCH_CHAIN_PREPARED task="+active.taskId);
+        }catch(Exception error){log.accept("LAUNCH_CHAIN_PREPARE_FAILED "+FrameworkAccess.reason(error));}
+    }
+
     NativeForeground nativeForeground()throws Exception{
         if(lock==null||root==null)return null;
         synchronized(lock){
@@ -150,7 +171,8 @@ final class WindowEngine {
             data.enforceInterface(Wire.CHANNEL);
             Intent i=Intent.CREATOR.createFromParcel(data);data.enforceNoDataAvail();
             String op=i.getStringExtra("op");
-            if(!java.util.Set.of("RESIZE","END_RESIZE","CANCEL_RESIZE","MOVE","RELEASE","DOCK","MINI","NORMAL","FULL","CLOSE","MINI_SIZE","MUTE","RESTORE_MINI","MINI_DRAG","MINI_DRAG_CANCEL","EDGE_DRAG","EDGE_DOCK","EDGE_BAR_DRAG","EDGE_BAR_DOCK","EDGE_DRAG_CANCEL").contains(op==null?"":op))return false;
+            if(("CONTACTS".equals(op)||"CONTACT_SURFACE".equals(op))&&Binder.getCallingUid()!=uiUid)return false;
+            if(!java.util.Set.of("CONTACT_SURFACE","CONTACTS","RESIZE","END_RESIZE","CANCEL_RESIZE","MOVE","RELEASE","DOCK","MINI","NORMAL","FULL","CLOSE","MINI_SIZE","MUTE","RESTORE_MINI","MINI_DRAG","MINI_DRAG_CANCEL","EDGE_DRAG","EDGE_DOCK","EDGE_BAR_DRAG","EDGE_BAR_DOCK","EDGE_DRAG_CANCEL").contains(op==null?"":op))return false;
             handler.post(()->enqueueControl(i));return true;
         }
     };
@@ -383,7 +405,8 @@ final class WindowEngine {
         Session s=id<0?active:sessions.stream().filter(v->v.taskId==id).findFirst().orElse(null);
         return visible(s)&&s.token.equals(i.getStringExtra("token"))?s:null;
     }
-    private void completeOpen(Intent request,boolean success){
+    private void completeOpen(Intent request,boolean success){completeOpen(request,success,false);}
+    private void completeOpen(Intent request,boolean success,boolean contactSendCanceled){
         if(recoveryOpen!=null&&java.util.Objects.equals(recoveryOpen.getStringExtra("token"),request.getStringExtra("token"))){
             recoveryOpen=null;report("OPEN_WAIT_END");
         }
@@ -391,6 +414,7 @@ final class WindowEngine {
         request.removeExtra("openReply");
         if(reply!=null){
             Bundle result=new Bundle();result.putBoolean("dispatched",request.getBooleanExtra("launchDispatched",false));result.putBoolean("superseded",request.getLongExtra("generation",-1)!=openGeneration);
+            if(contactSendCanceled)result.putLong("contactRetryAfter",request.getLongExtra("generation",-1));
             AndroidWindowLaunch ticket=pendingShortcutLaunch.get();
             result.putInt("taskId",ticket!=null&&ticket.state.generation==request.getLongExtra("generation",-1)?ticket.state.taskId:request.getIntExtra("taskId",-1));
             reply.send(success?1:0,result);
@@ -423,9 +447,13 @@ final class WindowEngine {
     static final class Session {
         Session returnTo;
         LaunchCoverFlow launchFlow;
+        boolean explicitWindow,shortcutReturnMain,returnMainPending;
         boolean parked,restoreForeground,endOnClose,surfaceHidden;
         TaskVisibilityGuard startMask,rotationMask;
-        TaskCover cover;boolean coverDrawn,coverFullscreen;
+        TaskCover cover;boolean coverDrawn,coverFullscreen,coverCommitPending,coverNeedsFreshDraw;
+        int coverGeneration,coverDrawSerial,coverDrawSeq;
+        Object coverDrawWindow;
+        Object backgroundSnapshotTask;
         final RotationGate rotation=new RotationGate();
         final java.util.Set<Object> rotationTransitions=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         boolean rotationProbeQueued;
@@ -469,6 +497,13 @@ final class WindowEngine {
         Geometry.Placement normalPlacement;
         volatile boolean transitioning,fullTransition,transitionHandle;
         volatile float radiusFactor=1,barAlpha=1,opacity=1;
+        float contactsSpace,contactsProgress,contactsTarget,contactsHandleOffset,contactsHandleScale,visibleCornerRadius;
+        boolean contactsIme;
+        Session shortcutSource;
+        int contactsRevision;
+        SurfaceControl contactsSurface;
+        int contactWidth,contactHeight;
+        boolean contactShown;
         int displayW, displayH,displayRotation=-1;
         Geometry.Placement miniDragBase;float miniDragOpacity;
         Geometry.Placement edgeDragBase,edgeDragMini;int edgeDragSide;
@@ -509,7 +544,8 @@ final class WindowEngine {
                     try {
                         int expected = context.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid;
                         clientUid=expected;uiUid=context.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
-                        if(!controlUid(getSentFromUid()))return;
+                        if("CONTACT_SURFACE".equals(i.getStringExtra("op")))return; // Surface capabilities use only the authenticated Binder channel.
+                        if(!controlUid(getSentFromUid())||("CONTACTS".equals(i.getStringExtra("op"))||i.hasExtra("contactToken"))&&getSentFromUid()!=uiUid)return;
                         if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&i.hasExtra("windowExcludedPackages")){
                             java.util.ArrayList<String> excluded=i.getStringArrayListExtra("windowExcludedPackages");
                             java.util.HashSet<String> valid=new java.util.HashSet<>();
@@ -522,6 +558,7 @@ final class WindowEngine {
                                 ||keepEdgeAwake!=i.getBooleanExtra("keepEdgeAwake",false))revokeAudioContinuation();
                             uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
                             uiReady=i.getBooleanExtra("hostReady",false);
+                            uiContactPackages=i.getIntExtra("contactPackages",0)&3;
                             landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
                             autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);
                             updateEndOnClose(i.getBooleanExtra("endOnClose",false));keepEdgeAwake=i.getBooleanExtra("keepEdgeAwake",false);
@@ -607,8 +644,14 @@ final class WindowEngine {
             if(i.getIntExtra("protocol",0)!=Wire.PROTOCOL) throw new IllegalStateException("请重启加载 0.2.0 后端");
             if ("CANCEL_OPEN".equals(op)) { cancelRecoveryOpen(i.getStringExtra("token"));return; }
             if ("GESTURE".equals(op)) { openGeneration++;cancelRecoveryOpen(null);cancelStart("gesture");trace.stop();gestureStart(new Intent(i).putExtra("generation",openGeneration));return; }
-            if ("OPEN".equals(op)) { openGeneration++;cancelRecoveryOpen(null);cancelStart("open");trace.stop();open(new Intent(i).putExtra("generation",openGeneration),0); return; }
-            if ("CLOSE".equals(op)||"NORMAL".equals(op)||"MINI".equals(op)||"FULL".equals(op)||"RESIZE".equals(op)||"END_RESIZE".equals(op)||"CANCEL_RESIZE".equals(op)||"RELEASE".equals(op)||"MOVE".equals(op)||"DOCK".equals(op)||"MINI_SIZE".equals(op)||"MUTE".equals(op)||"RESTORE_MINI".equals(op)||"MINI_DRAG".equals(op)||"MINI_DRAG_CANCEL".equals(op)||"EDGE_DRAG".equals(op)||"EDGE_DOCK".equals(op)||"EDGE_BAR_DRAG".equals(op)||"EDGE_BAR_DOCK".equals(op)||"EDGE_DRAG_CANCEL".equals(op)) {
+            if ("OPEN".equals(op)) {
+                // An asynchronous shortcut lookup may not supersede a newer open.
+                if(i.hasExtra("contactRetryAfter")&&(!i.hasExtra("contactToken")||i.getLongExtra("contactRetryAfter",-1)!=openGeneration)){
+                    completeOpen(i,false);return;
+                }
+                openGeneration++;cancelRecoveryOpen(null);cancelStart("open");trace.stop();open(new Intent(i).putExtra("generation",openGeneration),0);return;
+            }
+            if ("CONTACT_SURFACE".equals(op)||"CONTACTS".equals(op)||"CLOSE".equals(op)||"NORMAL".equals(op)||"MINI".equals(op)||"FULL".equals(op)||"RESIZE".equals(op)||"END_RESIZE".equals(op)||"CANCEL_RESIZE".equals(op)||"RELEASE".equals(op)||"MOVE".equals(op)||"DOCK".equals(op)||"MINI_SIZE".equals(op)||"MUTE".equals(op)||"RESTORE_MINI".equals(op)||"MINI_DRAG".equals(op)||"MINI_DRAG_CANCEL".equals(op)||"EDGE_DRAG".equals(op)||"EDGE_DOCK".equals(op)||"EDGE_BAR_DRAG".equals(op)||"EDGE_BAR_DOCK".equals(op)||"EDGE_DRAG_CANCEL".equals(op)) {
                 control(i); return;
             }
             if ("RESTORE".equals(op)) {
@@ -665,6 +708,13 @@ final class WindowEngine {
                 }
             }
             trace.arm(pkg,openGeneration);
+            if(i.getBooleanExtra("explicitWindow",false)){
+                s.explicitWindow=true;
+                s.shortcutReturnMain=shortcutReturnsMain(i,s.pkg);
+                s.shortcutSource=previous;
+                s.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
+                s.launchFlow.target(a.call(s.task,"topRunningActivity"),SystemClock.elapsedRealtime());
+            }
             s.entryFade=i.getBooleanExtra("predictiveEntry",false)||!i.getBooleanExtra("morphEntry",false);
             bindLease(s,lease);
             try {
@@ -673,6 +723,7 @@ final class WindowEngine {
                     if (find(s.taskId) != s.task || !identity(s.task, s) || !lease.isBinderAlive())
                         throw new IllegalStateException("准备期间任务或控制进程已改变");
                     validate(s.task);
+                    if("normal".equals(s.frame))recordBackgroundSnapshot(s);
                     a.call(atm,"deferWindowLayout");
                     try {
                         prepareGeometry(s); // Bounds hook must know the canvas before switching mode.
@@ -698,13 +749,14 @@ final class WindowEngine {
                         }
                         if(s.miniLanding)pinned=null;
                         active = s;
+                        if(!s.miniLanding&&prepareContactEntry(s))s.placement=normalForIme(s);
                         frameReport("ENTRY_TOUCH_GUARD");
                         a.call(a.field(s.task,"mTransitionController"),"setNoAnimation",new Class<?>[]{a.wc},s.task);
                         if(adopt){
                             prepared.mask.adoptBackdrop();
                             backPreparation=null;
                             if(prepared.cover!=null){
-                                s.entryFade=false;s.cover=prepared.cover;s.coverDrawn=false;s.coverFullscreen=false;
+                                s.entryFade=false;s.cover=prepared.cover;s.coverDrawn=false;s.coverNeedsFreshDraw=true;s.coverFullscreen=false;
                                 if(s.miniLanding)log.accept("SWIPE_COVER_ADOPT_ORDER independent="+s.cover.independentSwipeLayer());
                                 s.cover.entryDecorations(!s.miniLanding);
                                 s.cover.beforeReveal(()->renderFrame(s));
@@ -815,6 +867,13 @@ final class WindowEngine {
             if(!request.getBooleanExtra("launched",false)){
                 ActivityOptions options=ActivityOptions.makeBasic();a.call(options,"setAvoidMoveToFront");
                 if(shortcut||request.hasExtra("openReply"))options.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+                if(request.hasExtra("contactToken")&&!validContactLaunch(request,shortcutLaunch))
+                    throw new IllegalStateException("会话所属小窗已变化");
+                if(shortcut&&request.getBooleanExtra("explicitWindow",false)){
+                    // This request already has a module cover. Avoid a second native starting surface.
+                    try{a.call(options,"setDisableStartingWindow",new Class<?>[]{boolean.class},true);}
+                    catch(Exception ignored){/* Optional on other host ABIs. */}
+                }
                 request.putExtra("launched",true);openPhase(request,"launch",id);trace.arm(pkg,openGeneration);
                 if(shortcut){
                     // The system-issued shortcut PendingIntent preserves its real intent stack.
@@ -832,12 +891,17 @@ final class WindowEngine {
                     // Every PendingIntent jump (notification or suggestion) compares its bound target with the
                     // pre-send fullscreen foreground: landing in that exact task keeps it native.
                     ticket.foreground=nativeForeground();
+                    ticket.state.explicitWindow=request.getBooleanExtra("explicitWindow",false);
                     pendingShortcutLaunch.set(ticket);
                     int result=ShortcutStarter.send(shortcutLaunch,context,request.getParcelableExtra("launchFillIn",Intent.class),(pi,intent,code,data,extras)->{
                         synchronized(ticket){
                             if(pendingShortcutLaunch.get()==ticket&&ticket.state.generation==openGeneration)ticket.state.dispatched(openGeneration);
                         }
                     },handler,options);
+                    if(result==ShortcutStarter.START_CANCELED&&request.hasExtra("contactToken")
+                        &&!ticket.state.dispatched&&ticket.state.taskId<0){
+                        clearShortcutLaunch(generation);completeOpen(request,false,true);return;
+                    }
                     if(result<0||result>3)throw new IllegalStateException("快捷功能启动未获系统接受，result="+result);
                     request.putExtra("launchDispatched",true);
                 }else{
@@ -884,6 +948,7 @@ final class WindowEngine {
                 if(!presentExisting(retained,false)){
                     waitOpen(request,attempt,"wait-session",id);return;
                 }
+                if(shortcutReturnsMain(request,retained.pkg))retained.shortcutReturnMain=true;
                 completeOpen(request,true);clearShortcutLaunch(generation);report("INTENT_REUSED");return;
             }
             String actual=shortcut&&resolved!=null&&resolved.state.targetPackage!=null?resolved.state.targetPackage:pkg;
@@ -891,6 +956,26 @@ final class WindowEngine {
             openPhase(request,"start",id);command(new Intent(request).putExtra("package",actual).putExtra("op","START")
                 .putExtra("taskId",id).putExtra("fadeEntry",true).putExtra("allowInheritedFreeform",shortcut));
         }catch(Throwable e){completeOpen(request,false);clearShortcutLaunch(generation);note("OPEN_FAILED："+pkg+"："+FrameworkAccess.reason(e));}
+    }
+    private static boolean shortcutReturnsMain(Intent request,String pkg){
+        return "com.tencent.mm".equals(pkg)&&request.hasExtra("shortcutLaunch")
+            &&request.getBooleanExtra("explicitWindow",false)&&request.getBooleanExtra("shortcutReturnMain",false);
+    }
+    private boolean validContactLaunch(Intent request,android.app.PendingIntent launch)throws Exception{
+        synchronized(lock){
+            Session s=active;
+            if(s==null||!ContactSwitchBar.wanted(s.pkg)||!s.pkg.equals(request.getStringExtra("package"))
+                ||!s.token.equals(request.getStringExtra("contactToken"))||s.taskId!=request.getIntExtra("contactTask",-1)
+                ||!uiReady||s.lease!=uiLease||s.lease!=request.getExtras().getBinder("lease")||!s.lease.isBinderAlive()
+                ||!live(s)||s.restoring||s.closing||s.transitioning||s.cover!=null||s.fullTransition||s.parked
+                ||s.screenSuspended||s.prioritySuspended||s.contactsIme||!s.contactShown||!"normal".equals(s.frame)
+                ||launch==null||launch.getCreatorUid()!=s.uid||!s.pkg.equals(launch.getCreatorPackage()))return false;
+            Object display=a.call(s.task,"getDisplayContent"),top=a.call(s.task,"topRunningActivity");
+            return s.userId==(Integer)a.field(a.field(wms,"mPolicy"),"mCurrentUserId")
+                &&display==a.call(root,"getDefaultDisplay")&&a.integer(display,"getDisplayId")==0
+                &&top!=null&&a.integer(top,"getUid")==s.uid&&s.pkg.equals(a.field(top,"packageName"))
+                &&priorityState(s)==0;
+        }
     }
     private void clearShortcutLaunch(long generation){
         AndroidWindowLaunch ticket=pendingShortcutLaunch.get();
@@ -974,14 +1059,16 @@ final class WindowEngine {
                 String pkg=(String)a.field(record,"packageName");
                 dev.local.sunwindowdemo.features.iconlayers.IconAssets.started(pkg);
                 Object task=a.call(record,"getTask");Session s=sessionFor(task);
+                if(task!=null&&a.bool(task,"isVisibleRequested")&&(s==null||!s.closing||s.restoreForeground)){
+                    int uid=a.integer(record,"getUid");
+                    cancelPendingAppEnd(pkg,uid/100000,uid);
+                    if(cleanup!=null)cleanup.resumed(pkg,uid/100000,uid);
+                }
                 if(visible(s)&&!s.parked&&!s.restoring){
                     if(!s.closing)cancelPendingAppEnd(s.pkg,s.userId,s.uid);
                     if(cleanup!=null)cleanup.acquired(s.pkg,s.userId,s.uid);
-                }else if(s==null&&task!=null&&a.bool(task,"isVisibleRequested")){
-                    int uid=a.integer(record,"getUid"),user=uid/100000;
-                    cancelPendingAppEnd(pkg,user,uid);
-                    if(cleanup!=null)cleanup.resumed(pkg,user,uid);
                 }
+                syncBackgroundProtection();
             }
         }}catch(Exception error){log.accept("ICON_LAUNCH_OBSERVER_FAILED "+FrameworkAccess.reason(error));}
     }
@@ -1073,7 +1160,7 @@ final class WindowEngine {
             // Native ActivityStarter has already delivered the real Intent/grants/result chain.
             // Re-present that exact task; never substitute the package's launcher page.
             if(retained.launchFlow==null||!retained.launchFlow.continuing(SystemClock.elapsedRealtime()))retained.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
-            else retained.launchFlow.changed(SystemClock.elapsedRealtime());
+            else retained.launchFlow.target(started,SystemClock.elapsedRealtime());
             if("normal".equals(retained.frame)&&!retained.parked)beginCover(retained,retained.placement,retained.placement,false);
             return new ShareReused(retained);
         }
@@ -1116,8 +1203,8 @@ final class WindowEngine {
     /** Shared by share and linked-task acquisition: hide the native launch, present the session, suppress the native animation. */
     private void maskAndActivate(Session s,Object task,Geometry.Placement placement)throws Exception{
         s.startMask=new TaskVisibilityGuard(a,task);s.startMask.hide();
-        activate(s,placement);
         a.call(a.field(task,"mTransitionController"),"setNoAnimation",new Class<?>[]{a.wc},task);
+        activate(s,placement);
     }
     /** True while any retained session is still being restored to its original task state. */
     private boolean anyRestoring(){return sessions.stream().anyMatch(s->s.restoring);}
@@ -1399,8 +1486,10 @@ final class WindowEngine {
             if(s==null||recovering||s.restoring||s.closing||s.fullTransition||s.screenSuspended
                 ||screenBlocked()||pendingStart!=null||!"normal".equals(s.frame))return null;
             boolean forwarding=continuingShare(s,source,requestActivity,realCallingUid);
-            if(s.prioritySuspended&&!forwarding)return null;
-            if(forwarding&&!continuationPriorityAllowed(s))return null;
+            if(s.prioritySuspended&&!forwarding){log.accept("LINKED_START_REJECTED task="+s.taskId+" reason=unverified-continuation");return null;}
+            if(forwarding&&!continuationPriorityAllowed(s)){
+                log.accept("LINKED_START_REJECTED task="+s.taskId+" reason=native-priority");return null;
+            }
             // Native system interactions keep their own dialog/picker presentation,
             // including starts originating inside an existing floating application.
             if(nativeWindowRequest(requestActivity)||!ShareWindow.eligibleIntent((Intent)a.field(requestActivity,"intent"),false))return null;
@@ -1411,7 +1500,7 @@ final class WindowEngine {
                 if(top==null||a.integer(top,"getUid")!=s.uid||!s.pkg.equals(a.field(top,"packageName")))return null;
             }
             if(target==s.task){
-                if(sourceTask==s.task&&s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime()))s.launchFlow.changed(SystemClock.elapsedRealtime());
+                if(sourceTask==s.task&&s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime()))s.launchFlow.target(started,SystemClock.elapsedRealtime());
                 if(ownedLaunch(a.integer(requestActivity,"getUid"),s.uid,
                     (Integer)a.field(target,"mUserId"),s.userId,a.call(requestActivity,"getDisplayContent"),a.call(target,"getDisplayContent"))){
                     preserveOwnedTask(s);return new OwnedStart(s);
@@ -1430,7 +1519,7 @@ final class WindowEngine {
             if(a.integer(target,"getActivityType")!=1)return null;
             ComponentName component=(ComponentName)a.field(target,"realActivity");
             if(component==null||!Wire.allowedPackage(component.getPackageName())||Wire.PKG.equals(component.getPackageName()))return null;
-            if(keepNativeForeground(launchForeground.get(),target,(String)a.field(requestActivity,"packageName"),
+            if(!forwarding&&keepNativeForeground(launchForeground.get(),target,(String)a.field(requestActivity,"packageName"),
                 (Integer)a.field(target,"mUserId"),a.call(target,"getDisplayContent")))return null;
             Session next=sessionFor(target);
             if(next==null&&windowExcludedPackages.contains(component.getPackageName())){
@@ -1445,6 +1534,9 @@ final class WindowEngine {
                 bindAndSave(next,s.lease);
                 created=next;
             }else if(next.restoring)return null;
+            next.explicitWindow=s.explicitWindow;
+            next.shortcutReturnMain=s.shortcutReturnMain&&s.pkg.equals(next.pkg);
+            next.shortcutSource=s.shortcutSource;
             next.launchFlow=s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime())?s.launchFlow:new LaunchCoverFlow(SystemClock.elapsedRealtime());
             next.launchFlow.changed(SystemClock.elapsedRealtime());
             SwitchStart ticket=new SwitchStart(s,next,fresh,openGeneration);
@@ -1486,7 +1578,7 @@ final class WindowEngine {
         handler.post(()->{
             try{synchronized(lock){
                 if(pendingStart!=ticket||active!=ticket.target)return;
-                pendingStart=null;
+                pendingStart=null;syncBackgroundProtection();
                 Session next=ticket.target;
                 if(!success||ticket.generation!=openGeneration||!next.lease.isBinderAlive()){
                     activate(ticket.from,next.placement);
@@ -1516,6 +1608,7 @@ final class WindowEngine {
     private void cancelStart(String reason){
         SwitchStart ticket=pendingStart;pendingStart=null;
         if(ticket==null)return;
+        syncBackgroundProtection();
         try{synchronized(lock){
             if(ticket.target.startMask!=null)ticket.target.startMask.transfer();
             if(active==ticket.target)renderFrame(ticket.target);
@@ -1580,7 +1673,8 @@ final class WindowEngine {
         if(cleanup!=null)cleanup.acquired(next.pkg,next.userId,next.uid);
         next.screenSuspended=false;
         Session previous=active;
-        if(previous!=null&&previous!=next&&!live(previous)){
+        if(previous!=null&&previous!=next&&!live(previous)
+            &&!(previous.cover!=null&&previous.cover.canRetarget()&&next.launchFlow!=null&&previous.launchFlow==next.launchFlow&&next.launchFlow.active())){
             if(pinned==previous)pinned=null;
             active=null;endCover(previous);retire(previous);previous=null;
         }
@@ -1597,6 +1691,7 @@ final class WindowEngine {
             rememberOrientation(previous);
             previous.animationRev++;previous.transitioning=false;previous.entering=false;
             previous.fullTransition=false;previous.parked=true;previous.opacity=0;
+            contactSurface(previous);
             a.call(previous.task,"setFocusable",new Class<?>[]{boolean.class},false);
             if(previous.decoration!=null)previous.decoration.hide(previous.task);
             a.opacity(previous.task,0);
@@ -1606,16 +1701,18 @@ final class WindowEngine {
         next.animationRev++;next.entering=true;next.entryStarted=false;next.entryFade=true;
         next.transitioning=true;next.fullTransition=false;next.presented=false;next.opacity=0;next.barAlpha=0;
         active=next;
+        syncBackgroundProtection();
         a.call(atm,"deferWindowLayout");
         try{
             prepareGeometry(next);
+            if(prepareContactEntry(next))next.placement=normalForIme(next);
             if(next.decoration==null)next.decoration=new TaskDecoration(a);
             if(continueCover){
                 TaskCover cover=previous.cover;
                 try{
                     float density=a.config(next.task,false).densityDpi/160f;
                     cover.handoff(next.task,next.parent,visualBounds(next.placement),density*MotionStyle.radius(next.placement.scale(),next.defaultScale));
-                    previous.cover=null;coverTasks.remove(previous.task);
+                    previous.cover=null;previous.shortcutSource=null;coverTasks.remove(previous.task);
                     next.cover=cover;next.coverDrawn=false;next.coverFullscreen=false;
                     prepareCover(next,cover);pollCover(next,cover);
                     log.accept("COVER_CHAIN_HANDOFF from="+previous.taskId+" to="+next.taskId);
@@ -1628,7 +1725,7 @@ final class WindowEngine {
             Object top=a.call(next.task,"topRunningActivity");
             Object main=top==null?null:a.call(top,"findMainWindow",new Class<?>[]{boolean.class},false);
             if(main!=null&&a.bool(main,"isDrawn")&&coverConfigurationMatches(next,main))next.coverDrawn=true;
-            if(next.cover!=null){next.cover.delayEntry(entryDelay);if(continuousDim)next.cover.continuousDim();}
+            if(next.cover!=null){if(!continueCover)next.cover.delayEntry(entryDelay);if(continuousDim)next.cover.continuousDim();}
             frameReport("LINKED_TOUCH_GUARD");
             a.opacity(next.task,0);
             a.call(next.task,"setFocusable",new Class<?>[]{boolean.class},true);
@@ -1687,6 +1784,22 @@ final class WindowEngine {
         endCover(s);
         restoreRetired(s,0);
     }
+    /** Fail an explicit floating shortcut behind the original UI, keeping the real native task recoverable. */
+    private void fallbackShortcut(Session s){
+        try{
+            Session source=s.shortcutSource;
+            s.shortcutSource=null;
+            if(source!=null&&source!=s&&sessions.contains(source)&&source.lease==s.lease
+                &&source.parked&&"normal".equals(source.frame)&&live(source)&&!source.prioritySuspended){
+                rollbackDefault(s,source,pinned);
+            }
+            holdRestoreMask(s,s.task);
+            if(active==s)active=null;
+            if(pinned==s)pinned=null;
+            retire(s);
+            note("SHORTCUT_WINDOW_FAILED：快捷入口未能在小窗中显示");
+        }catch(Exception failure){recover("快捷入口恢复失败："+FrameworkAccess.reason(failure));}
+    }
     private void retire(Session s){
         if(s==active||s.restoring)return;
         revokeAudioContinuation();
@@ -1715,11 +1828,8 @@ final class WindowEngine {
             boolean starting=!s.coverFollowing;
             s.entryControl=null;s.entering=false;s.entryStarted=true;s.opacity=1;s.barAlpha=1;
             s.animationRev++;s.transitioning=false;s.resizing="RESIZE".equals(op);s.coverFollowing=true;
-            Geometry.Placement p=s.placement;
-            if("RESIZE".equals(op)||"END_RESIZE".equals(op)){
-                float scale=i.getFloatExtra("scale",p.scale());
-                s.placement=WindowControl.resize(p,scale,s.defaultScale,s.landscape,s.displayW>s.displayH);
-            }
+            float requested=s.placement.scale();
+            if("RESIZE".equals(op)||"END_RESIZE".equals(op))requested=resizePlacement(s,i);
             s.cover.gesturePose(visualBounds(s.placement),coverRadius(s,s.placement));
             renderFrame(s);
             if(starting){
@@ -1728,7 +1838,7 @@ final class WindowEngine {
             }
             if("RESIZE".equals(op)){frameReport("ENTRY_GESTURE");return true;}
             String target=WindowControl.form(op);
-            if(target==null)target=GestureMath.release(s.placement.scale(),s.defaultScale,s.landscape,s.displayW>s.displayH);
+            if(target==null)target=GestureMath.release(requested,s.defaultScale,s.landscape,s.displayW>s.displayH);
             s.resizing=false;
             if("full".equals(target)||"closed".equals(target)){
                 s.coverFollowing=false;s.cover.finishGesture(visualBounds(s.placement),coverRadius(s,s.placement));
@@ -1742,6 +1852,13 @@ final class WindowEngine {
         Session s=controlled(i);
         if(s==null||s.restoring)throw new IllegalStateException("小窗已结束");
         String op=i.getStringExtra("op");
+        if("CONTACT_SURFACE".equals(op)||"CONTACTS".equals(op)){
+            synchronized(lock){
+                if("CONTACT_SURFACE".equals(op))bindContacts(s,i);
+                else contacts(s,i.getFloatExtra("scale",0));
+            }
+            return;
+        }
         long resizeGesture=i.getLongExtra("resizeGesture",0);
         synchronized(lock){
             if(resizeGesture!=0&&(s!=active||!"normal".equals(s.frame)||!s.resizeNavigation.accepts(resizeGesture)))return;
@@ -1800,10 +1917,9 @@ final class WindowEngine {
         synchronized(lock){
             if("RESIZE".equals(op)||"END_RESIZE".equals(op)) {
                 s.barAlpha=1;
-                float scale=i.getFloatExtra("scale",p.scale());
-                s.placement=WindowControl.resize(p,scale,s.defaultScale,s.landscape,s.displayW>s.displayH);
+                float requested=resizePlacement(s,i);
                 if("END_RESIZE".equals(op)){
-                    String target=GestureMath.release(s.placement.scale(),s.defaultScale,s.landscape,s.displayW>s.displayH);
+                    String target=GestureMath.release(requested,s.defaultScale,s.landscape,s.displayW>s.displayH);
                     changeForm(s,target);
                     return;
                 }
@@ -1825,6 +1941,12 @@ final class WindowEngine {
             renderFrame(s);
         }
         if("RESIZE".equals(op)||"MOVE".equals(op))frameReport(op);else report(op);
+    }
+    private float resizePlacement(Session s,Intent request){
+        WindowControl.Resize resize=WindowControl.resize(s.placement,request.getFloatExtra("scale",s.placement.scale()),
+            s.defaultScale,s.landscape,s.displayW>s.displayH,s.resizeNavigation.before());
+        s.placement=resize.placement();
+        return resize.requestedScale();
     }
     private void trackResize(Session s,long resizeGesture){
         if(resizeGesture==0)s.resizeNavigation.complete();
@@ -1886,7 +2008,8 @@ final class WindowEngine {
             if(active!=s||recovering||s.restoring||s.closing||s.transitioning||s.fullTransition||s.parked
                 ||s.prioritySuspended||s.screenSuspended||pendingStart!=null||!"normal".equals(s.frame)||!s.lease.isBinderAlive()
                 ||context.getSystemService(KeyguardManager.class).isKeyguardLocked()
-                ||!context.getSystemService(PowerManager.class).isInteractive()||s.returnTo!=null&&returnTarget(s)==null)return null;
+                ||!context.getSystemService(PowerManager.class).isInteractive()
+                ||s.returnTo!=null&&returnTarget(s)==null&&!s.shortcutReturnMain)return null;
             Object top=a.call(s.task,"topRunningActivity"),first=a.call(s.task,"getRootActivity");
             if(top==null||top!=first||(Boolean)a.field(top,"finishing"))return null;
             Object display=a.call(s.task,"getDisplayContent");
@@ -1912,8 +2035,10 @@ final class WindowEngine {
         try{synchronized(lock){
             if(!sameBackRoot(expected)||token!=null&&!isBackRootToken(expected,token))return false;
             Session s=active;
-            if(s.returnTo!=null){if(!returnFromTask(s))return false;}
-            else close(s);
+            if(!returnFromTask(s)&&!returnToShortcutMain(s)){
+                if(s.returnTo!=null)return false;
+                close(s);
+            }
             log.accept("WINDOW_BACK_INTERCEPTED task="+s.taskId+" source="+source+" linked="+(s.returnTo!=null)+" retained=true");return true;
         }}catch(Exception e){log.accept("LINKED_BACK_INTERCEPT_FAILED "+FrameworkAccess.reason(e));return false;}
     }
@@ -1936,7 +2061,37 @@ final class WindowEngine {
         log.accept("CLOSE_REQUEST source=application-back task="+s.taskId);
         try{a.call(a.field(task,"mTransitionController"),"setNoAnimation",new Class<?>[]{a.wc},task);}
         catch(Exception e){log.accept("BACK_CLOSE_NO_ANIMATION_FAILED "+FrameworkAccess.reason(e));}
-        handler.post(()->{if(active==s&&!s.restoring&&!returnFromTask(s))close(s);});return true;
+        handler.post(()->{if(active==s&&!s.restoring&&!returnFromTask(s)&&!returnToShortcutMain(s))close(s);});return true;
+    }
+    /** An explicit shortcut can start directly at its root. Resolve the app's own launcher entry on Back. */
+    private boolean returnToShortcutMain(Session s){
+        if(!s.shortcutReturnMain||s!=active||s.closing||s.restoring||s.userId!=0||s.lease!=uiLease
+            ||screenBlocked()||s.prioritySuspended)return false;
+        if(s.returnMainPending)return true;
+        Intent main=context.getPackageManager().getLaunchIntentForPackage(s.pkg);
+        if(main==null||main.getComponent()==null||!s.pkg.equals(main.getComponent().getPackageName()))return false;
+        s.returnMainPending=true;
+        handler.post(()->{
+            if(s!=active||s.closing||s.restoring||s.lease!=uiLease||screenBlocked()){s.returnMainPending=false;return;}
+            try{
+                String token=Wire.token();
+                ActivityOptions creator=ActivityOptions.makeBasic();
+                creator.setPendingIntentCreatorBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
+                var launch=android.app.PendingIntent.getActivity(context,token.hashCode(),main,
+                    android.app.PendingIntent.FLAG_IMMUTABLE|android.app.PendingIntent.FLAG_ONE_SHOT,creator.toBundle());
+                var reply=new ResultReceiver(handler){
+                    @Override protected void onReceiveResult(int result,Bundle data){
+                        s.returnMainPending=false;
+                        if(result==1)s.shortcutReturnMain=false;
+                    }
+                };
+                command(new Intent(Wire.COMMAND).putExtra("protocol",Wire.PROTOCOL).putExtra("op","OPEN")
+                    .putExtra("package",s.pkg).putExtra("taskId",-1).putExtra("token",token)
+                    .putExtra("shortcutLaunch",launch).putExtra("shortcutUser",android.os.Process.myUserHandle())
+                    .putExtra("explicitWindow",true).putExtra("openReply",reply));
+            }catch(RuntimeException unavailable){s.returnMainPending=false;log.accept("SHORTCUT_MAIN_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
+        });
+        return true;
     }
     private void close(Session s){
         revokeAudioContinuation();
@@ -1965,7 +2120,7 @@ final class WindowEngine {
         float startAlpha=show?1:s.opacity,startBar=show?1:s.barAlpha;
         float durationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
-        final long duration=Math.max(0,Math.round(240_000_000L*durationScale));
+        final long duration=Math.max(0,Math.round(MotionStyle.VISIBILITY_MS*1_000_000L*durationScale));
         report(show?"APPEARING":"CLOSING");
         frames.postFrameCallback(new Choreographer.FrameCallback(){
             long began=-1,lastFrame=-1,maxGap;int callbacks;
@@ -1982,7 +2137,7 @@ final class WindowEngine {
                         float t=duration==0?1:Math.min(1,(float)(now-began)/duration);
                         float progress=modeCurve.getInterpolation(show?t:1-t);
                         MotionStyle.Visibility sample=MotionStyle.visibility(target,progress);
-                        s.placement=show?target:sample.placement();s.opacity=startAlpha*sample.alpha();s.barAlpha=startBar*sample.alpha();
+                        s.placement=sample.placement();s.opacity=startAlpha*sample.alpha();s.barAlpha=startBar*sample.alpha();
                         renderFrame(s);callbacks++;
                         frameReport(show?"APPEARING":"CLOSING");
                         if(t<1){frames.postFrameCallback(this);return;}
@@ -2032,8 +2187,12 @@ final class WindowEngine {
         Rect safe=new Rect();
         synchronized(lock){restoreSlotOrder();safe.set(safeArea(a.call(s.task,"getDisplayContent"),false));}
         float margin=s.placementMargin;
+        float contactOffset=s.contactsHandleOffset;
+        boolean expanding=startBar==0&&"normal".equals(target);
+        if(expanding)prepareContactEntry(s);
         Geometry.Placement end=normalForIme(s);
         if("mini".equals(target)) {
+            s.contactsHandleOffset=contactOffset;
             end=WindowControl.miniTarget(start,s.miniPlacement,s.defaultScale,controlSafe(safe,margin),s.miniLarge);
             s.miniPlacement=end;
         }
@@ -2077,6 +2236,8 @@ final class WindowEngine {
             bounds.centerX()-start.width()*scale/2,bounds.centerY()-start.height()*scale/2);
         beginCover(s,start,new Geometry.Placement(bounds.width(),bounds.height(),1,bounds.left,bounds.top),true);
         s.fullTransition=true;s.animationRev++;
+        cancelPendingAppEnd(s.pkg,s.userId,s.uid);
+        syncBackgroundProtection();
         animate(s,start,end,true,"mini".equals(s.frame)?0:s.barAlpha,0);
     }
     private void animate(Session s,Geometry.Placement start,Geometry.Placement end,boolean full,float startBar,float endBar) {
@@ -2085,10 +2246,12 @@ final class WindowEngine {
         float durationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),
             android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
         boolean modeChange=startBar!=endBar;
+        boolean awaitingContacts=startBar==0&&endBar==1&&s.contactsProgress>0&&!s.contactsIme;
+        if(awaitingContacts)frameReport("CONTACT_ENTRY_PREPARE");
         final long duration=Math.max(0,Math.round((full||modeChange?320:336)*1_000_000L*durationScale));
         final android.animation.TimeInterpolator curve=full||modeChange?modeCurve:new android.view.animation.AccelerateDecelerateInterpolator();
         frames.postFrameCallback(new Choreographer.FrameCallback(){
-            long began=-1,lastFrame=-1;
+            long began=-1,lastFrame=-1,waitingSince=-1;
             long previousDraw=-1,maxGap,maxWork;int callbacks,nativeWaits;
             public void doFrame(long time){
                 if(!visible(s)||s.restoring||s.animationRev!=revision)return;
@@ -2099,6 +2262,12 @@ final class WindowEngine {
                             nativeWaits++;
                             if(began>=0&&lastFrame>=0)began+=time-lastFrame;
                             lastFrame=time;frames.postFrameCallback(this);return;
+                        }
+                        if(began<0&&awaitingContacts&&!contactEntryReady(s)){
+                            if(waitingSince<0)waitingSince=time;
+                            if(time-waitingSince<ContactLayout.ENTRY_WAIT_MS*1_000_000L){
+                                frames.postFrameCallback(this);return;
+                            }
                         }
                     }
                     if(began<0)began=time;
@@ -2273,22 +2442,166 @@ final class WindowEngine {
             Rect displayBounds = (Rect) a.call(display, "getBounds");
             Rect safe = safeArea(display);
             Rect mini = safeArea(display,false);
-            int margin = Math.round(a.config(display, false).densityDpi / 160f * (displayBounds.width()>displayBounds.height()?4:12));
+            float density=a.config(display,false).densityDpi/160f;
+            int margin=Math.round(density*(displayBounds.width()>displayBounds.height()?4:12));
             Geometry.Placement p = Geometry.place(s.logicalShort, s.landscape,
                 safe.left, safe.top, safe.right, safe.bottom, margin);
-            s.defaultScale=p.scale();s.normalPlacement=p;
+            s.defaultScale=p.scale();
+            s.normalPlacement=Geometry.portraitNormalOffset(p,displayBounds.width(),displayBounds.height(),safe.top+margin,Math.round(48*density));
             s.miniPlacement=Geometry.miniTopRight(p,p.scale(),mini.left,mini.top,mini.right,mini.bottom,margin,s.miniLarge);
-            s.placement="mini".equals(s.frame)?s.miniPlacement:p;
+            s.placement="mini".equals(s.frame)?s.miniPlacement:s.normalPlacement;
             s.displayW=displayBounds.width();s.displayH=displayBounds.height();s.displayRotation=a.integer(display,"getRotation");
             s.safeBounds=new Rect(safe);s.miniBounds=mini;s.placementMargin=margin;
     }
     Geometry.Placement normalForIme(Session s)throws Exception{
         Geometry.Placement normal=s.normalPlacement;
-        if(normal==null||s.displayW>s.displayH)return normal;
-        Object display=a.call(s.task,"getDisplayContent");Rect bounds=(Rect)a.call(display,"getBounds");
-        Object state=a.call(a.call(display,"getInsetsStateController"),"getRawInsetsState");
-        Insets ime=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,android.view.WindowInsets.Type.ime(),false);
-        return Geometry.avoidIme(normal,s.displayW,s.displayH,ime.bottom);
+        if(normal==null)return null;
+        boolean imeVisible=false;
+        if(s.displayW<=s.displayH||s.contactsProgress>0){
+            Object display=a.call(s.task,"getDisplayContent");Rect bounds=(Rect)a.call(display,"getBounds");
+            Object state=a.call(a.call(display,"getInsetsStateController"),"getRawInsetsState");
+            Insets ime=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,android.view.WindowInsets.Type.ime(),false);
+            Object imeWindow=a.call(display,"getImeWindow");
+            imeVisible=ime.bottom>0||imeWindow!=null&&a.bool(imeWindow,"isVisible");
+            if(s.displayW<=s.displayH)normal=Geometry.avoidIme(normal,s.displayW,s.displayH,ime.bottom);
+        }
+        if(imeVisible!=s.contactsIme){s.contactsIme=imeVisible;imePlacementChanged(s);}
+        if(!imeVisible&&"normal".equals(s.frame)&&s.contactsProgress>0){
+            boolean side=s.displayW>s.displayH;
+            float left=s.safeBounds==null?0:s.safeBounds.left+s.placementMargin;
+            float right=s.safeBounds==null?s.displayW:s.safeBounds.right-s.placementMargin;
+            float density=a.config(s.task,false).densityDpi/160f;
+            s.contactsHandleScale=normal.scale();
+            if(side){
+                s.contactsHandleOffset=ContactLayout.sideHandleOffset(s.contactsProgress,normal.scale(),density);
+                return ContactLayout.sideWindow(normal,s.contactsProgress,left,right,density,handleOnLeft(s));
+            }
+            s.contactsHandleOffset=ContactLayout.portraitHandleOffset(s.contactsProgress,normal.scale(),density);
+            return ContactLayout.window(normal,s.contactsSpace,s.contactsProgress,
+                s.safeBounds==null?s.displayH:s.safeBounds.bottom,density);
+        }
+        if(!s.transitioning)s.contactsHandleOffset=0;
+        return normal;
+    }
+    private boolean prepareContactEntry(Session s)throws Exception{
+        if(!uiReady||s.lease!=uiLease||s.userId!=0||!"normal".equals(s.frame)
+            ||(uiContactPackages&ContactSwitchBar.packageBit(s.pkg))==0
+            ||a.integer(a.call(s.task,"getDisplayContent"),"getDisplayId")!=0)return false;
+        s.contactsRevision++;
+        s.contactsSpace=Math.round(ContactLayout.SPACE_DP*a.config(s.task,false).densityDpi/160f);
+        s.contactsTarget=s.contactsProgress=1;
+        return true;
+    }
+    private boolean contactEntryReady(Session s){
+        return s.contactsIme||s.contactsProgress==0||s.contactShown&&s.contactsSurface!=null&&s.contactsSurface.isValid();
+    }
+    private static boolean handleOnLeft(Session s){
+        return s.displayW>s.displayH&&s.normalPlacement!=null&&ContactLayout.handleOnLeft(s.normalPlacement,
+            s.safeBounds==null?0:s.safeBounds.left,s.safeBounds==null?s.displayW:s.safeBounds.right);
+    }
+    private static float contactHandleOffset(Session s,Geometry.Placement pose){
+        return ContactLayout.handleOffset(s.contactsHandleOffset,s.contactsHandleScale,pose.scale());
+    }
+    private void bindContacts(Session s,Intent request)throws Exception{
+        SurfaceControl surface=request.getParcelableExtra("contactSurface",SurfaceControl.class);
+        try{
+            if(s.userId!=0||!ContactSwitchBar.wanted(s.pkg)||s.lease!=uiLease
+                ||request.getExtras().getBinder("lease")!=uiLease||a.integer(a.call(s.task,"getDisplayContent"),"getDisplayId")!=0)return;
+            boolean show=request.getBooleanExtra("contactShown",false);
+            if(s!=active){
+                if(!show&&surface==null)s.contactShown=false;
+                return;
+            }
+            if(surface!=null){
+                int width=request.getIntExtra("contactWidth",0),height=request.getIntExtra("contactHeight",0);
+                if(!surface.isValid()||width<=0||height<=0||width>s.displayW||height>s.displayH)return;
+                clearContactSurface(s);
+                s.contactsSurface=surface;surface=null;s.contactWidth=width;s.contactHeight=height;
+                log.accept("CONTACT_SURFACE_BOUND task="+s.taskId+" width="+width+" height="+height);
+            }
+            s.contactShown=show;
+            renderFrame(s);
+        }finally{if(surface!=null)surface.release();}
+    }
+    private void clearContactSurface(Session s)throws Exception{
+        SurfaceControl surface=s.contactsSurface;s.contactsSurface=null;s.contactShown=false;
+        if(surface==null)return;
+        try{if(surface.isValid())a.call(a.transaction(s.task),"remove",new Class<?>[]{SurfaceControl.class},surface);}
+        finally{surface.release();}
+    }
+    private void contactSurface(Session s,SurfaceControl.Transaction tx,RectF pose,float alpha,float radius)throws Exception{
+        SurfaceControl surface=s.contactsSurface;if(surface==null||!surface.isValid())return;
+        boolean shown=s==active&&!s.restoring&&!s.parked&&!s.screenSuspended&&!s.prioritySuspended
+            &&!s.rotation.active()&&!s.edgeHidden&&!s.contactsIme&&s.contactShown&&s.contactsProgress>0
+            &&("normal".equals(s.frame)||s.transitioning&&s.transitionHandle)&&alpha>0;
+        if(!shown){tx.setVisibility(surface,false);return;}
+        boolean side=s.displayW>s.displayH;
+        float baseWidth=s.placement.width()*s.defaultScale;
+        float scale=pose.width()/baseWidth;
+        if(!Float.isFinite(scale)||scale<=0){tx.setVisibility(surface,false);return;}
+        Rect parent=(Rect)a.call(s.parent,"getBounds");
+        float gap=(side?ContactLayout.SIDE_GAP_DP:ContactLayout.PORTRAIT_GAP_DP)*a.config(s.task,false).densityDpi/160f*scale;
+        float width=s.contactWidth*scale;
+        float scaleY=side?pose.height()/s.contactHeight:scale;
+        boolean contactsLeft=side&&!handleOnLeft(s);
+        float x=side?(contactsLeft?pose.left-gap-width:pose.right+gap):pose.left+(pose.width()-width)/2;
+        float y=side?pose.top:pose.bottom+gap;
+        SurfaceControl anchor=(SurfaceControl)a.field(s.task,"mSurfaceControl");
+        tx.reparent(surface,(SurfaceControl)a.field(s.parent,"mSurfaceControl"));
+        a.call(tx,"setRelativeLayer",new Class<?>[]{SurfaceControl.class,SurfaceControl.class,int.class},surface,anchor,1);
+        tx.setPosition(surface,x-parent.left,y-parent.top).setScale(surface,scale,scaleY);
+        float density=a.config(s.task,false).densityDpi/160f;
+        int available=Math.max(0,Math.min(side?s.contactWidth:s.contactHeight,Math.round((ContactLayout.SPACE_DP*s.contactsProgress-16)*density)));
+        tx.setCrop(surface,contactsLeft?new Rect(s.contactWidth-available,0,s.contactWidth,s.contactHeight)
+            :new Rect(0,0,side?available:s.contactWidth,side?s.contactHeight:available));
+        a.call(tx,"setCornerRadius",new Class<?>[]{SurfaceControl.class,float.class},surface,Math.max(0,radius/scale));
+        tx.setAlpha(surface,Math.max(0,Math.min(1,alpha*s.contactsProgress))).setVisibility(surface,true);
+    }
+    private void contactSurface(Session s)throws Exception{
+        if(s.contactsSurface==null)return;
+        RectF pose=s.cover==null?visualBounds(s.placement):s.cover.companionBounds();
+        boolean leashed=a.presentationLeashed(s.task);
+        contactSurface(s,(SurfaceControl.Transaction)a.transaction(s.task),pose,
+            leashed&&s.cover==null?0:s.cover==null?s.barAlpha:s.cover.companionAlpha(),
+            s.cover==null?s.visibleCornerRadius:s.cover.companionRadius());
+    }
+    private void contacts(Session s,float space)throws Exception{
+        float density=a.config(s.task,false).densityDpi/160f;
+        if(!Float.isFinite(space)||space<0||space>128*density)return;
+        if(space>0&&(!ContactSwitchBar.wanted(s.pkg)||s!=active||!"normal".equals(s.frame)))return;
+        float target=space>0?1:0;
+        if(s.contactsTarget==target&&(target==0||s.contactsSpace==space))return;
+        s.contactsTarget=target;if(space>0)s.contactsSpace=space;
+        int revision=++s.contactsRevision;
+        if(target==1&&s.cover!=null&&s.cover.canRetarget()&&!s.fullTransition&&!s.rotation.active()&&!s.resizing){
+            // Prepare the reserved geometry while the entry cover still owns the task.
+            s.contactsProgress=1;
+            s.placement=normalForIme(s);
+            s.cover.target(visualBounds(s.placement));
+            renderFrame(s);frameReport("CONTACTS");
+            return;
+        }
+        float from=s.contactsProgress;
+        float durationScale=android.provider.Settings.Global.getFloat(context.getContentResolver(),android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,1f);
+        long duration=Math.max(0,Math.round(260_000_000L*durationScale));
+        frames.postFrameCallback(new Choreographer.FrameCallback(){
+            long began=-1;
+            public void doFrame(long time){
+                if(!visible(s)||s.restoring||revision!=s.contactsRevision)return;
+                try{synchronized(lock){
+                    if(s.transitioning||s.cover!=null||s.resizing||s.rotation.active()||s.prioritySuspended||s.screenSuspended||a.presentationLeashed(s.task)){
+                        began=-1;frames.postFrameCallback(this);return;
+                    }
+                    if(!"normal".equals(s.frame)){s.contactsProgress=0;s.contactsTarget=0;s.contactsHandleOffset=0;return;}
+                    if(began<0)began=time;
+                    float t=duration==0?1:Math.min(1,(float)(time-began)/duration);
+                    float eased=t*t*(3-2*t);
+                    s.contactsProgress=from+(target-from)*eased;
+                    renderFrame(s);frameReport("CONTACTS");
+                    if(t<1)frames.postFrameCallback(this);
+                }}catch(Exception error){failure(s,error);}
+            }
+        });
     }
     private void refresh(Session s) throws Exception {refresh(s,false);}
     private void refresh(Session s,boolean surfaceOnly) throws Exception {
@@ -2382,14 +2695,21 @@ final class WindowEngine {
         try{
             TaskCover previous=s.cover;
             boolean sameMode=s.coverFullscreen==fullscreen;
-            s.coverDrawn=false;s.coverFullscreen=fullscreen;
+            boolean needsFreshDraw=from.width()!=to.width()||from.height()!=to.height()
+                ||a.integer(s.task,"getWindowingMode")!=(fullscreen?1:5);
             if(previous!=null&&sameMode&&previous.canRetarget()){
+                // Same owner/cover: its in-flight commit remains authoritative across a pose retarget.
+                if(needsFreshDraw){s.coverNeedsFreshDraw=true;s.coverDrawn=false;}
                 previous.target(visualBounds(to));return;
             }
+            s.coverDrawn=false;s.coverCommitPending=false;s.coverGeneration++;s.coverFullscreen=fullscreen;
+            s.coverNeedsFreshDraw=needsFreshDraw;
             float density=a.config(s.task,false).densityDpi/160f;
             float radius=fullscreen&&"mini".equals(s.frame)?coverRadius(s,from):a.integer(s.task,"getWindowingMode")==1?0:density*MotionStyle.radius(from.scale(),s.defaultScale);
-            TaskCover cover=new TaskCover(a,context,s.task,s.parent,s.pkg,visualBounds(from),visualBounds(to),radius,fullscreen?0:density*MotionStyle.radius(to.scale(),s.defaultScale),coverReleaseAlpha(s),s.entering&&s.entryFade&&!fullscreen);
+            TaskCover cover=new TaskCover(a,context,s.task,s.parent,s.pkg,visualBounds(from),visualBounds(to),radius,fullscreen?0:density*MotionStyle.radius(to.scale(),s.defaultScale),coverReleaseAlpha(s),s.entering&&s.entryFade&&!fullscreen&&!s.explicitWindow);
             s.cover=cover;prepareCover(s,cover);
+            if(s.entering&&s.entryFade&&!s.explicitWindow&&!fullscreen&&"normal".equals(s.frame))
+                cover.normalEntry(modeCurve,()->contactEntryReady(s));
             if(previous!=null){
                 log.accept("COVER_REPLACED task="+s.taskId+" old="+previous.state());
                 previous.ownerAlpha(0);previous.close();previous.mask.continueWith(cover.mask);cover.mask.hide();
@@ -2402,7 +2722,9 @@ final class WindowEngine {
         cover.beforeReveal(()->{
             renderFrame(s);
             if(s.launchFlow!=null)s.launchFlow.finish();
+            s.shortcutSource=null;
         });
+        cover.companion((tx,pose,alpha,radius)->contactSurface(s,tx,pose,alpha,radius));
         cover.entryDecorations(s.entering&&!s.coverFullscreen);
         if(s.startMask!=null&&s.startMask.holding()){
             s.startMask.transfer();s.startMask.continueWith(cover.mask);s.startMask=null;
@@ -2456,14 +2778,62 @@ final class WindowEngine {
         Rect parent=(Rect)a.call(a.call(s.task,"getParent"),"getBounds");
         return position.x==bounds.left-parent.left&&position.y==bounds.top-parent.top;
     }
+    /** Observe the caller-owned native transaction before finishDrawing can merge/clear it. */
+    void drawingTransaction(Object window,SurfaceControl.Transaction transaction,int seq){
+        if(transaction==null||lock==null||handler==null)return;
+        try{synchronized(lock){
+            Object task=a.call(window,"getTask");Session s=coverTasks.get(task);
+            if(s==null||s.cover==null||a.call(task,"getTopVisibleAppMainWindow")!=window
+                ||seq<(Integer)a.field(window,"mSyncSeqId"))return;
+            TaskCover cover=s.cover;int generation=s.coverGeneration,serial=++s.coverDrawSerial;
+            Configuration expected=new Configuration(a.config(window,false));
+            s.coverDrawWindow=window;s.coverDrawSeq=seq;s.coverCommitPending=true;s.coverNeedsFreshDraw=true;s.coverDrawn=false;
+            try{
+                transaction.addTransactionCommittedListener(command->handler.post(command),()->{
+                    try{synchronized(lock){
+                        if(s.cover!=cover||s.coverGeneration!=generation||s.coverDrawSerial!=serial)return;
+                        s.coverCommitPending=false;
+                        if(a.call(task,"getTopVisibleAppMainWindow")!=window||seq<(Integer)a.field(window,"mSyncSeqId")
+                            ||!expected.equals(a.config(window,false))||!coverConfigurationMatches(s,window))return;
+                        s.coverNeedsFreshDraw=false;s.coverDrawn=true;
+                        Object top=a.call(task,"topRunningActivity"),display=a.call(task,"getDisplayContent");
+                        Object focused=display==null?null:a.field(display,"mCurrentFocus");
+                        log.accept("COVER_TRANSACTION_COMMITTED task="+s.taskId+" seq="+seq
+                            +" focused="+(focused==window)+" state="+(top==null?"none":a.call(top,"getState")));
+                    }}catch(Exception error){log.accept("COVER_COMMIT_CHECK_FAILED "+FrameworkAccess.reason(error));}
+                });
+            }catch(RuntimeException|LinkageError failure){
+                s.coverCommitPending=false;
+                log.accept("COVER_COMMIT_LISTENER_UNAVAILABLE "+failure.getClass().getSimpleName());
+            }
+        }}catch(Exception error){log.accept("COVER_COMMIT_PREPARE_FAILED "+FrameworkAccess.reason(error));}
+    }
     void drawingFinished(Object window,int seq){
         if(lock==null)return;
         try{synchronized(lock){
             Object task=a.call(window,"getTask");Session s=coverTasks.get(task);
             if(s==null||s.cover==null||a.call(task,"getTopVisibleAppMainWindow")!=window
                 ||seq<(Integer)a.field(window,"mSyncSeqId"))return;
-            if(coverConfigurationMatches(s,window))s.coverDrawn=true;
+            if(coverConfigurationMatches(s,window)){
+                // A newer null-transaction acknowledgement supersedes an older pending draw.
+                // A non-null draw registered above has this exact seq/window and must still commit.
+                if(s.coverCommitPending&&(s.coverDrawWindow!=window||seq>s.coverDrawSeq)){
+                    s.coverDrawSerial++;s.coverCommitPending=false;
+                }
+                if(!s.coverCommitPending){s.coverNeedsFreshDraw=false;s.coverDrawn=true;}
+            }
         }}catch(Throwable error){log.accept("COVER_DRAW_CHECK_FAILED "+FrameworkAccess.reason(error));}
+    }
+    private boolean coverDrawReady(Session s,Object window)throws Exception{
+        if(window==null||!a.bool(window,"isDrawn")||!coverConfigurationMatches(s,window)||s.coverCommitPending)return false;
+        if(s.coverNeedsFreshDraw&&!s.coverFullscreen&&!s.entering&&!s.transitioning&&!s.rotation.active()
+            &&a.bool(window,"isDisplayed")&&a.bool(window,"isVisible")&&!a.presentationLeashed(s.task)){
+            // The main window can finish drawing while WM still reports the starting window.
+            // Accept the current native buffer once WM exposes it at the exact target size.
+            s.coverNeedsFreshDraw=false;
+        }
+        if(!s.coverNeedsFreshDraw)s.coverDrawn=true;
+        return s.coverDrawn&&!s.coverNeedsFreshDraw;
     }
     private void pollCover(Session s,TaskCover cover){
         frames.postFrameCallback(new Choreographer.FrameCallback(){
@@ -2481,9 +2851,8 @@ final class WindowEngine {
                         // A hot/onNewIntent launch can reuse an already drawn window without
                         // another finishDrawing callback. Native draw state and current config
                         // still have to match; a starting snapshot never counts as app content.
-                        boolean drawn=main!=null&&a.bool(main,"isDrawn")&&coverConfigurationMatches(s,main);
-                        if(drawn)s.coverDrawn=true;
-                        boolean ready=s.coverDrawn&&drawn&&(s.coverFullscreen?fullscreenCoverReady(s,main):a.bool(main,"isVisible")&&!a.presentationLeashed(s.task));
+                        boolean drawn=coverDrawReady(s,main);
+                        boolean ready=drawn&&(s.coverFullscreen?fullscreenCoverReady(s,main):a.bool(main,"isVisible")&&!a.presentationLeashed(s.task));
                         if(s.coverFullscreen){
                             Object display=a.call(s.task,"getDisplayContent");if(display!=null)cover.target(new RectF((Rect)a.call(display,"getBounds")));
                         }else ready&=!s.entering&&!s.transitioning&&!s.rotation.active();
@@ -2500,12 +2869,15 @@ final class WindowEngine {
                         if(s.launchFlow!=null&&s.launchFlow.active()&&!cover.exiting()){
                             s.launchFlow.visibility(visible,frameClock);
                             if(visible){
-                                if(s.launchFlow.timedOut(frameClock)&&!ready)throw new IllegalStateException("launch chain frame timeout");
+                                if(s.launchFlow.timedOut(frameClock)&&!ready)throw new IllegalStateException("launch chain frame timeout drawn="+drawn
+                                    +" pending="+s.coverCommitPending+" fresh="+s.coverNeedsFreshDraw+" acknowledged="+s.coverDrawn
+                                    +" entering="+s.entering+" transition="+s.transitioning+" leashed="+a.presentationLeashed(s.task));
                                 ready=s.launchFlow.ready(ready,frameClock);
                             }else ready=false;
                         }
                         cover.ownerAlpha(coverReleaseAlpha(s));
                         boolean continuing=cover.step(ready,visible,frameClock);
+                        if(active==s&&sessions.contains(s))frameReport("STATE");
                         if(s.priorityHideTask&&sessions.contains(s)){a.opacity(s.task,0);surfaceVisible(s,false);}
                         callbacks++;maxWork=Math.max(maxWork,SystemClock.elapsedRealtimeNanos()-started);
                         if(previous>=0)maxGap=Math.max(maxGap,frameTime-previous);previous=frameTime;
@@ -2517,11 +2889,15 @@ final class WindowEngine {
                             if(visible(s)&&!s.restoring){renderFrame(s);completeEntryInput(s);}return;
                         }
                         frames.postFrameCallback(this);
-                    }catch(Throwable error){
+                        }catch(Throwable error){
                         log.accept("COVER_RELEASED task="+s.taskId+" "+FrameworkAccess.reason(error)+" state="+cover.state());
+                        boolean shortcutFailure=s.explicitWindow&&s.launchFlow!=null&&s.launchFlow.active()&&!s.coverFullscreen;
                         s.opacity=0;endCover(s);handler.post(()->{synchronized(lock){
                             if(!sessions.contains(s)||s.restoring)return;
-                            if(active==s&&!s.closing&&!s.fullTransition)fallbackVisible(s);
+                            if(active==s&&!s.closing&&!s.fullTransition){
+                                if(shortcutFailure&&!s.prioritySuspended&&!screenBlocked())fallbackShortcut(s);
+                                else fallbackVisible(s);
+                            }
                             else recover("遮罩目标未就绪");
                         }});
                     }
@@ -2705,11 +3081,30 @@ final class WindowEngine {
         Object top=a.call(s.task,"topRunningActivity");if(top==null)return;
         // Same native focus path used by setFocusedTask, without requesting an
         // extra TO_FRONT transition for an already always-on-top freeform task.
+        recordBackgroundSnapshot(s);
         a.call(top,"moveFocusableActivityToTop",new Class<?>[]{String.class},"NativeComplements-expand");
         Object display=a.call(s.task,"getDisplayContent");
         a.call(display,"setFocusedApp",new Class<?>[]{a.activity},top);
         a.call(wms,"updateFocusedWindowLocked",new Class<?>[]{int.class,boolean.class},0,true);
         log.accept("MINI_EXPAND_FOCUS task="+s.taskId+" window="+a.field(display,"mCurrentFocus"));
+    }
+    /** Native snapshot path preserves secure/theme policy and publishes task.onSnapshotChanged. */
+    private void recordBackgroundSnapshot(Session s){
+        try{synchronized(lock){
+            Object task=a.focused.invoke(root);
+            if(task==s.task||task!=null&&owns(task))task=visibleFullscreen(a.call(s.task,"getDisplayContent"));
+            if(task==null||task==s.task||task==s.backgroundSnapshotTask||owns(task)
+                ||(Integer)a.field(task,"mUserId")!=s.userId||a.integer(task,"getWindowingMode")!=1
+                ||a.integer(task,"getActivityType")!=1||!a.bool(task,"isVisibleRequested")||a.animating(task))return;
+            Object display=a.call(task,"getDisplayContent");
+            if(display==null||display!=a.call(s.task,"getDisplayContent")||a.integer(display,"getDisplayId")!=Display.DEFAULT_DISPLAY)return;
+            Object window=a.call(task,"getTopVisibleAppMainWindow");
+            if(window==null||!a.bool(window,"isDrawn")||!a.bool(window,"isVisible"))return;
+            // One native capture attempt per background identity for this floating session, never a frame poll.
+            a.call(a.field(wms,"mTaskSnapshotController"),"recordSnapshot",new Class<?>[]{a.task},task);
+            s.backgroundSnapshotTask=task;
+            log.accept("BACKGROUND_SNAPSHOT_REQUESTED task="+a.field(task,"mTaskId")+" owner="+s.taskId);
+        }}catch(Exception error){log.accept("BACKGROUND_SNAPSHOT_REQUEST_FAILED "+FrameworkAccess.reason(error));}
     }
     // Both root tasks already use native always-on-top. Correct only an inverted pair;
     // TaskDisplayArea keeps its own higher priorities (e.g. pinned system tasks).
@@ -3247,6 +3642,10 @@ final class WindowEngine {
                     float radius=surfaceRadius(s,s.placement,crop);
                     a.presentation(s.task,start,s.placement,parent,crop,radius,presentationAlpha(s));
                     a.presentation(s.task,finish,s.placement,parent,crop,radius,presentationAlpha(s));
+                    if(s.decoration!=null){
+                        s.decoration.clipBacking(start,crop,radius,s.placement.scale());
+                        s.decoration.clipBacking(finish,crop,radius,s.placement.scale());
+                    }
                 }
                 // A display-only target also receives task alpha=0 above. Repair its
                 // late commits even when the task was not an independent Shell change.
@@ -3347,16 +3746,21 @@ final class WindowEngine {
     // Serialize every frame with native WM traversal, including future control callers.
     private void renderFrame(Session s) throws Exception {
         synchronized(lock){
+            syncBackgroundProtection();
             a.beginFrame();boolean success=false;
             try{apply(s);success=true;}finally{a.endFrame(success);}
         }
     }
-    private void surfaceVisible(Session s,boolean visible)throws Exception{presentation.visible(s,visible);}
+    private void surfaceVisible(Session s,boolean visible)throws Exception{
+        presentation.visible(s,visible);
+        if(!visible&&s.contactsSurface!=null)((SurfaceControl.Transaction)a.transaction(s.task)).setVisibility(s.contactsSurface,false);
+    }
     private void apply(Session s) throws Exception {
         boolean managed=sessions.contains(s);
         WindowPresentation.Route admission=WindowPresentation.admission(managed,managed&&a.bool(s.task,"isAttached"),s.restoring,s.placement!=null);
         if(admission==WindowPresentation.Route.RESTORING){
-            if(!s.restoreForeground&&s.startMask!=null)s.startMask.hold();
+            if(s.contactsSurface!=null)((SurfaceControl.Transaction)a.transaction(s.task)).setVisibility(s.contactsSurface,false);
+            if(!s.restoreForeground&&s.startMask!=null&&s.startMask.ownsCurrentSurface())s.startMask.hold();
             return;
         }
         if(admission!=WindowPresentation.Route.PROBE_NATIVE)return;
@@ -3370,6 +3774,7 @@ final class WindowEngine {
             s.prioritySuspended,s.priorityHideTask,s.parked,contentHidden,
             s.startMask!=null&&s.startMask.holding(),s.rotation.active()&&!s.rotation.fading()));
         presentation.apply(s,route);
+        contactSurface(s);
     }
     void updateDecoration(Session s,Geometry.Placement p,float density,boolean structural)throws Exception{
         if(s.prioritySuspended){if(s.decoration!=null)s.decoration.hide(s.task);return;}
@@ -3378,9 +3783,12 @@ final class WindowEngine {
             s.decoration.dark((context.getResources().getConfiguration().uiMode
                 &android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES);
             s.decoration.dimAmount(windowDim);
+            float offset=contactHandleOffset(s,p);
+            boolean handleLeft=handleOnLeft(s);
+            s.decoration.handlePosition(offset,handleLeft);
             float decorationAlpha=s.barAlpha*s.rotation.alpha(SystemClock.elapsedRealtime());
             boolean drawn=s.cover==null?s.decoration.update(s.task,s.parent,p,density,s.displayW>s.displayH,decorationAlpha,structural)
-                :s.cover.decorate(s.decoration,p,density,s.displayW>s.displayH,decorationAlpha,structural);
+                :s.cover.decorate(s.decoration,p,density,s.displayW>s.displayH,decorationAlpha,offset,handleLeft,structural);
             s.presented=wasPresented||drawn;
             if(s.presented&&!wasPresented)handler.post(()->{
                 if(!visible(s)||s.restoring||s.closing)return;
@@ -3717,6 +4125,7 @@ final class WindowEngine {
         java.util.ArrayList<Session> next=new java.util.ArrayList<>(sessions);
         if(!next.contains(s))next.add(s);
         writeJournal(next);sessions=java.util.List.copyOf(next);
+        syncBackgroundProtection();
         requestContinuationUpdate();
     }
     private Session decode(JSONObject o)throws Exception{
@@ -3761,9 +4170,11 @@ final class WindowEngine {
         return java.util.List.copyOf(result);
     }
     private void forget(Session s)throws Exception{
+        clearContactSurface(s);
         revokeAudioContinuation();
         java.util.ArrayList<Session> next=new java.util.ArrayList<>(sessions);next.remove(s);
         writeJournal(next);sessions=java.util.List.copyOf(next);
+        syncBackgroundProtection();
         requestContinuationUpdate();
         if(audio!=null&&s.uid>=0)handler.post(()->{
             if(sessions.stream().noneMatch(other->other.uid==s.uid))audio.setMuted(s.uid,false);
@@ -3794,7 +4205,8 @@ final class WindowEngine {
             TaskVisibilityGuard mask=new TaskVisibilityGuard(a,task);
             mask.hide();s.startMask=mask;
             if(previous!=null)previous.continueWith(mask);
-        }else s.startMask.hold();
+        }else if(s.startMask.ownsCurrentSurface())s.startMask.hold();
+        else s.startMask.rebindForRecovery();
     }
     /** A non-resizable activity first launched in freeform freezes that viewport.
      * Restoring its Task alone does not release Android's activity size-compat cache.
@@ -3872,6 +4284,7 @@ final class WindowEngine {
         }
         a.call(atm,"deferWindowLayout");
         try{
+            clearContactSurface(s);
             if(s.decoration!=null&&surfaceAttached)s.decoration.remove(task);
             // Task.setAlwaysOnTop reorders through getParent(). A finished task
             // can survive in native recents without a parent; restore its saved
@@ -4011,18 +4424,20 @@ final class WindowEngine {
             android.content.pm.ApplicationInfo info=context.getPackageManager().getApplicationInfo(key.pkg(),0);
             synchronized(lock){
                 if(pendingAppEnds.get(key)!=pending)return;
-                pendingAppEnds.remove(key);
                 if(!endOnClose||info.uid!=pending.uid()||(info.flags&android.content.pm.ApplicationInfo.FLAG_PERSISTENT)!=0
                     ||hasWindowForUid(pending.uid())||cleanupVisible(java.util.Set.of(key)).contains(key))return;
                 Object focused=a.focused.invoke(root),top=focused==null?null:a.call(focused,"topRunningActivity");
                 if(top!=null&&a.integer(top,"getUid")==pending.uid())return;
             }
-            Object manager=context.getSystemService(android.app.ActivityManager.class);
-            a.call(manager,"forceStopPackageAsUser",new Class<?>[]{String.class,int.class},key.pkg(),key.user());
-            log.accept("CLOSE_END_APP package="+key.pkg()+" uid="+pending.uid());
+            if(dev.local.sunwindowdemo.features.background.BackgroundHost.protectsFromCleanup(pending.uid()))return;
+            // Native AMS rechecks process importance under its own locks. A package force-stop
+            // would also kill a newly foreground app after our WM check, and mark it stopped.
+            context.getSystemService(android.app.ActivityManager.class).killBackgroundProcesses(key.pkg());
+            log.accept("CLOSE_END_APP package="+key.pkg()+" uid="+pending.uid()+" kind=background");
         }catch(Exception e){
-            synchronized(lock){if(pendingAppEnds.get(key)==pending)pendingAppEnds.remove(key);}
             log.accept("CLOSE_END_APP_FAILED "+FrameworkAccess.reason(e));
+        }finally{
+            synchronized(lock){if(pendingAppEnds.get(key)==pending)pendingAppEnds.remove(key);}
         }
     }
     private void recover(String why){
@@ -4100,6 +4515,17 @@ final class WindowEngine {
             .putExtra("edgeBarDragging",s.edgeBarDragging).putExtra("edgeBarCenterX",s.edgeBarCenterX).putExtra("edgeBarCenterY",s.edgeBarCenterY)
             .putExtra("edgeCenterY",s.miniPlacement==null?p.y()+p.height()*p.scale()/2:s.miniPlacement.y()+s.miniPlacement.height()*s.miniPlacement.scale()/2)
             .putExtra("muted",audio!=null&&audio.isMuted(s.uid));
+        RectF companion=s.cover==null?visualBounds(p):s.cover.companionBounds();
+        float companionAlpha=s.cover==null?s.barAlpha:s.cover.companionAlpha();
+        boolean companionVisible=!s.parked&&!s.screenSuspended&&!s.rotation.active()&&!s.edgeHidden
+            &&("normal".equals(s.frame)||s.transitioning&&s.transitionHandle);
+        float reveal=s.contactsProgress;
+        result.putExtra("companionRadius",s.cover==null?s.visibleCornerRadius:s.cover.companionRadius());
+        result.putExtra("contactsProgress",reveal).putExtra("contactsSpace",s.contactsSpace).putExtra("contactsIme",s.contactsIme)
+            .putExtra("handleOffset",contactHandleOffset(s,p)).putExtra("handleLeft",handleOnLeft(s));
+        result.putExtra("companionVisible",companionVisible).putExtra("companionAlpha",companionAlpha)
+            .putExtra("companionX",companion.left).putExtra("companionY",companion.top)
+            .putExtra("companionWidth",companion.width()).putExtra("companionHeight",companion.height());
         if(s.safeBounds!=null)result.putExtra("safeLeft",s.safeBounds.left).putExtra("safeTop",s.safeBounds.top)
             .putExtra("safeRight",s.safeBounds.right).putExtra("safeBottom",s.safeBounds.bottom).putExtra("placementMargin",s.placementMargin);
     }
@@ -4115,8 +4541,19 @@ final class WindowEngine {
             return display!=null&&display==a.call(root,"getDefaultDisplay");
         }catch(Exception unavailable){return false;}
     }
+    private void syncBackgroundProtection(){
+        java.util.HashSet<Integer> owners=new java.util.HashSet<>();
+        int uid=active!=null&&sessions.contains(active)?backgroundProtectedUid(active):-1;if(uid>=10000)owners.add(uid);
+        uid=pinned!=null&&sessions.contains(pinned)?backgroundProtectedUid(pinned):-1;if(uid>=10000)owners.add(uid);
+        if(pendingStart!=null){
+            if(pendingStart.from!=null&&pendingStart.from.uid>=10000)owners.add(pendingStart.from.uid);
+            if(pendingStart.target!=null&&pendingStart.target.uid>=10000)owners.add(pendingStart.target.uid);
+        }
+        for(Session retained:sessions)if(retained.restoring&&retained.restoreForeground&&retained.uid>=10000)owners.add(retained.uid);
+        dev.local.sunwindowdemo.features.background.BackgroundHost.visibleWindows(owners.stream().mapToInt(Integer::intValue).toArray());
+    }
     private void fillVisibleFrames(Intent result){
-        dev.local.sunwindowdemo.features.background.BackgroundHost.visibleWindows(backgroundProtectedUid(active),backgroundProtectedUid(pinned));
+        syncBackgroundProtection();
         result.putExtra("normalOccupied",normalOccupied());
         result.putExtra("blockUpNavigation",blocksUpNavigation());
         Session mini=pinned;
@@ -4202,11 +4639,17 @@ final class WindowEngine {
             result.putExtra("recoverPackage", pending.pkg).putExtra("recoverToken", pending.token)
                 .putExtra("recoverComponent", pending.component);
         handler.post(() -> {
-            try { context.sendBroadcast(result, Wire.PERMISSION,
-                android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
-                context.sendBroadcast(new Intent(result).setPackage(BackBridge.PACKAGE),null,
-                    android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()); }
+            try { sendResult(result,Wire.PERMISSION);
+                sendResult(new Intent(result).setPackage(BackBridge.PACKAGE),null); }
             catch (Throwable e) { log.accept("RESULT_SEND_FAILED " + FrameworkAccess.reason(e)); }
         });
+    }
+
+    private void sendResult(Intent result,String permission)throws Exception{
+        Bundle options=android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+        try{
+            a.call(context,"sendBroadcastAsUser",new Class<?>[]{Intent.class,android.os.UserHandle.class,String.class,Bundle.class},
+                result,android.os.Process.myUserHandle(),permission,options);
+        }catch(NoSuchMethodException unavailable){context.sendBroadcast(result,permission,options);}
     }
 }

@@ -75,6 +75,28 @@ final class Wire {
             .putExtra("hideRecents",new Config(context).hideRecents()).putExtra("shortcutLaunch",launch).putExtra("shortcutUser",android.os.Process.myUserHandle());
         request.putExtra("openReply",reply);sendRequest(context,request);
     }
+    static void openShortcut(Context context,String pkg,PendingIntent launch,ResultReceiver reply,boolean returnToMain){
+        openShortcut(context,pkg,launch,reply,null,-1,returnToMain,-1);
+    }
+    static void openContact(Context context,String pkg,PendingIntent launch,String sourceToken,int sourceTask,ResultReceiver reply){
+        openContact(context,pkg,launch,sourceToken,sourceTask,reply,-1);
+    }
+    static void openContact(Context context,String pkg,PendingIntent launch,String sourceToken,int sourceTask,ResultReceiver reply,long retryAfter){
+        openShortcut(context,pkg,launch,reply,sourceToken,sourceTask,false,retryAfter);
+    }
+    private static void openShortcut(Context context,String pkg,PendingIntent launch,ResultReceiver reply,String sourceToken,int sourceTask,boolean returnToMain,long retryAfter){
+        if(!allowedPackage(pkg)||launch==null||!launch.isActivity())throw new IllegalArgumentException("shortcut activity");
+        Intent request=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
+            .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
+            .putExtra("hideRecents",new Config(context).hideRecents()).putExtra("shortcutLaunch",launch)
+            .putExtra("shortcutUser",android.os.Process.myUserHandle()).putExtra("openReply",reply).putExtra("explicitWindow",true);
+        if(sourceToken!=null){
+            request.putExtra("contactToken",sourceToken).putExtra("contactTask",sourceTask);
+            if(retryAfter>=0)request.putExtra("contactRetryAfter",retryAfter);
+        }
+        if(returnToMain)request.putExtra("shortcutReturnMain",true);
+        sendRequest(context,request);
+    }
     static void openApp(Context context,String pkg,boolean wakeStep){
         sendRequest(context,new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
@@ -99,6 +121,7 @@ final class Wire {
         i.putStringArrayListExtra("windowExcludedPackages",new java.util.ArrayList<>(config.windowExcludedPackages()));
         if(BackBridge.PACKAGE.equals(context.getPackageName())){
             i.putExtra("hostReady",SystemUiHost.live!=null&&SystemUiHost.live.ready()).putExtra("lastTouch",SystemUiHost.lastTouch)
+                .putExtra("contactPackages",SystemUiHost.live==null?0:SystemUiHost.live.contactPackages())
                 .putExtra("landscapeShareWindow",config.enabled()&&config.landscapeShareWindow())
                 .putExtra("endOnClose",config.endOnClose()).putExtra("keepEdgeAwake",config.enabled()&&config.keepEdgeAwake())
                 .putExtra("windowDim",config.windowDim()).putExtra("autoMinimizeOnOpen",config.autoMinimizeOnOpen());
@@ -166,6 +189,13 @@ final class Wire {
         if(transmit(endpoint,i))return;
         endpoint=null;
         c.sendBroadcast(i,null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+    }
+    static boolean contactSurface(String token,int task,android.view.SurfaceControl surface,int width,int height,boolean shown) {
+        Intent request=new Intent(COMMAND).putExtra("protocol",PROTOCOL).putExtra("op","CONTACT_SURFACE")
+            .putExtra("token",token).putExtra("taskId",task).putExtra("contactSurface",surface)
+            .putExtra("contactWidth",width).putExtra("contactHeight",height).putExtra("contactShown",shown);
+        Bundle extras=new Bundle();extras.putBinder("lease",LEASE);request.putExtras(extras);
+        return transmit(endpoint,request);
     }
     static void clearLegacyNotification(Context c) {
         // Upgrade cleanup only; recovery remains available in the module's developer tools.

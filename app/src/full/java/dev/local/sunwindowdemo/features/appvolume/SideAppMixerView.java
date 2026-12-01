@@ -7,6 +7,9 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.AdaptiveIconDrawable;
+import android.graphics.drawable.ColorDrawable;
+import dev.local.sunwindowdemo.features.iconlayers.IconAssets;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.util.TypedValue;
@@ -26,6 +29,10 @@ final class SideAppMixerView extends LinearLayout {
     private final MediaPlayers players;
     private final Runnable userActivity;
     private final Runnable observer = this::render;
+    private final Runnable iconsChanged = () -> post(() -> {
+        if (isAttachedToWindow())
+            for (int i = 0; i < getChildCount(); i++) ((GainRail) getChildAt(i)).reloadIcon();
+    });
     private final int track, accent, text;
     private final NumberFormat percentage;
     private Collection<View> touchableBounds;
@@ -96,12 +103,14 @@ final class SideAppMixerView extends LinearLayout {
         super.onAttachedToWindow();
         if (touchableBounds != null) touchableBounds.add(this);
         players.observe(observer);
+        IconAssets.onReload(iconsChanged);
         render();
     }
 
     @Override protected void onDetachedFromWindow() {
         if (touchableBounds != null) touchableBounds.remove(this);
         players.unobserve(observer);
+        IconAssets.removeOnReload(iconsChanged);
         dragging = null;
         expanded = false;
         collapsing = false;
@@ -137,6 +146,25 @@ final class SideAppMixerView extends LinearLayout {
         if (opening) animateRails(true);
     }
 
+    static Drawable appIcon(Context context, MediaPlayers.App app) {
+        String key = app.key();
+        int separator = key.indexOf(':');
+        var imported = separator < 0 ? null : IconAssets.colored(context, key.substring(separator + 1));
+        var source = imported == null ? app.icon() : imported;
+        var constant = source.getConstantState();
+        return constant == null ? source : constant.newDrawable(context.getResources()).mutate();
+    }
+
+    static void drawIcon(Canvas canvas, Drawable icon, AdaptiveIconDrawable mask, int left, int top, int size) {
+        icon.setBounds(left, top, left + size, top + size);
+        mask.setBounds(icon.getBounds());
+        int save = canvas.save();
+        try {
+            canvas.clipPath(mask.getIconMask());
+            icon.draw(canvas);
+        } finally { canvas.restoreToCount(save); }
+    }
+
     private int dp(int value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value,
                 getResources().getDisplayMetrics()));
@@ -144,7 +172,8 @@ final class SideAppMixerView extends LinearLayout {
 
     private final class GainRail extends View {
         final MediaPlayers.App app;
-        private final Drawable icon;
+        private Drawable icon;
+        private final AdaptiveIconDrawable mask = new AdaptiveIconDrawable(new ColorDrawable(0xff000000), null);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rectangle = new RectF();
         private final Path segment = new Path();
@@ -161,8 +190,7 @@ final class SideAppMixerView extends LinearLayout {
                     "volume_dialog_background", "drawable", "com.android.systemui")).mutate();
             if (background instanceof GradientDrawable shape) shape.setCornerRadius(dp(26));
             setBackground(background);
-            var constant = app.icon().getConstantState();
-            icon = constant == null ? app.icon() : constant.newDrawable(getResources());
+            reloadIcon();
             pushGain = () -> {
                 pending = false;
                 players.preview(app, gain);
@@ -171,6 +199,11 @@ final class SideAppMixerView extends LinearLayout {
             setFocusable(true);
             setClickable(true);
             setProgress(players.gain(app));
+        }
+
+        void reloadIcon() {
+            icon = appIcon(getContext(), app);
+            invalidate();
         }
 
         void setProgress(int value) {
@@ -210,8 +243,7 @@ final class SideAppMixerView extends LinearLayout {
             int iconSize = dp(32);
             int iconLeft = (width - iconSize) / 2;
             int iconTop = height - (width + iconSize) / 2;
-            icon.setBounds(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
-            icon.draw(canvas);
+            drawIcon(canvas, icon, mask, iconLeft, iconTop, iconSize);
         }
 
         private void drawSegment(Canvas canvas, float topRadius, float bottomRadius) {

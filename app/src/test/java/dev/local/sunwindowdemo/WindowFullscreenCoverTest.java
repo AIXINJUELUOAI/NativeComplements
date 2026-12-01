@@ -78,6 +78,7 @@ public class WindowFullscreenCoverTest {
     }
     public static final class Display {
         public int mDisplayId;
+        public Window mCurrentFocus;
         int rotation;
         final Rect bounds=new Rect(0,0,1200,2670);
         public Rect getBounds(){return bounds;}
@@ -99,6 +100,10 @@ public class WindowFullscreenCoverTest {
         int mode=1,rotation,focusWrites;
         public Window getTopVisibleAppMainWindow(){return main;}
         public boolean isFocusable(){return true;}
+        public boolean isVisibleRequested(){return true;}
+        public Task topRunningActivity(){return this;}
+        public String getState(){return "RESUMED";}
+        public int getActivityType(){return 1;}
         public void setFocusable(boolean value){focusWrites++;}
         public Display getDisplayContent(){return display;}
         public Task getParent(){return this;}
@@ -118,9 +123,13 @@ public class WindowFullscreenCoverTest {
         public final WindowManager.LayoutParams mAttrs=new WindowManager.LayoutParams();
         public final Report mLastReportedConfiguration=new Report();
         final Configuration configuration=new Configuration();
-        boolean drawn=true,visible=true;
+        boolean drawn=true,visible=true,displayed=true;
+        public int mSyncSeqId=1;
+        Task task;
+        public Task getTask(){return task;}
         public boolean isDrawn(){return drawn;}
         public boolean isVisible(){return visible;}
+        public boolean isDisplayed(){return displayed;}
         public Configuration getConfiguration(){return configuration;}
     }
     @Implements(SurfaceControl.class)
@@ -128,6 +137,9 @@ public class WindowFullscreenCoverTest {
         float alpha=1;
         boolean released,hidden;
         int hideCalls;
+        float x,y,scaleX=1,scaleY=1,radius;
+        Rect crop;
+        SurfaceControl.Transaction lastTransaction;
         @Implementation protected boolean isValid(){return !released;}
         @Implementation protected void release(){released=true;}
     }
@@ -147,15 +159,21 @@ public class WindowFullscreenCoverTest {
     @Implements(SurfaceControl.Transaction.class)
     public static class TransactionShadow {
         @RealObject SurfaceControl.Transaction real;
+        final List<Runnable> commits=new ArrayList<>();
+        @Implementation protected SurfaceControl.Transaction addTransactionCommittedListener(java.util.concurrent.Executor executor,SurfaceControl.TransactionCommittedListener listener){commits.add(()->executor.execute(listener::onTransactionCommitted));return real;}
+        void commit(){for(Runnable callback:List.copyOf(commits))callback.run();commits.clear();}
         @Implementation protected void __constructor__(){}
         @Implementation protected SurfaceControl.Transaction setAlpha(SurfaceControl surface,float value){((SurfaceShadow)Shadow.extract(surface)).alpha=value;return real;}
         @Implementation protected SurfaceControl.Transaction setRelativeLayer(SurfaceControl surface,SurfaceControl relative,int z){return real;}
         @Implementation protected SurfaceControl.Transaction setLayer(SurfaceControl surface,int z){return real;}
-        @Implementation protected SurfaceControl.Transaction setPosition(SurfaceControl surface,float x,float y){return real;}
-        @Implementation protected SurfaceControl.Transaction setScale(SurfaceControl surface,float x,float y){return real;}
+        @Implementation protected SurfaceControl.Transaction setPosition(SurfaceControl surface,float x,float y){SurfaceShadow s=Shadow.extract(surface);s.x=x;s.y=y;s.lastTransaction=real;return real;}
+        @Implementation protected SurfaceControl.Transaction setScale(SurfaceControl surface,float x,float y){SurfaceShadow s=Shadow.extract(surface);s.scaleX=x;s.scaleY=y;s.lastTransaction=real;return real;}
         @Implementation protected SurfaceControl.Transaction setColor(SurfaceControl surface,float[] color){return real;}
         @Implementation protected SurfaceControl.Transaction setWindowCrop(SurfaceControl surface,int width,int height){return real;}
-        @Implementation protected SurfaceControl.Transaction setCornerRadius(SurfaceControl surface,float radius){return real;}
+        @Implementation protected SurfaceControl.Transaction setCornerRadius(SurfaceControl surface,float radius){((SurfaceShadow)Shadow.extract(surface)).radius=radius;return real;}
+        @Implementation protected SurfaceControl.Transaction setCrop(SurfaceControl surface,Rect crop){((SurfaceShadow)Shadow.extract(surface)).crop=new Rect(crop);return real;}
+        @Implementation protected SurfaceControl.Transaction reparent(SurfaceControl surface,SurfaceControl parent){return real;}
+        @Implementation protected SurfaceControl.Transaction setVisibility(SurfaceControl surface,boolean visible){SurfaceShadow s=Shadow.extract(surface);s.hidden=!visible;s.lastTransaction=real;return real;}
         @Implementation protected SurfaceControl.Transaction show(SurfaceControl surface){((SurfaceShadow)Shadow.extract(surface)).hidden=false;return real;}
         @Implementation protected SurfaceControl.Transaction hide(SurfaceControl surface){SurfaceShadow state=Shadow.extract(surface);state.hidden=true;state.hideCalls++;return real;}
         @Implementation protected SurfaceControl.Transaction remove(SurfaceControl surface){return real;}
@@ -168,7 +186,18 @@ public class WindowFullscreenCoverTest {
         @Implementation protected void postFrameCallback(Choreographer.FrameCallback callback){pending.add(callback);}
         void next(){assertFalse("pollCover did not schedule a frame",pending.isEmpty());pending.remove(0).doFrame(System.nanoTime());}
     }
-    public static final class Wms { public final List<Object> overlayHidingWindows=new ArrayList<>(); }
+    public static final class SnapshotController {
+        int requests;
+        public void recordSnapshot(Task task){requests++;}
+    }
+    public static final class Wms {
+        public final List<Object> overlayHidingWindows=new ArrayList<>();
+        public final SnapshotController mTaskSnapshotController=new SnapshotController();
+    }
+    public static final class Root {
+        Task focused;
+        public Task getFocused(){return focused;}
+    }
     public static final class PriorityWindow {
         final Display display;
         PriorityWindow(Display display){this.display=display;}
@@ -189,7 +218,7 @@ public class WindowFullscreenCoverTest {
         context=RuntimeEnvironment.getApplication();Settings.Global.putFloat(context.getContentResolver(),Settings.Global.ANIMATOR_DURATION_SCALE,1f);
         access=allocate(FrameworkAccess.class);set(access,"methods",new HashMap<>());set(access,"fields",new HashMap<>());
         set(access,"wc",Task.class);set(access,"playingTransition",Controller.class.getMethod("inPlayingTransition",Task.class));
-        task=new Task();main=new Window();task.main=main;main.mAttrs.type=WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        task=new Task();main=new Window();task.main=main;main.task=task;main.mAttrs.type=WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         configure(task.configuration,task.display.bounds,1,0);configure(main.configuration,task.display.bounds,1,0);
         main.mLastReportedConfiguration.configuration=new Configuration(main.configuration);
         engine=new WindowEngine(access,logs::add);handler=new Handler(Looper.getMainLooper());
@@ -211,6 +240,24 @@ public class WindowFullscreenCoverTest {
     }
     private float alpha(){return ((SurfaceShadow)Shadow.extract(task.mSurfaceControl)).alpha;}
     @After public void cleanup(){if(cover!=null)cover.close();handler.removeCallbacksAndMessages(null);}
+
+    @Test public void displayedShareTargetCanReuseItsMatchingBufferButNotSkipAnOutstandingCommit()throws Throwable{
+        session.coverFullscreen=false;session.coverNeedsFreshDraw=true;
+        task.mode=5;task.bounds.set(0,0,400,700);
+        configure(task.configuration,task.bounds,5,0);configure(main.configuration,task.bounds,5,0);
+        main.mLastReportedConfiguration.configuration=new Configuration(main.configuration);
+        Class<?>[] signature={WindowEngine.Session.class,Object.class};
+        session.coverCommitPending=true;
+        assertEquals(false,call("coverDrawReady",signature,session,main));
+        session.coverCommitPending=false;main.displayed=false;
+        assertEquals(false,call("coverDrawReady",signature,session,main));
+        main.displayed=true;
+        main.mAttrs.type=WindowManager.LayoutParams.TYPE_APPLICATION_STARTING;
+        assertEquals(false,call("coverDrawReady",signature,session,main));
+        main.mAttrs.type=WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        assertEquals(true,call("coverDrawReady",signature,session,main));
+        assertFalse(session.coverNeedsFreshDraw);
+    }
 
     @Test public void nativeFullscreenNeedsDrawnConfigurationPositionAndAllTransitionsFinished()throws Throwable{
         assertTrue(ready());
@@ -299,9 +346,128 @@ public class WindowFullscreenCoverTest {
         call("endCover",new Class<?>[]{WindowEngine.Session.class},session);
         assertSame(next,covers.get(task));assertSame(replacement,next.cover);assertTrue(replacement.mask.holding());assertEquals(0,alpha(),0);
     }
+    @SuppressWarnings("unchecked")
+    @Test public void inheritedDrawnFlagCannotBypassFreshDrawingInTheActualCoverPoll()throws Throwable{
+        Settings.Global.putFloat(context.getContentResolver(),Settings.Global.ANIMATOR_DURATION_SCALE,0f);
+        TaskCover value=cover();
+        ((Map<Object,WindowEngine.Session>)get(engine,"coverTasks")).put(task,session);
+        Choreographer frames=Shadow.newInstanceOf(Choreographer.class);
+        FramesShadow callbacks=Shadow.extract(frames);
+        set(engine,"context",context);set(engine,"wms",new Wms());set(engine,"frames",frames);
+        org.robolectric.Shadows.shadowOf(context.getSystemService(PowerManager.class)).setIsInteractive(true);
+        org.robolectric.Shadows.shadowOf(context.getSystemService(KeyguardManager.class)).setKeyguardLocked(false);
+        session.coverDrawn=true;session.coverNeedsFreshDraw=true;
+        call("pollCover",new Class<?>[]{WindowEngine.Session.class,TaskCover.class},session,value);
+        callbacks.next();assertTrue(value.mask.holding());assertEquals(0,alpha(),0);
+        engine.drawingFinished(main,main.mSyncSeqId);
+        callbacks.next();assertFalse(value.mask.holding());assertEquals(1,alpha(),0);
+    }
+    @Test public void contactBindingRejectsWrongLeaseAndReleasesIncomingSurface()throws Throwable{
+        set(engine,"active",session);session.restoring=false;session.pkg="com.tencent.mm";
+        var owner=new android.os.Binder();session.lease=owner;set(engine,"uiLease",owner);
+        var incoming=Shadow.newInstanceOf(SurfaceControl.class);
+        var request=new android.content.Intent().putExtra("contactSurface",incoming).putExtra("contactWidth",900).putExtra("contactHeight",192).putExtra("contactShown",true);
+        var extras=new android.os.Bundle();extras.putBinder("lease",new android.os.Binder());request.putExtras(extras);
+        call("bindContacts",new Class<?>[]{WindowEngine.Session.class,android.content.Intent.class},session,request);
+        assertNull(session.contactsSurface);assertFalse(session.contactShown);
+        assertTrue(((SurfaceShadow)Shadow.extract(incoming)).released);
+    }
+    @Test public void contactsUseCallerTransactionAndUniformTaskScaleThenHideInMini()throws Throwable{
+        set(engine,"active",session);session.restoring=false;session.parent=task;session.task=task;session.placement=new Geometry.Placement(1200,2133,.75f,150,300);
+        session.defaultScale=.75f;session.contactWidth=900;session.contactHeight=192;session.displayW=1200;session.displayH=2670;
+        session.contactsProgress=1;session.contactShown=true;session.frame="normal";
+        session.contactsSurface=Shadow.newInstanceOf(SurfaceControl.class);
+        SurfaceShadow bar=Shadow.extract(session.contactsSurface);
+        try(var tx=new SurfaceControl.Transaction()){
+            var pose=new RectF(250,200,700,1000);
+            call("contactSurface",new Class<?>[]{WindowEngine.Session.class,SurfaceControl.Transaction.class,RectF.class,float.class,float.class},session,tx,pose,.8f,30f);
+            assertSame(tx,bar.lastTransaction);assertEquals(.5f,bar.scaleX,0);assertEquals(bar.scaleX,bar.scaleY,0);
+            assertEquals(250,bar.x,0);
+            assertEquals(1000+ContactLayout.PORTRAIT_GAP_DP*489/160f*.5f,bar.y,.01f);
+            assertEquals(60,bar.radius,0);
+            assertFalse(bar.hidden);assertEquals(.8f,bar.alpha,0);assertEquals(new Rect(0,0,900,192),bar.crop);
+            session.frame="mini";
+            call("contactSurface",new Class<?>[]{WindowEngine.Session.class,SurfaceControl.Transaction.class,RectF.class,float.class,float.class},session,tx,pose,1f,30f);
+            assertTrue(bar.hidden);assertSame(tx,bar.lastTransaction);
+        }
+    }
     @Test public void existingFiveSecondDeadlineDoesNotSilentlyRevealAnUnreadyTask()throws Throwable{
         TaskCover value=cover();long began=SystemClock.elapsedRealtime();
         assertThrows(IllegalStateException.class,()->value.step(false,true,began+5000));
         assertTrue(value.mask.holding());assertEquals(0,alpha(),0);
     }
+    @SuppressWarnings("unchecked")
+    @Test public void observedNativeTransactionMustCommitForCurrentWindowSequenceAndConfiguration() throws Throwable {
+        TaskCover value=cover();
+        Map<Object,WindowEngine.Session> covers=(Map<Object,WindowEngine.Session>)get(engine,"coverTasks");covers.put(task,session);
+        session.coverNeedsFreshDraw=true;
+        var first=new SurfaceControl.Transaction();engine.drawingTransaction(main,first,1);
+        assertTrue(session.coverCommitPending);assertFalse(session.coverDrawn);
+        engine.drawingFinished(main,1);assertFalse(session.coverDrawn);
+        // An obsolete commit cannot acknowledge a newer native drawing sequence.
+        main.mSyncSeqId=2;
+        ((TransactionShadow)Shadow.extract(first)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(session.coverCommitPending);assertFalse(session.coverDrawn);
+        var second=new SurfaceControl.Transaction();engine.drawingTransaction(main,second,2);
+        ((TransactionShadow)Shadow.extract(second)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(session.coverCommitPending);assertFalse(session.coverNeedsFreshDraw);assertTrue(session.coverDrawn);
+        var third=new SurfaceControl.Transaction();engine.drawingTransaction(main,third,2);
+        main.configuration.densityDpi++;
+        ((TransactionShadow)Shadow.extract(third)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(session.coverCommitPending);assertFalse(session.coverDrawn);assertTrue(session.coverNeedsFreshDraw);
+        first.close();second.close();third.close();
+    }
+    @SuppressWarnings("unchecked")
+    @Test public void hotWindowWithoutNativeTransactionKeepsReusePath() throws Throwable {
+        cover();((Map<Object,WindowEngine.Session>)get(engine,"coverTasks")).put(task,session);
+        session.coverDrawn=false;engine.drawingTransaction(main,null,1);engine.drawingFinished(main,1);
+        assertFalse(session.coverCommitPending);assertTrue(session.coverDrawn);
+    }
+    @Test public void backgroundSnapshotIsNativeOneShotAndRejectsInvisibleOrDifferentUser() throws Throwable {
+        var nativeRoot=new Root();nativeRoot.focused=task;
+        var nativeWms=new Wms();set(engine,"root",nativeRoot);set(engine,"wms",nativeWms);
+        set(access,"task",Task.class);set(access,"focused",Root.class.getMethod("getFocused"));
+        WindowEngine.Session window=new WindowEngine.Session();window.task=new Task();window.taskId=43;window.userId=0;
+        ((Task)window.task).display.mDisplayId=0;
+        // Both tasks must share the exact DisplayContent identity.
+        set(window.task,"display",task.display);
+        main.visible=false;call("recordBackgroundSnapshot",new Class<?>[]{WindowEngine.Session.class},window);
+        assertEquals(0,nativeWms.mTaskSnapshotController.requests);
+        main.visible=true;task.mUserId=10;call("recordBackgroundSnapshot",new Class<?>[]{WindowEngine.Session.class},window);
+        assertEquals(0,nativeWms.mTaskSnapshotController.requests);
+        task.mUserId=0;call("recordBackgroundSnapshot",new Class<?>[]{WindowEngine.Session.class},window);
+        call("recordBackgroundSnapshot",new Class<?>[]{WindowEngine.Session.class},window);
+        assertEquals(1,nativeWms.mTaskSnapshotController.requests);
+        assertEquals(0,task.focusWrites);
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test public void sameCoverRetargetCannotDiscardPendingCommit() throws Throwable {
+        TaskCover value=cover();((Map<Object,WindowEngine.Session>)get(engine,"coverTasks")).put(task,session);
+        var transaction=new SurfaceControl.Transaction();engine.drawingTransaction(main,transaction,1);
+        int generation=session.coverGeneration,serial=session.coverDrawSerial;
+        session.coverNeedsFreshDraw=true;
+        // Same-mode retarget takes the actual early-return path without creating another TaskCover.
+        var pose=session.placement;
+        call("beginCover",new Class<?>[]{WindowEngine.Session.class,Geometry.Placement.class,Geometry.Placement.class,boolean.class},session,pose,pose,true);
+        assertSame(value,session.cover);assertEquals(generation,session.coverGeneration);assertEquals(serial,session.coverDrawSerial);
+        assertTrue(session.coverCommitPending);assertTrue(session.coverNeedsFreshDraw);assertFalse(session.coverDrawn);
+        ((TransactionShadow)Shadow.extract(transaction)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(session.coverCommitPending);assertTrue(session.coverDrawn);transaction.close();
+    }
+    @SuppressWarnings("unchecked")
+    @Test public void newerNullDrawSupersedesOldCommitWithoutAllowingItsLateCallback() throws Throwable {
+        cover();((Map<Object,WindowEngine.Session>)get(engine,"coverTasks")).put(task,session);
+        var old=new SurfaceControl.Transaction();engine.drawingTransaction(main,old,1);
+        main.mSyncSeqId=2;engine.drawingTransaction(main,null,2);engine.drawingFinished(main,2);
+        assertFalse(session.coverCommitPending);assertTrue(session.coverDrawn);
+        var current=new SurfaceControl.Transaction();engine.drawingTransaction(main,current,2);
+        ((TransactionShadow)Shadow.extract(old)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(session.coverCommitPending);assertFalse(session.coverDrawn);
+        engine.drawingFinished(main,2);assertTrue(session.coverCommitPending);assertFalse(session.coverDrawn);
+        ((TransactionShadow)Shadow.extract(current)).commit();org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(session.coverCommitPending);assertTrue(session.coverDrawn);
+        old.close();current.close();
+    }
+
 }

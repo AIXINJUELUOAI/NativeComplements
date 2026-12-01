@@ -81,6 +81,15 @@ final class ShareWindow {
             Class<?> starter=Class.forName("com.android.server.wm.ActivityStarter",false,loader);
             WindowServerTargets.StartUnchecked target=WindowServerTargets.startUnchecked(loader,starter);
             Method method=target.method();
+            java.lang.reflect.Field realCaller=a.field(starter,"mRealCallingUid");
+            // Task is assigned here; the native resume/client launch has not run yet.
+            try{
+                Method taskStart=a.method(a.task,"startActivityLocked",a.activity,a.task,boolean.class,boolean.class,ActivityOptions.class,a.activity);
+                handles.add(module.hook(taskStart).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                    engine.beforeNativeResume(chain.getArg(0));return chain.proceed();
+                }));
+                log.accept("LAUNCH_CHAIN_EARLY_HOOK_READY");
+            }catch(Exception error){log.accept("LAUNCH_CHAIN_EARLY_HOOK_UNAVAILABLE "+FrameworkAccess.reason(error));}
             final int taskIndex=target.task(),flagsIndex=target.flags(),argumentCount=target.count();
             java.lang.reflect.Field optionsField=a.field(starter,"mOptions");
             final ThreadLocal<NativeLaunch> nativeLaunch=new ThreadLocal<>();
@@ -144,6 +153,10 @@ final class ShareWindow {
             handles.add(module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
                 WindowEngine.NativeForeground previousForeground=engine.launchForeground.get();
                 NativeLaunch previousNative=nativeLaunch.get();
+                WindowEngine.LaunchAttempt previousAttempt=engine.launchAttempt.get();
+                android.content.Intent launchIntent=(android.content.Intent)a.field(chain.getArg(0),"intent");
+                WindowEngine.LaunchAttempt attempt=new WindowEngine.LaunchAttempt(chain.getArg(0),chain.getArg(1),realCaller.getInt(chain.getThisObject()),launchIntent==null?0:launchIntent.getFlags());
+                engine.launchAttempt.set(attempt);
                 try{
                 nativeLaunch.remove();
                 try{engine.launchForeground.set(engine.nativeForeground());}
@@ -168,6 +181,8 @@ final class ShareWindow {
                     if(previous==null)engine.shareLaunch.remove();else engine.shareLaunch.set(previous);
                 }
                 }finally{
+                    if(!attempt.consumed&&attempt.ticket!=null)engine.activityStartResult(attempt.ticket,false);
+                    if(previousAttempt==null)engine.launchAttempt.remove();else engine.launchAttempt.set(previousAttempt);
                     if(previousNative==null)nativeLaunch.remove();else nativeLaunch.set(previousNative);
                     if(previousForeground==null)engine.launchForeground.remove();else engine.launchForeground.set(previousForeground);
                 }

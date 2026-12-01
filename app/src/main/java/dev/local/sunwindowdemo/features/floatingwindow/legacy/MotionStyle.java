@@ -2,6 +2,8 @@ package dev.local.sunwindowdemo;
 
 /** Display-independent geometry; SunOS bar dimensions, adapted radius normalization. */
 final class MotionStyle {
+    static final int VISIBILITY_MS=240;
+    static final float HIDDEN_SCALE=.94f;
     record Bar(float length,float thickness,float margin) {}
     record Visibility(Geometry.Placement placement,float alpha) {}
     record Decoration(float handle,float dim) {}
@@ -14,7 +16,7 @@ final class MotionStyle {
     /** The same centered 94%→100% path is sampled forward for entry, backward for exit. */
     static Visibility visibility(Geometry.Placement target,float progress){
         if(target==null||!Float.isFinite(progress))throw new IllegalArgumentException("visibility");
-        float alpha=Math.max(0,Math.min(1,progress)),factor=.94f+.06f*alpha;
+        float alpha=Math.max(0,Math.min(1,progress)),factor=HIDDEN_SCALE+(1-HIDDEN_SCALE)*alpha;
         float scale=target.scale()*factor;
         return new Visibility(new Geometry.Placement(target.width(),target.height(),scale,
             target.x()+target.width()*(target.scale()-scale)/2,

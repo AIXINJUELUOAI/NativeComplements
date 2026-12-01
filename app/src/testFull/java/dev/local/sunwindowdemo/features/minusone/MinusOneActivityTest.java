@@ -22,6 +22,11 @@ public class MinusOneActivityTest {
             var overlay = (ViewGroup) content.getChildAt(0);
             assertNull(overlay.getForeground());
             var root = (ViewGroup) overlay.getChildAt(0);
+            var backdrop = (android.graphics.drawable.LayerDrawable) root.getBackground();
+            var shadow = (android.graphics.drawable.GradientDrawable) backdrop.getDrawable(1);
+            assertArrayEquals(new int[]{0x3d222222, 0x0a222222, 0x00222222}, shadow.getColors());
+            assertEquals(Math.round(70 * activity.getResources().getDisplayMetrics().density), backdrop.getLayerHeight(1));
+            assertEquals(android.view.Gravity.TOP | android.view.Gravity.FILL_HORIZONTAL, backdrop.getLayerGravity(1));
             var scroll = (ScrollView) root.getChildAt(1);
             root.dispatchApplyWindowInsets(new WindowInsets.Builder()
                     .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0,0,0,50)).build());

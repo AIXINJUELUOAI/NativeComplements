@@ -70,6 +70,42 @@ public class TaskBackdropTest {
         decoration.updateBacking(task,600,1000,true);backing=(SurfaceControl)get(decoration,"backing");
         decoration.updateBacking(task,0,1000,true);assertNull(get(decoration,"backing"));assertTrue(tx(task).removed.contains(backing));
     }
+    @Test public void roundedFillIsInsetInPhysicalPixelsWithoutMovingContent()throws Exception{
+        Task task=new Task();TaskDecoration decoration=new TaskDecoration(access());
+        decoration.updateBacking(task,1200,2133,true);
+        SurfaceControl backing=(SurfaceControl)get(decoration,"backing");TransactionShadow tx=tx(task);
+        Rect content=new Rect(0,140,1200,2133),original=new Rect(content);
+        decoration.clipBacking(task.pending,content,100,.5f);
+        assertEquals(original,content);
+        assertEquals(new Rect(4,144,1196,2129),tx.crops.get(backing));
+        assertEquals(96f,tx.radii.get(backing),0);
+        assertEquals(0,tx.positionCalls+tx.scaleCalls+tx.alphaCalls+tx.inputCalls);
+        int operations=tx.operations;
+        decoration.clipBacking(task.pending,content,100,.5f);assertEquals(operations+2,tx.operations);
+        decoration.clipBacking(task.pending,content,100,.25f);
+        assertEquals(new Rect(8,148,1192,2125),tx.crops.get(backing));
+        assertEquals(92f,tx.radii.get(backing),0);
+        decoration.clipBacking(task.pending,content,0,1);
+        assertEquals(content,tx.crops.get(backing));assertEquals(0f,tx.radii.get(backing),0);
+    }
+    @Test public void transitionEndpointsAndResizedCanvasReapplyRoundedFill()throws Exception{
+        Task task=new Task();TaskDecoration decoration=new TaskDecoration(access());
+        decoration.updateBacking(task,1200,2133,true);
+        SurfaceControl backing=(SurfaceControl)get(decoration,"backing");
+        Rect crop=new Rect(0,0,1200,2133);
+        decoration.clipBacking(task.pending,crop,100,.5f);
+        var start=new SurfaceControl.Transaction();var finish=new SurfaceControl.Transaction();
+        decoration.clipBacking(start,crop,100,.5f);decoration.clipBacking(finish,crop,100,.5f);
+        assertEquals(new Rect(4,4,1196,2129),((TransactionShadow)Shadow.extract(start)).crops.get(backing));
+        assertEquals(96f,((TransactionShadow)Shadow.extract(finish)).radii.get(backing),0);
+        decoration.updateBacking(task,2133,1200,true);
+        decoration.clipBacking(task.pending,new Rect(0,0,2133,1200),100,.5f);
+        assertEquals(new Rect(4,4,2129,1196),tx(task).crops.get(backing));
+        // A delayed old Shell finish must not suppress the next LIVE repair.
+        tx(task).crops.put(backing,new Rect(4,4,1196,2129));
+        decoration.clipBacking(task.pending,new Rect(0,0,2133,1200),100,.5f);
+        assertEquals(new Rect(4,4,2129,1196),tx(task).crops.get(backing));
+    }
     @Implements(SurfaceControl.class)
     public static class SurfaceShadow {
         boolean released,colorLayer,hiddenAtBuild;SurfaceControl parent;
@@ -91,6 +127,7 @@ public class TaskBackdropTest {
     public static class TransactionShadow {
         @RealObject SurfaceControl.Transaction real;
         final Map<SurfaceControl,Integer> layers=new IdentityHashMap<>();final Map<SurfaceControl,float[]> colors=new IdentityHashMap<>();
+        final Map<SurfaceControl,Float> radii=new IdentityHashMap<>();
         final Map<SurfaceControl,Rect> crops=new IdentityHashMap<>();final Set<SurfaceControl> shown=Collections.newSetFromMap(new IdentityHashMap<>());
         final Set<SurfaceControl> removed=Collections.newSetFromMap(new IdentityHashMap<>());
         int operations,relativeCalls,positionCalls,scaleCalls,alphaCalls,radiusCalls,inputCalls;
@@ -100,6 +137,7 @@ public class TaskBackdropTest {
         @Implementation protected SurfaceControl.Transaction setLayer(SurfaceControl s,int layer){layers.put(s,layer);operations++;return real;}
         @Implementation protected SurfaceControl.Transaction setColor(SurfaceControl s,float[] color){colors.put(s,color.clone());operations++;return real;}
         @Implementation protected SurfaceControl.Transaction setWindowCrop(SurfaceControl s,int width,int height){crops.put(s,new Rect(0,0,width,height));operations++;return real;}
+        @Implementation protected SurfaceControl.Transaction setCrop(SurfaceControl s,Rect crop){crops.put(s,new Rect(crop));operations++;return real;}
         @Implementation protected SurfaceControl.Transaction show(SurfaceControl s){shown.add(s);operations++;return real;}
         @Implementation protected SurfaceControl.Transaction hide(SurfaceControl s){shown.remove(s);operations++;return real;}
         @Implementation protected SurfaceControl.Transaction remove(SurfaceControl s){removed.add(s);operations++;return real;}
@@ -107,6 +145,6 @@ public class TaskBackdropTest {
         @Implementation protected SurfaceControl.Transaction setPosition(SurfaceControl s,float x,float y){positionCalls++;return real;}
         @Implementation protected SurfaceControl.Transaction setScale(SurfaceControl s,float x,float y){scaleCalls++;return real;}
         @Implementation protected SurfaceControl.Transaction setAlpha(SurfaceControl s,float alpha){alphaCalls++;return real;}
-        @Implementation protected SurfaceControl.Transaction setCornerRadius(SurfaceControl s,float radius){radiusCalls++;return real;}
+        @Implementation protected SurfaceControl.Transaction setCornerRadius(SurfaceControl s,float radius){radiusCalls++;radii.put(s,radius);operations++;return real;}
     }
 }

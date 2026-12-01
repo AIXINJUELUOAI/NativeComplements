@@ -119,6 +119,9 @@ public class WindowNavigationTest {
         AndroidWindowLaunch ticket=launch(12,"com.example.publisher",null,new Binder(),"com.example.chat");
         ticket.foreground=new WindowEngine.NativeForeground(target,"com.example.chat",0,target.display,1,false,target);pending.set(ticket);
         engine.shortcutActivityStarted(ticket,new Activity(target));assertTrue(ticket.state.keepNativeForeground());
+        ticket.state.explicitWindow=true;
+        engine.shortcutActivityStarted(ticket,new Activity(target));assertFalse("Explicit shortcuts must enter the managed window",ticket.state.keepNativeForeground());
+        ticket.state.explicitWindow=false;
         NativeTask sameIdAndPackage=new NativeTask("com.example.chat");
         engine.shortcutActivityStarted(ticket,new Activity(sameIdAndPackage));assertFalse(ticket.state.keepNativeForeground());
         NativeTask floating=new NativeTask("com.example.floating");

@@ -77,7 +77,9 @@ final class AndroidWindowPresentation {
                 bounds.left,bounds.top,bounds.right,bounds.bottom);
         }
         Rect nativeCrop=new Rect(crop.left(),crop.top(),crop.right(),crop.bottom());
-        a.style(s.task,nativeCrop,WindowPresentation.radius(p,density,s.defaultScale,s.radiusFactor,crop.height()));
+        float radius=WindowPresentation.radius(p,density,s.defaultScale,s.radiusFactor,crop.height());
+        a.style(s.task,nativeCrop,radius);s.visibleCornerRadius=radius*p.scale();
+        if(s.decoration!=null)s.decoration.clipBacking(a.transaction(s.task),nativeCrop,radius,p.scale());
         owner.presentationCropChanged(s,nativeCrop,main);
         a.opacity(s.task,owner.presentationAlpha(s));
         if(s.cover!=null)s.cover.prepared(p,density);

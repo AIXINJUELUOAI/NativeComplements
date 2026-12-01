@@ -97,6 +97,7 @@ public final class SunWindowModule extends XposedModule {
                 java.lang.reflect.Method drawn=a.method(window,"finishDrawing",android.view.SurfaceControl.Transaction.class,int.class);
                 if(drawn.getReturnType()!=boolean.class)throw new NoSuchMethodException("finishDrawing(Transaction,int)");
                 handles.add(hook(drawn).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                    engine.drawingTransaction(chain.getThisObject(),(android.view.SurfaceControl.Transaction)chain.getArg(0),(Integer)chain.getArg(1));
                     Object result=chain.proceed();engine.drawingFinished(chain.getThisObject(),(Integer)chain.getArg(1));return result;
                 }));
                 note("TASK_COVER_DRAW_HOOK_READY");
@@ -304,7 +305,11 @@ public final class SunWindowModule extends XposedModule {
                     if(code>=0&&code<=3){
                         try{
                             android.content.Intent intent=(android.content.Intent)activityIntent.get(chain.getArg(0));
-                            if(shortcutTicket==null)ticket=engine.activityStarting(sourceRecord.get(chain.getThisObject()),chain.getArg(0),lastStarted.get(chain.getThisObject()),intent==null?0:intent.getFlags(),realCallingUid.getInt(chain.getThisObject()));
+                            if(shortcutTicket==null){
+                                WindowEngine.LaunchAttempt attempt=engine.launchAttempt.get();
+                                if(attempt!=null&&attempt.request==chain.getArg(0)&&attempt.ticket!=null){ticket=attempt.ticket;attempt.consumed=true;}
+                                else ticket=engine.activityStarting(sourceRecord.get(chain.getThisObject()),chain.getArg(0),lastStarted.get(chain.getThisObject()),intent==null?0:intent.getFlags(),realCallingUid.getInt(chain.getThisObject()));
+                            }
                         }catch(Exception e){note("HANDOFF_OBSERVE_FAILED "+FrameworkAccess.reason(e));}
                     }
                     boolean success=false;

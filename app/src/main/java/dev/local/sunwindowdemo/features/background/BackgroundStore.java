@@ -166,12 +166,14 @@ public final class BackgroundStore {
         if (!canBatch(action)) throw new IllegalArgumentException("batch action");
         change(context, pkg, row -> {
             if (action == null) row.remove("batch"); else row.put("batch", action.name());
+            if (action == Action.FREEZE) row.put(KEEP_ACTIVE, false);
             row.remove("processes");
         });
     }
 
     public static synchronized void process(Context context, String pkg, String name, Action action) {
         change(context, pkg, row -> {
+            if ((pkg.equals(name) || messageProcess(pkg, name, pkg)) && action == Action.FREEZE) row.put(KEEP_ACTIVE, false);
             JSONObject processes = row.optJSONObject("processes");
             if (processes == null) processes = new JSONObject();
             if (action == null) processes.remove(name); else processes.put(name, action.name());

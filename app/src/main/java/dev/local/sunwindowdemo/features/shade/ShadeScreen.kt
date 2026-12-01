@@ -4,9 +4,6 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -14,17 +11,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.core.ui.GroupTitle
 import dev.local.sunwindowdemo.core.ui.SettingsGroup
-import dev.local.sunwindowdemo.core.ui.SettingRow
 import dev.local.sunwindowdemo.core.ui.SliderRow
 import dev.local.sunwindowdemo.core.ui.ToggleRow
 import dev.local.sunwindowdemo.features.iconlayers.IconLayerStore
 import dev.local.sunwindowdemo.features.navbar.NavbarStore
 
-enum class ShadeSection { Appearance, StatusBar, ControlCenter }
+enum class ShadeSection { DesktopDisplay, Controls }
 
 @Composable
 fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = {}, displayExtras: @Composable () -> Unit = {},
-                section: ShadeSection = ShadeSection.Appearance, onStatusBar: () -> Unit = {}, onControlCenter: () -> Unit = {}) {
+                section: ShadeSection = ShadeSection.DesktopDisplay) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(ShadeStore.read(context).getBoolean("enabled")) }
     var appVolume by remember { mutableStateOf(ShadeStore.read(context).getBoolean("appVolume")) }
@@ -84,13 +80,7 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp + bottomInset)) {
-        if (section == ShadeSection.Appearance) {
-            SettingsGroup {
-                SettingRow("状态栏", onClick = onStatusBar,
-                    trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
-                SettingRow("控制中心", onClick = onControlCenter,
-                    trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) })
-            }
+        if (section == ShadeSection.DesktopDisplay) {
             GroupTitle("桌面")
             SettingsGroup {
                 ToggleRow("双击桌面锁屏", value = desktopDoubleTapSleep) {
@@ -132,26 +122,12 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                     OutdoorRefreshOptions()
                 }
             }
-            if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
-                GroupTitle("音量")
-                SettingsGroup {
-                    ToggleRow("独立应用音量", value = appVolume) {
-                        ShadeStore.setAppVolume(context, it)
-                    }
-                    ToggleRow("显示音量百分比", value = volumePercentage, enabled = appVolume) {
-                        ShadeStore.setAppVolumePercentage(context, it)
-                    }
-                }
-            }
         }
-        if (section == ShadeSection.StatusBar) {
-            GroupTitle("信号")
+        if (section == ShadeSection.Controls) {
+            GroupTitle("状态栏")
             SettingsGroup {
                 ToggleRow("信号显示调整", value = signalDisplay) { ShadeStore.setSignalDisplay(context, it) }
                 if (pixelOs) ToggleRow("合并信号图标", value = mergeSignalIcons) { ShadeStore.setMergeSignalIcons(context, it) }
-            }
-            GroupTitle("图标")
-            SettingsGroup {
                 SliderRow("通知图标大小", value = notificationIconScale, range = 80..120, unit = "%") {
                     ShadeStore.setIconScale(context, true, it)
                 }
@@ -162,15 +138,24 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                     ShadeStore.setOffset(context, it)
                 }
             }
-        }
-        if (section == ShadeSection.ControlCenter) {
-            GroupTitle("布局")
+            GroupTitle("控制中心")
             SettingsGroup {
                 ToggleRow("横屏双栏", value = enabled) { ShadeStore.setEnabled(context, it) }
             }
             if (pixelOs) {
                 QsSliderSettings()
                 QsGridSettings()
+            }
+            if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
+                GroupTitle("音量")
+                SettingsGroup {
+                    ToggleRow("独立应用音量", value = appVolume) {
+                        ShadeStore.setAppVolume(context, it)
+                    }
+                    ToggleRow("显示音量百分比", value = volumePercentage, enabled = appVolume) {
+                        ShadeStore.setAppVolumePercentage(context, it)
+                    }
+                }
             }
         }
     }

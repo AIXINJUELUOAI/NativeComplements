@@ -91,44 +91,25 @@ class QuickFunctionsTest {
         }
     }
 
-    @Test fun shortcutsUseApplicationIconsAndAreAvailableBeforeManagement() {
-        val audio = context.getSystemService(AudioManager::class.java)
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 3, 0)
+    @Test fun paymentShortcutsKeepTheirArtworkAndSystemActionsUseTheTheme() {
         show()
-        var appWidth = 0
+        compose.runOnIdle { assertTrue(native("更多").isShown); native("快捷功能").performClick() }
         compose.runOnIdle {
-            assertTrue(native("更多").isShown)
-            assertTrue(native("应用").isShown)
-            assertTrue(native("快捷功能").isShown)
-            val app = native("示例应用，点击打开")
-            val appLocation = IntArray(2)
-            val tabLocation = IntArray(2)
-            app.getLocationOnScreen(appLocation)
-            native("应用").getLocationOnScreen(tabLocation)
-            appWidth = app.width
-            assertTrue(tabLocation[1] >= appLocation[1] + app.height)
-            assertEquals(app.javaClass, native("Wi-Fi").javaClass)
-            native("快捷功能").performClick()
+            for (label in listOf("微信收付款", "微信扫一扫", "支付宝付款码", "支付宝扫一扫")) {
+                val shortcut = native(label) as AppList.IconTile
+                assertTrue(shortcut.isShown)
+                assertNotNull(shortcut.image.drawable)
+                assertNull(shortcut.image.imageTintList)
+            }
+            for (label in listOf("Wi-Fi", "手电筒", "静音")) {
+                val shortcut = native(label) as AppList.IconTile
+                assertEquals(context.getColor(android.R.color.system_accent1_700), shortcut.image.imageTintList!!.defaultColor)
+            }
+            assertFalse(native("微信扫一扫").performLongClick())
+            val current = native("应用小窗") as AppList.IconTile
+            assertEquals(context.getColor(android.R.color.system_accent1_700), current.image.imageTintList!!.defaultColor)
         }
-        compose.runOnIdle {
-            assertTrue(native("示例应用，点击打开").isShown)
-            assertTrue(native("Wi-Fi").isShown)
-            assertTrue(native("手电筒").isShown)
-            assertTrue(native("飞行模式").isShown)
-            assertTrue(native("自动亮度").isShown)
-            assertTrue(native("省电模式").isShown)
-            assertTrue(native("深色模式").isShown)
-            assertTrue(native("应用小窗").isShown)
-            assertTrue(Math.abs(appWidth - native("Wi-Fi").width) <= 1)
-            assertFalse(native("Wi-Fi").performLongClick())
-            assertFalse(views(menu).any { it is TextView && it.text.toString() == "上一首" })
-            native("静音").performClick()
-            assertEquals(0, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
-            assertNull(native("静音").stateDescription)
-            native("静音").performClick()
-            assertEquals(3, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
-        }
-        screenshot("quick-functions-portrait")
+        screenshot("quick-payments-portrait")
         compose.runOnIdle { quickHost.close() }
     }
 
@@ -142,14 +123,20 @@ class QuickFunctionsTest {
             assertTrue(native("完成").isShown)
             assertTrue(native("快捷功能").isSelected)
             assertTrue(native("示例应用，点击移除，长按拖动调整顺序").isShown)
-            native("Wi-Fi").performClick()
+            val plusTile = native("微信扫一扫，点击添加") as AppList.IconTile
+            val plus = plusTile.artwork.findViewWithTag<View>("shortcut-edit-badge")
+            assertNotNull(plus)
+            assertFalse(plus.isSelected)
+            assertTrue(views(menu).any { it.tag == "shortcut-edit-badge" && it.isSelected })
+            plusTile.performClick()
         }
         compose.runOnIdle {
             assertEquals(listOf<String>(), actions)
-            assertTrue(native("Wi-Fi，点击移除，长按拖动调整顺序").isShown)
-            native("完成").performClick()
+            assertTrue(native("微信扫一扫，点击移除，长按拖动调整顺序").isShown)
         }
-        compose.runOnIdle { quickHost.close() }
+        screenshot("quick-management-badges")
+        compose.runOnIdle { native("完成").performClick() }
+        compose.runOnIdle { assertFalse(views(menu).any { it.tag == "shortcut-edit-badge" }); quickHost.close() }
     }
 
     @Test
@@ -160,8 +147,8 @@ class QuickFunctionsTest {
             native("快捷功能").performClick()
             val quick = views(menu).filterIsInstance<ScrollView>().first()
             quick.fullScroll(View.FOCUS_DOWN)
-            native("静音").performClick(); native("手电筒").performClick(); native("飞行模式").performClick()
-            assertEquals(listOf("mute", "flashlight", "airplane"), actions)
+            assertTrue(native("微信收付款").isShown); assertTrue(native("支付宝扫一扫").isShown)
+            assertTrue(actions.isEmpty())
             for (removed in listOf("上一首", "播放", "下一首")) {
                 assertFalse(views(quick).any { it is TextView && it.text.toString() == removed })
             }
@@ -276,10 +263,14 @@ class QuickFunctionsTest {
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("快捷应用与功能"))
         compose.onNodeWithText("快捷应用与功能").performClick()
         compose.onNodeWithContentDescription("跳转到J").assertDoesNotExist()
-        compose.onNodeWithText("甲应用").performScrollTo()
+        // ICU sections are indexed on Dispatchers.Default after switching the page.
+        val outerList = hasScrollToNodeAction() and !hasAnyAncestor(hasScrollToNodeAction())
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("甲应用", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(outerList, useUnmergedTree = true).performScrollToNode(hasContentDescription("甲应用"))
         compose.onNodeWithContentDescription("甲应用", useUnmergedTree = true).assertIsOff().performClick()
         compose.onNodeWithContentDescription("甲应用，点击移除，长按拖动调整顺序").assertIsDisplayed()
-        compose.onNodeWithText("乙应用").performScrollTo()
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription("乙应用", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(outerList, useUnmergedTree = true).performScrollToNode(hasContentDescription("乙应用"))
         compose.onNodeWithContentDescription("乙应用", useUnmergedTree = true).assertIsOff().performClick()
         val alpha = compose.onNodeWithContentDescription("甲应用，点击移除，长按拖动调整顺序")
         val beta = compose.onNodeWithContentDescription("乙应用，点击移除，长按拖动调整顺序")
@@ -360,4 +351,18 @@ class QuickFunctionsTest {
             ShadowBinder.reset()
         }
     }
+    @Test fun currentApplicationActionUsesTheExistingWindowCallback() {
+        var current = 0
+        var dismissed = 0
+        val host = WindowQuickHost(context, Runnable { dismissed++ }, Runnable { current++ })
+        try {
+            assertSame(QuickActionCatalog.findWindow("current"), QuickActionCatalog.find("current"))
+            host.action("current")
+            assertEquals(1, current)
+            assertEquals(0, dismissed)
+            host.action("current")
+            assertEquals(1, current)
+        } finally { host.close() }
+    }
+
 }

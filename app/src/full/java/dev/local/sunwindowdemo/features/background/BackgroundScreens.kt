@@ -220,7 +220,7 @@ fun BackgroundAppScreen(pkg: String?) {
         ToggleRow("后台保护", value = rule.protectBackground()) {
             BackgroundStore.protectBackground(context, pkg, it)
         }
-        ToggleRow("不进缓存", value = rule.keepActive()) {
+        ToggleRow("保持运行", value = rule.keepActive()) {
             BackgroundStore.keepActive(context, pkg, it)
         }
         if (rule.mode() == Mode.STRICT && BackgroundPolicy.supportsPlaybackOverride(pkg)) {

@@ -58,6 +58,7 @@ fun BehaviorScreen(p: WindowPreferences, boolean: (String, Boolean) -> Unit, num
     GroupTitle("窗口行为")
     SettingsGroup {
         ToggleRow("应用间跳转小窗打开", value = p.landscapeShareWindow) { boolean("landscapeShareWindow", it) }
+        ToggleRow("联系人快捷切换", value = p.contactSwitch) { boolean("contactSwitch", it) }
         ToggleRow("通知小窗打开", value = p.notificationWindow) { boolean("notificationWindow", it) }
         ToggleRow("上滑挂起小窗", value = p.swipeMini) { boolean("swipeMini", it) }
         ToggleRow("显示上滑提示", value = p.swipeMiniHint, enabled = p.swipeMini) { boolean("swipeMiniHint", it) }

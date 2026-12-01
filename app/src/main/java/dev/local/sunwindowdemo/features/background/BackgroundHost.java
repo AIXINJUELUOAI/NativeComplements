@@ -78,16 +78,25 @@ public final class BackgroundHost {
         BackgroundGpsAccess.install(module, loader, host, log);
     }
 
-    public static void visibleWindows(int active, int pinned) {
+    public static void visibleWindows(int... owners) {
         BackgroundHost host = live;
         if (host == null) return;
+        Set<Integer> next = new HashSet<>();
+        for (int uid : owners) if (uid >= 10000 && uid < 100000) next.add(uid);
         Set<Integer> previous = host.visibleWindows;
-        int count = (active > 0 ? 1 : 0) + (pinned > 0 && active != pinned ? 1 : 0);
-        if (previous.size() == count && (active <= 0 || previous.contains(active)) && (pinned <= 0 || previous.contains(pinned))) return;
-        host.visibleWindows = count == 0 ? Set.of() : count == 1 ? Set.of(Math.max(active, pinned)) : Set.of(active, pinned);
+        if (previous.equals(next)) return;
+        host.visibleWindows = Set.copyOf(next);
         for (int uid : previous) if (!host.visibleWindows.contains(uid)) host.recordForegroundChange(uid);
         for (int uid : host.visibleWindows) if (!previous.contains(uid)) host.recordForegroundChange(uid);
-        if (host.enabled()) host.recomputeLater();
+        if (host.enabled()) host.protectionChanged();
+    }
+
+    public static boolean protectsFromCleanup(int uid) {
+        BackgroundHost host = live;
+        if (host == null) return false;
+        String pkg = host.state.apps.get(uid);
+        return host.foreground(uid) || host.gps.contains(uid) || host.playback.contains(uid)
+            || host.enabled() && pkg != null && host.state.settings.rule(pkg).keepActive();
     }
 
     private void installConnection(XposedModule module, ClassLoader loader) {
@@ -118,7 +127,7 @@ public final class BackgroundHost {
                     int current = (Integer) chain.getArg(1);
                     Integer previous = uidStates.put(uid, current);
                     if ((previous != null && previous <= 2) != (current <= 2) && recordForegroundChange(uid)) {
-                        recomputeLater();
+                        protectionChanged();
                     }
                     if (previous == null) refreshWakeLocks(uid);
                 }
@@ -130,7 +139,7 @@ public final class BackgroundHost {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
                 Integer previous = uidStates.remove(uid);
-                if (previous != null && previous <= 2 && recordForegroundChange(uid)) recomputeLater();
+                if (previous != null && previous <= 2 && recordForegroundChange(uid)) protectionChanged();
                 refreshWakeLocks(uid);
                 return result;
             });
@@ -151,13 +160,13 @@ public final class BackgroundHost {
                 Object windowProcess = chain.getArg(0);
                 int owner = uid.getInt(windowProcess);
                 if (owner >= 10000 && owner < 100000 && nativeVisible.put(windowProcess, owner) == null
-                        && recordForegroundChange(owner)) recomputeLater();
+                        && recordForegroundChange(owner)) protectionChanged();
                 return result;
             });
             XposedInterface.Hooker clear = chain -> {
                 Object result = chain.proceed();
                 Integer owner = nativeVisible.remove(chain.getArg(0));
-                if (owner != null && recordForegroundChange(owner)) recomputeLater();
+                if (owner != null && recordForegroundChange(owner)) protectionChanged();
                 return result;
             };
             hook(module, invisible, clear);
@@ -255,20 +264,28 @@ public final class BackgroundHost {
                 if (rule != null) wakeLocks.put(uid, rule);
             });
         }
+        Snapshot previous = state;
         state = new Snapshot(settings, Map.copyOf(apps), Map.copyOf(wakeLocks));
+        apps.forEach((uid, pkg) -> {
+            if (previous.settings.enabled() != settings.enabled()
+                    || !pkg.equals(previous.apps.get(uid))
+                    || !previous.settings.rule(pkg).equals(settings.rule(pkg))) recordForegroundChange(uid);
+        });
         refreshWakeLocks();
         foregroundChanges.keySet().retainAll(apps.keySet());
         refreshPlayback();
         reportedProcesses.keySet().retainAll(Set.copyOf(apps.values()));
         if (freezerAccess != null && wasEnabled) freezerAccess.reconcile();
-        if (wasEnabled || settings.enabled()) recomputeLater();
+        if (wasEnabled || settings.enabled()) protectionChanged();
     }
 
     void playback(Set<Integer> uids) {
         if (playback.equals(uids)) return;
-        playback = uids;
+        Set<Integer> previous = playback;
+        playback = Set.copyOf(uids);
+        workChanged(previous, playback);
         refreshWakeLocks();
-        if (enabled()) recomputeLater();
+        if (enabled()) protectionChanged();
     }
 
     void playbackReady(boolean ready) { playbackReady = ready; refreshWakeLocks(); }
@@ -277,9 +294,16 @@ public final class BackgroundHost {
 
     void gps(Set<Integer> uids) {
         if (gps.equals(uids)) return;
+        Set<Integer> previous = gps;
         gps = Set.copyOf(uids);
+        workChanged(previous, gps);
         refreshWakeLocks();
-        if (enabled()) recomputeLater();
+        if (enabled()) protectionChanged();
+    }
+
+    private void workChanged(Set<Integer> previous, Set<Integer> current) {
+        for (int uid : previous) if (!current.contains(uid)) recordForegroundChange(uid);
+        for (int uid : current) if (!previous.contains(uid)) recordForegroundChange(uid);
     }
 
     boolean canReviewPlayback(int uid) {
@@ -297,7 +321,7 @@ public final class BackgroundHost {
     private boolean recordForegroundChange(int uid) {
         reclaimSessions.computeIfPresent(uid, (key, session) -> session + 1);
         if (!state.apps.containsKey(uid)) return false;
-        foregroundChanges.put(uid, SystemClock.uptimeMillis());
+        foregroundChanges.compute(uid, (key, previous) -> Math.max(SystemClock.uptimeMillis(), previous == null ? 1 : previous + 1));
         refreshWakeLocks(uid);
         refreshPlayback();
         return true;
@@ -377,13 +401,19 @@ public final class BackgroundHost {
     }
 
     private void recomputeLater() {
+        // Repeated lifecycle callbacks must not postpone recovery indefinitely.
+        if (!worker.hasCallbacks(recalculate)) worker.postDelayed(recalculate, 350);
+    }
+
+    private void protectionChanged() {
         worker.removeCallbacks(recalculate);
-        worker.postDelayed(recalculate, 350);
+        worker.postAtFrontOfQueue(recalculate);
     }
 
     private void recalculate() {
         if (manager == null) return;
         try {
+            if (freezerAccess != null) freezerAccess.reconcile();
             synchronized (manager) { recompute.invoke(manager, 0); }
         } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("RECALCULATE", failure); }
     }

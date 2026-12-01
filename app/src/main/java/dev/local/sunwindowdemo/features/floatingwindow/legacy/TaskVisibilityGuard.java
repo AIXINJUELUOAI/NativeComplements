@@ -10,7 +10,7 @@ import java.util.Set;
 final class TaskVisibilityGuard {
     private final FrameworkAccess a;
     final Object task;
-    private final SurfaceControl surface;
+    private SurfaceControl surface;
     private volatile boolean finished;
     private final Set<SurfaceControl> leashes=new LinkedHashSet<>();
     private Boolean backdropOriginal;
@@ -22,6 +22,21 @@ final class TaskVisibilityGuard {
     }
 
     boolean holding(){return !finished;}
+    boolean ownsCurrentSurface()throws Exception{
+        return surface.isValid()&&a.field(task,"mSurfaceControl")==surface;
+    }
+
+    /** Recovery has already verified the exact live task; WM may have replaced its Surface. */
+    void rebindForRecovery()throws Exception{
+        SurfaceControl current=(SurfaceControl)a.field(task,"mSurfaceControl");
+        if(finished||current==null||!current.isValid())throw new IllegalStateException("recovery surface unavailable");
+        if(current==surface){hold();return;}
+        if(surface.isValid())leashes.add(surface);
+        surface=current;leashes.remove(current);
+        hold();
+        SurfaceControl.Transaction transaction=new SurfaceControl.Transaction();
+        try{inTransaction(transaction,null);transaction.apply();}finally{transaction.close();}
+    }
 
     // Alpha alone does not change WM occlusion. Preserve the native underlying
     // activities before cancelling Back, while its launch-behind is still live.
@@ -52,7 +67,7 @@ final class TaskVisibilityGuard {
 
     void hold()throws Exception {
         if(finished)return;
-        if(!surface.isValid()||a.field(task,"mSurfaceControl")!=surface)
+        if(!ownsCurrentSurface())
             throw new IllegalStateException("handoff surface changed");
         // Keep the pending WM transaction consistent with the immediate mask.
         pending(0);
@@ -78,13 +93,18 @@ final class TaskVisibilityGuard {
     void release()throws Exception {release(1);}
     void release(float ownerAlpha)throws Exception {
         if(finished)return;
+        SurfaceControl.Transaction transaction=new SurfaceControl.Transaction();
+        try{stageRelease(ownerAlpha,transaction);transaction.apply();releaseApplied();}finally{transaction.close();}
+    }
+    void stageRelease(float ownerAlpha,SurfaceControl.Transaction transaction)throws Exception{
+        if(finished)return;
         // Restore only the exact surfaces we changed, never a replacement task.
         float alpha=Float.isFinite(ownerAlpha)?Math.max(0,Math.min(1,ownerAlpha)):0;
         if(surface.isValid())pending(alpha);
         restoreBackdrop();
-        restoreLeashes(alpha);
-        finished=true;
+        restoreLeashes(transaction,alpha);
     }
+    void releaseApplied(){finished=true;}
 
     // A queued Shell transaction may commit after cancellation/timeout. Repair
     // its stale alpha=0 then; an acquired session supplies its current opacity.
@@ -108,11 +128,14 @@ final class TaskVisibilityGuard {
     private void restoreLeashes(float alpha){
         SurfaceControl.Transaction transaction=new SurfaceControl.Transaction();
         try{
-            for(SurfaceControl leash:leashes)if(leash.isValid())transaction.setAlpha(leash,1);
-            // Some leash wrappers refer to the primary Surface. Write it last.
-            if(surface.isValid())transaction.setAlpha(surface,alpha);
+            restoreLeashes(transaction,alpha);
             transaction.apply();
         }finally{transaction.close();}
+    }
+    private void restoreLeashes(SurfaceControl.Transaction transaction,float alpha){
+        for(SurfaceControl leash:leashes)if(leash.isValid())transaction.setAlpha(leash,1);
+        // Some leash wrappers refer to the primary Surface. Write it last.
+        if(surface.isValid())transaction.setAlpha(surface,alpha);
     }
 
     private void pending(float alpha)throws Exception {

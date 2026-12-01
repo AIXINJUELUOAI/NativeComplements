@@ -34,7 +34,8 @@ public class WindowCloseGraceTest {
     @Implements(ActivityManager.class)
     public static class ActivityManagerShadow extends ShadowActivityManager {
         final List<String> stopped=new ArrayList<>();
-        @Implementation protected void forceStopPackageAsUser(String pkg,int user){stopped.add(pkg+":"+user);}
+        @Implementation protected void forceStopPackageAsUser(String pkg,int user){throw new AssertionError("background close must not force-stop a package");}
+        @Implementation protected void killBackgroundProcesses(String pkg){stopped.add(pkg+":0");}
     }
     public static final class Root {
         public Object focused(){return null;}
@@ -42,8 +43,9 @@ public class WindowCloseGraceTest {
     }
     public static final class Activity {
         public final String packageName=PKG;
+        static final Task TASK=new Task();
         public static Activity forTokenLocked(IBinder token){return new Activity();}
-        public Task getTask(){return new Task();}
+        public Task getTask(){return TASK;}
         public int getUid(){return UID;}
     }
     public static final class Task {
@@ -95,6 +97,16 @@ public class WindowCloseGraceTest {
         setEndOnClose(true);
         idle(60_000);
         assertEquals(List.of(),stopped);
+    }
+
+    @Test public void fullscreenResumeCancelsOldEndWhileWindowIsStillRestoring(){
+        close();idle(30_000);
+        var session=new WindowEngine.Session();session.pkg=PKG;session.uid=UID;
+        session.task=Activity.TASK;session.restoring=true;session.restoreForeground=true;
+        ReflectionHelpers.setField(engine,"sessions",List.of(session));
+        engine.appResumed(new android.os.Binder());
+        ReflectionHelpers.setField(engine,"sessions",List.of());
+        idle(60_000);assertEquals(List.of(),stopped);
     }
 
     private void close(){

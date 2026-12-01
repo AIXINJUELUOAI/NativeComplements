@@ -11,6 +11,9 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
+import android.os.Bundle
+import android.os.ResultReceiver
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -33,6 +36,9 @@ class WindowQuickHost(
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val cameras = context.getSystemService(CameraManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    private var closed = false
+    private var busy = false
+    private var lastClick = -1000L
     private var lastVolume = 1
     private var torchCamera: String? = null
     private var torchOn = false
@@ -58,6 +64,12 @@ class WindowQuickHost(
     }
 
     fun action(value: String) {
+        if (closed || busy || SystemClock.elapsedRealtime() - lastClick < 400) return
+        lastClick = SystemClock.elapsedRealtime()
+        if (PaymentShortcuts.target(value) != null) {
+            openPayment(value)
+            return
+        }
         try {
             when (value) {
                 "wifi" -> {
@@ -124,6 +136,23 @@ class WindowQuickHost(
         } catch (error: RuntimeException) {
             android.util.Log.w("NativeComplements", "QUICK_ACTION_FAILED $value", error)
             message("操作未完成，请稍后重试")
+        }
+    }
+
+    private fun openPayment(value: String) {
+        busy = true
+        dismiss.run()
+        worker.execute {
+            try {
+                PaymentShortcuts.open(context, value, object : ResultReceiver(main) {
+                    override fun onReceiveResult(code: Int, data: Bundle?) {
+                        busy = false
+                        if (!closed && code != 1) message("快捷入口打开未完成")
+                    }
+                })
+            } catch (error: Exception) {
+                main.post { busy = false; if (!closed) message(if (error is IllegalStateException) error.message ?: "快捷入口暂不可用" else "快捷入口暂不可用") }
+            }
         }
     }
 
@@ -205,6 +234,7 @@ class WindowQuickHost(
     }
 
     override fun close() {
+        closed = true
         runCatching { cameras?.unregisterTorchCallback(torchCallback) }
         main.removeCallbacksAndMessages(null)
         worker.shutdownNow()

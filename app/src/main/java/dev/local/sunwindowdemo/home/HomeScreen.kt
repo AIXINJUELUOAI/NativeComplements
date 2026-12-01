@@ -22,6 +22,7 @@ fun HomeScreen(
     onIcons: () -> Unit = {},
     onGameMode: () -> Unit = {},
     onShade: () -> Unit = {},
+    onSystemControls: () -> Unit = {},
     onBackground: (() -> Unit)? = null,
 ) {
     AdaptationNotice(onAbout)
@@ -36,7 +37,8 @@ fun HomeScreen(
         FeatureRow("骚扰拦截", "phone", onHarassment)
         FeatureRow("加速度传感器控制", "shake", onMotion)
         FeatureRow("边缘防误触", "edge", onEdgeTouch)
-        FeatureRow("外观与控制", "window", onShade)
+        FeatureRow("桌面与显示", "desktopDisplay", onShade)
+        FeatureRow("状态栏与控制中心", "systemControls", onSystemControls)
     }
     Spacer(Modifier.height(16.dp))
     SettingsGroup {

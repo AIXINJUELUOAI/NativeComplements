@@ -21,6 +21,13 @@ public final class GeometryCheck {
                 cases++;
             }
         }
+        var normal = Geometry.place(1200,false,0,140,1200,2620,32);
+        var lifted = Geometry.portraitNormalOffset(normal,1200,2670,172,144); // 48dp at 3x density
+        require(lifted.equals(new Geometry.Placement(normal.width(),normal.height(),normal.scale(),normal.x(),normal.y()-144)),"portrait moves up without resizing");
+        require(Geometry.portraitNormalOffset(normal,1200,2670,172,600).y()==172,"portrait lift stops at safe top margin");
+        require(Geometry.portraitNormalOffset(normal,2670,1200,172,144)==normal,"landscape position is unchanged");
+        require(Geometry.miniTopRight(lifted,lifted.scale(),0,140,1200,2620,32).equals(
+            Geometry.miniTopRight(normal,normal.scale(),0,140,1200,2620,32)),"mini position is unchanged");
         Geometry.Placement cramped = Geometry.place(1200,false,0,0,500,200,12);
         require(cramped.height()*cramped.scale()<=176.01f,"small safe-area clamp");
         boolean rejected=false;

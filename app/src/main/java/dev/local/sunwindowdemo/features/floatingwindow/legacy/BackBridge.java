@@ -36,10 +36,11 @@ public final class BackBridge extends XposedModule {
                     return result;
                 });
         }catch(Exception e){note("HOST_BOOT_HOOK_FAILED "+e);}
+        // Notification collection must attach before optional visual feature initialization.
+        ProductFeatures.installNotifications(this,p.getDefaultClassLoader(),this::note);
         ProductFeatures.installSystemUi(this,p.getDefaultClassLoader(),this::note);
         // Corner support is optional; missing pilfer ABI must not disable the independent blocker.
         installEdgeTouchAdmission(p.getDefaultClassLoader());
-        ProductFeatures.installNotifications(this,p.getDefaultClassLoader(),this::note);
         WindowTools.install(this,p.getDefaultClassLoader(),this::note);
         NotificationWindow.install(this,p.getDefaultClassLoader(),this::note);
         installScreenshotHooks(p.getDefaultClassLoader());
@@ -192,20 +193,22 @@ public final class BackBridge extends XposedModule {
             }));
             hooks.add(hook(screenshotWindow.getDeclaredMethod("removeWindow")).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
                 Object result=chain.proceed();Window w=windowTarget.get(chain.getThisObject());
-                View v=w.peekDecorView();if(v==null||!v.isAttachedToWindow())screenshot(false);return result;
+                View v=w.peekDecorView();if(v==null||!v.isAttachedToWindow())updateScreenshotVisibility();return result;
             }));
             note("SCREENSHOT_READY hooks=2");
         }catch(Throwable e){for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}note("SCREENSHOT_DISABLED "+e.getClass().getSimpleName());}
     }
     private synchronized void watchScreenshot(Window w){
-        connect(w.getContext());View v=w.getDecorView();screenshot(true);
+        connect(w.getContext());
+        View v=w.getDecorView();screenshot(true);
         if(screenshotViews.add(v))v.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
             public void onViewAttachedToWindow(View view){screenshot(true);preserveScreenshotBars(w);view.post(()->preserveScreenshotBars(w));}
-            public void onViewDetachedFromWindow(View view){screenshot(false);}
+            public void onViewDetachedFromWindow(View view){updateScreenshotVisibility();}
         });
         if(v.isAttachedToWindow())preserveScreenshotBars(w);
-        main.postDelayed(()->{if(!v.isAttachedToWindow())screenshot(false);},1500);
+        main.postDelayed(()->{if(!v.isAttachedToWindow())updateScreenshotVisibility();},1500);
     }
+    private synchronized void updateScreenshotVisibility(){screenshot(screenshotViews.stream().anyMatch(View::isAttachedToWindow));}
     private void preserveScreenshotBars(Window w){
         if(!preserveBars)return;WindowInsetsController c=w.getInsetsController();
         if(c!=null){c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);c.hide(WindowInsets.Type.systemBars());}

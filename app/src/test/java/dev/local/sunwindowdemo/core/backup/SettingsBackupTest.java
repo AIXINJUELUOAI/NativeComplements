@@ -85,7 +85,7 @@ public class SettingsBackupTest {
     private final List<AtomicInteger> observers=new ArrayList<>();
 
     @Test public void savedPreferenceTypesRoundTripWithoutRuntimeReportsRecordsOrAssets()throws Exception{
-        prefs("corner").edit().putBoolean("hideRecents",true).putInt("heat",48)
+        prefs("corner").edit().putBoolean("hideRecents",true).putBoolean("contactSwitch",true).putInt("heat",48)
                 .putStringSet("blocked",Set.of("example.one","example.two"))
                 .putString("targets","[\"example.one\"]").putString("targetLabels","{\"example.one\":\"工具\"}")
                 .putString("backend_error","private-backend").putString("log","private-log").commit();
@@ -110,7 +110,7 @@ public class SettingsBackupTest {
         for(String group:List.of("corner","dark_aod","edge_touch","call_blocking","sms_blocking"))prefs(group).edit().clear().commit();
         prefs("corner").edit().putBoolean("enabled",false).commit();
         SettingsBackup.restore(context,snapshot);
-        assertTrue(prefs("corner").getBoolean("hideRecents",false));assertEquals(48,prefs("corner").getInt("heat",0));
+        assertTrue(prefs("corner").getBoolean("hideRecents",false));assertTrue(prefs("corner").getBoolean("contactSwitch",false));assertEquals(48,prefs("corner").getInt("heat",0));
         assertEquals(Set.of("example.one","example.two"),prefs("corner").getStringSet("blocked",Set.of()));
         assertEquals("[\"example.one\"]",prefs("corner").getString("targets",""));
         assertEquals(2.25f,prefs("dark_aod").getFloat("dark_lux",0),0);assertTrue(prefs("dark_aod").getBoolean("enabled",false));
@@ -121,7 +121,7 @@ public class SettingsBackupTest {
 
     @Test public void fingerprintGridSlidersAndOutdoorSettingsRoundTrip()throws Exception{
         String values="{\"hide_udfps_background\":false,\"hide_udfps_foreground\":true,\"udfps_size\":135,"
-                +"\"qs_brightness_visibility\":1,\"qs_adaptive_brightness_shortcut\":1,\"qs_media_slider\":1,"
+                +"\"qs_brightness_visibility\":1,\"qs_brightness_bottom\":1,\"qs_adaptive_brightness_shortcut\":1,\"qs_media_slider\":1,"
                 +"\"qs_volume_compact\":1,\"qs_slider_layout\":1,\"qs_volume_unmute\":35,"
                 +"\"qs_grid_round_tiles\":1,\"qs_grid_portrait_columns\":5,\"qs_grid_portrait_rows\":4,"
                 +"\"qs_grid_portrait_compact_rows\":2,\"qs_grid_landscape_columns\":7,\"qs_grid_landscape_rows\":3,"

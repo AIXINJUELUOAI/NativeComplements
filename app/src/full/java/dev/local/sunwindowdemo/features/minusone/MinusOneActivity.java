@@ -33,6 +33,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.UserHandle;
 import android.util.SizeF;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -58,14 +59,16 @@ import java.util.Objects;
 import java.util.WeakHashMap;
 
 public final class MinusOneActivity extends Activity {
-    private static final int HOST_ID = 9090;
+    static final int HOST_ID = 9090;
     private static final int BIND = 1;
     private static final int CONFIGURE = 2;
     private static final int PICK_WIDGET = 3;
+    private static final int RECONFIGURE = 4;
     private static final String PICK_SESSION = "dev.nativecomplements.module.action.PICK_SESSION";
     private static final int NO_WIDGET = AppWidgetManager.INVALID_APPWIDGET_ID;
     private static final String IDS = "widgets";
     private static final String SLOTS = "widget_slots";
+    private static final long MISSING_WIDGET_RETRY_MS = 30_000;
     private static final String DIM = "dim_wallpaper";
     private static final String TRANSPARENT = "transparent_widgets";
     private static final int APPEARANCE_DURATION = 200;
@@ -110,6 +113,7 @@ public final class MinusOneActivity extends Activity {
     private CanvasEdit edit;
     private FeedOptionsPopup optionsPopup;
     private ColorDrawable wallpaperDim;
+    private GradientDrawable topShadow;
     private ValueAnimator widgetAppearance, dimAppearance;
     private float widgetBackgroundOpacity = 1f;
     private final WallpaperManager.OnColorsChangedListener wallpaperColorsChanged = (colors, which) -> updateSystemBars();
@@ -128,6 +132,13 @@ public final class MinusOneActivity extends Activity {
             @Override protected AppWidgetHostView onCreateView(Context context, int id, AppWidgetProviderInfo info) {
                 return new FeedWidgetView(context);
             }
+            @Override protected void onProvidersChanged() {
+                main.post(MinusOneActivity.this::refreshUnavailableWidgets);
+            }
+            @Override protected void onProviderChanged(int id, AppWidgetProviderInfo info) {
+                super.onProviderChanged(id, info);
+                main.post(MinusOneActivity.this::refreshUnavailableWidgets);
+            }
         };
         widgets.addAll(readWidgets());
         if (saved != null) {
@@ -140,6 +151,11 @@ public final class MinusOneActivity extends Activity {
         } else {
             render();
         }
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (!isPickerSession() && listeningActivity == null) startWidgetListening();
     }
 
     @Override protected void onResume() {
@@ -166,12 +182,22 @@ public final class MinusOneActivity extends Activity {
         } else {
             if (dimWallpaper != preferences.getBoolean(DIM, false)) updateWallpaperDim();
         }
-        if (listeningActivity != this) {
-            // The preview and the embedded page share one system widget host ID.
-            if (listeningActivity != null) listeningActivity.host.stopListening();
-            listeningActivity = this;
-            host.startListening();
+        startWidgetListening();
+        refreshUnavailableWidgets();
+        for (var view : widgetViews.values()) {
+            if (view instanceof ResizableWidgetFrame frame && frame.getChildAt(0) instanceof FeedWidgetView widget) {
+                widget.requestSizeUpdate();
+                widget.noteState("resume", true);
+            }
         }
+    }
+
+    private void startWidgetListening() {
+        if (listeningActivity == this) return;
+        // The embedded feed and preview share one host ID. The resumed page wins if both are visible.
+        if (listeningActivity != null) listeningActivity.host.stopListening();
+        host.startListening();
+        listeningActivity = this;
     }
 
     @Override protected void onPause() {
@@ -183,11 +209,15 @@ public final class MinusOneActivity extends Activity {
         if (!isPickerSession()) getContentResolver().unregisterContentObserver(gridObserver);
         if (edit != null) finishCanvasEdit(false);
         if (resizeTarget != null) selectResize(null);
+        super.onPause();
+    }
+
+    @Override protected void onStop() {
         if (listeningActivity == this) {
             listeningActivity = null;
             host.stopListening();
         }
-        super.onPause();
+        super.onStop();
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -212,10 +242,13 @@ public final class MinusOneActivity extends Activity {
 
     private void loadPresentation() {
         workspaceGrid = MinusOneSettings.widgetGrid(this);
-        int feedWidth = dp(Math.max(100, getResources().getConfiguration().screenWidthDp - 32));
-        var desktop = workspaceGrid.valid() ? workspaceGrid : new WidgetGrid(4, 5, feedWidth / 4, dp(84), 0, 0);
+        var metrics = getWindowManager().getCurrentWindowMetrics();
+        var safe = metrics.getWindowInsets().getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        int feedWidth = Math.max(dp(100), metrics.getBounds().width() - safe.left - safe.right - 2 * dp(16));
+        var desktop = workspaceGrid.valid() ? workspaceGrid : new WidgetGrid(4, 5, feedWidth / 4, dp(84), dp(12), dp(12));
         grid = new WidgetGrid(desktop.columns(), desktop.rows(), desktop.cellWidth(), desktop.cellHeight(),
-                dp(12), dp(12), desktop.paddingLeft(), desktop.paddingTop(), desktop.paddingRight(), desktop.paddingBottom());
+                desktop.gapX(), desktop.gapY(), desktop.paddingLeft(), desktop.paddingTop(), desktop.paddingRight(), desktop.paddingBottom());
         if (grid.width(grid.columns()) > feedWidth) {
             grid = new WidgetGrid(grid.columns(), grid.rows(),
                     (feedWidth - (grid.columns() - 1) * grid.gapX()) / grid.columns(),
@@ -250,7 +283,14 @@ public final class MinusOneActivity extends Activity {
         var root = column();
         wallpaperDim = new ColorDrawable(Color.BLACK);
         wallpaperDim.setAlpha(dimWallpaper ? 64 : 0);
-        root.setBackground(wallpaperDim);
+        topShadow = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, null);
+        // Launcher tints its alpha mask charcoal, not black.
+        topShadow.setColors(new int[]{0x3d222222, 0x0a222222, 0x00222222}, new float[]{0f, .7f, 1f});
+        var backdrop = new LayerDrawable(new Drawable[]{wallpaperDim, topShadow});
+        backdrop.setLayerHeight(1, dp(70));
+        backdrop.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+        root.setBackground(backdrop);
+        updateTopShadow(prefersDarkWallpaperIcons());
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             var safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(dp(16) + safe.left, dp(6) + safe.top, dp(16) + safe.right, 0);
@@ -324,19 +364,26 @@ public final class MinusOneActivity extends Activity {
         dimAppearance.start();
     }
 
-    private void updateSystemBars() {
-        var decor = getWindow().peekDecorView();
-        if (decor == null) return;
-        boolean darkIcons = false;
+    private boolean prefersDarkWallpaperIcons() {
         try {
             var colors = getSystemService(WallpaperManager.class).getWallpaperColors(WallpaperManager.FLAG_SYSTEM);
-            darkIcons = !dimWallpaper && colors != null
-                    && (colors.getColorHints() & WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0;
-        } catch (RuntimeException ignored) { }
+            return colors != null && (colors.getColorHints() & WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0;
+        } catch (RuntimeException ignored) { return false; }
+    }
+
+    private void updateTopShadow(boolean lightWallpaper) {
+        if (topShadow != null) topShadow.setAlpha(lightWallpaper ? 0 : 255);
+    }
+
+    private void updateSystemBars() {
+        var decor = getWindow().peekDecorView();
+        if (decor == null || isPickerSession()) return;
+        boolean lightWallpaper = prefersDarkWallpaperIcons();
+        updateTopShadow(lightWallpaper);
         var controller = decor.getWindowInsetsController();
         // Keep the launcher's status-bar appearance; only control the navigation region.
         int mask = WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        int appearance = darkIcons ? mask : 0;
+        int appearance = !dimWallpaper && lightWallpaper ? mask : 0;
         if (controller != null && (controller.getSystemBarsAppearance() & mask) != appearance)
             controller.setSystemBarsAppearance(appearance, mask);
     }
@@ -399,27 +446,39 @@ public final class MinusOneActivity extends Activity {
     }
 
     private void openWidgetPicker() {
+        openWidgetSession(NO_WIDGET);
+    }
+
+    private void openWidgetSession(int widgetId) {
         if (getComponentName().getClassName().endsWith(".MinusOneOverlay")) {
             // Pixel Launcher deletes its overlay TaskFragment when a new Activity
             // takes focus. Keep the picker result and widget binding outside that fragment.
             var session = new Intent(this, MinusOneActivity.class).setAction(PICK_SESSION)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
+            if (widgetId != NO_WIDGET) session.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId);
             try {
                 startActivity(session);
             } catch (ActivityNotFoundException | SecurityException unavailable) {
-                pickerUnavailable();
+                if (widgetId == NO_WIDGET) pickerUnavailable();
+                else configurationUnavailable();
             }
             return;
         }
-        requestWidgetPicker();
+        if (widgetId == NO_WIDGET) requestWidgetPicker();
+        else reconfigureWidget(widgetId);
     }
 
-    private boolean isPickerSession() { return PICK_SESSION.equals(getIntent().getAction()); }
+    private boolean isPickerSession() {
+        return PICK_SESSION.equals(getIntent().getAction())
+                && MinusOneActivity.class.getName().equals(getComponentName().getClassName());
+    }
 
     private void startPickerSession() {
         if (pickerSessionStarted || isFinishing()) return;
         pickerSessionStarted = true;
-        requestWidgetPicker();
+        int id = getIntent().getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, NO_WIDGET);
+        if (id == NO_WIDGET) requestWidgetPicker();
+        else reconfigureWidget(id);
     }
 
     private void requestWidgetPicker() {
@@ -474,6 +533,16 @@ public final class MinusOneActivity extends Activity {
         });
     }
 
+    private void refreshUnavailableWidgets() {
+        if (listeningActivity != this || isFinishing() || isPickerSession()) return;
+        for (int id : widgets) {
+            if (!(widgetViews.get(id) instanceof ResizableWidgetFrame) && widgetManager.getAppWidgetInfo(id) != null) {
+                render();
+                return;
+            }
+        }
+    }
+
     private void addWidgetToCanvas(int id) {
         var info = widgetManager.getAppWidgetInfo(id);
         var remove = new Button(this, null, android.R.attr.borderlessButtonStyle);
@@ -485,19 +554,32 @@ public final class MinusOneActivity extends Activity {
         remove.setOnClickListener(view -> removeWidget(id, view));
         var slot = slots.get(id);
         if (info == null) {
-            var placeholder = new FrameLayout.LayoutParams(grid.width(slot.columns()), dp(48));
+            var placeholder = new FrameLayout.LayoutParams(grid.width(slot.columns()), dp(48), Gravity.TOP | Gravity.LEFT);
             placeholder.leftMargin = canvas.left(slot);
             placeholder.topMargin = canvas.top(slot);
             canvas.addView(remove, placeholder);
             widgetViews.put(id, remove);
             return;
         }
-        remove.setVisibility(View.GONE);
-        remove.setElevation(dp(5));
-        overlay.addView(remove, new FrameLayout.LayoutParams(dp(110), dp(44), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        var widget = host.createView(this, id, info);
+        var widget = (FeedWidgetView) host.createView(this, id, info);
+        var actions = new LinearLayout(this);
+        actions.setVisibility(View.GONE);
+        actions.setElevation(dp(5));
+        overlay.addView(actions, new FrameLayout.LayoutParams(-2, dp(44), Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        var configure = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        if (info.configure != null) {
+            configure.setText("设置");
+            configure.setTextColor(getColor(android.R.color.system_accent1_900));
+            configure.setBackground(rounded(getColor(android.R.color.system_accent1_100), 24));
+            configure.setOnClickListener(view -> openWidgetSession(id));
+            actions.addView(configure, new LinearLayout.LayoutParams(dp(80), -1));
+        }
+        actions.addView(remove, new LinearLayout.LayoutParams(dp(110), -1));
         var frame = new ResizableWidgetFrame(this, null,
-                () -> selectResize((ResizableWidgetFrame) widget.getParent(), remove),
+                () -> {
+                    configure.setVisibility(widget.hasRemoteViews ? View.GONE : View.VISIBLE);
+                    selectResize((ResizableWidgetFrame) widget.getParent(), actions);
+                },
                 new ResizableWidgetFrame.EditListener() {
                     @Override public void start(int edge, float x, float y) {
                         startCanvasEdit(id, (ResizableWidgetFrame) widget.getParent(), null, edge, x, y);
@@ -763,21 +845,43 @@ public final class MinusOneActivity extends Activity {
 
     private void bindWidget(AppWidgetProviderInfo info) {
         pending = host.allocateAppWidgetId();
+        var size = defaultSize(info);
+        var options = widgetOptions(grid.width(size.columns()) - grid.paddingLeft() - grid.paddingRight(),
+                grid.height(size.rows()) - grid.paddingTop() - grid.paddingBottom());
         try {
-            if (widgetManager.bindAppWidgetIdIfAllowed(pending, info.getProfile(), info.provider, null)) {
+            if (widgetManager.bindAppWidgetIdIfAllowed(pending, info.getProfile(), info.provider, options)) {
                 configureWidget();
                 return;
             }
             var intent = new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.getProfile());
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.getProfile())
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, options);
             startActivityForResult(intent, BIND);
         } catch (RuntimeException failure) {
             abandonWidget();
             Toast.makeText(this, "无法绑定此小部件", Toast.LENGTH_SHORT).show();
             closePickerSession();
         }
+    }
+
+    private void reconfigureWidget(int id) {
+        var info = widgets.contains(id) ? widgetManager.getAppWidgetInfo(id) : null;
+        if (info == null || info.configure == null) {
+            closePickerSession();
+            return;
+        }
+        try {
+            host.startAppWidgetConfigureActivityForResult(this, id, 0, RECONFIGURE, null);
+        } catch (RuntimeException failure) {
+            configurationUnavailable();
+        }
+    }
+
+    private void configurationUnavailable() {
+        Toast.makeText(this, "无法打开该小部件的设置", Toast.LENGTH_SHORT).show();
+        closePickerSession();
     }
 
     private void configureWidget() {
@@ -803,6 +907,10 @@ public final class MinusOneActivity extends Activity {
 
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == RECONFIGURE) {
+            closePickerSession();
+            return;
+        }
         if (code == PICK_WIDGET) {
             if (result == RESULT_OK && data != null) bindSelection(data);
             else closePickerSession();
@@ -850,9 +958,10 @@ public final class MinusOneActivity extends Activity {
             try {
                 int id = Integer.parseInt(parts[0]), column = Integer.parseInt(parts[1]), row = Integer.parseInt(parts[2]);
                 int width = Integer.parseInt(parts[3]), height = Integer.parseInt(parts[4]);
-                if (column >= 0 && column < grid.columns() && row >= 0 && row <= 32767 && width > 0 && height > 0) {
-                    saved.put(id, new WidgetCanvas.Slot(column, row, Math.min(width, grid.columns() - column),
-                            Math.min(height, grid.rows())));
+                if (column >= 0 && row >= 0 && row <= 32767 && width > 0 && height > 0) {
+                    int columns = Math.min(width, grid.columns());
+                    saved.put(id, new WidgetCanvas.Slot(Math.min(column, grid.columns() - columns), row,
+                            columns, Math.min(height, grid.rows())));
                 }
             } catch (NumberFormatException ignored) {
                 // Recreate unreadable placements from the widget's saved size.
@@ -877,18 +986,23 @@ public final class MinusOneActivity extends Activity {
         }
     }
 
-    private WidgetCanvas.Slot oldSize(int id) {
-        var info = widgetManager.getAppWidgetInfo(id);
-        int defaultColumns = info == null ? grid.columns()
+    private WidgetCanvas.Slot defaultSize(AppWidgetProviderInfo info) {
+        int columns = info == null ? grid.columns()
                 : info.targetCellWidth > 0 ? info.targetCellWidth : grid.minColumns(info.minWidth);
-        int defaultRows = info == null ? 1
+        int rows = info == null ? 1
                 : info.targetCellHeight > 0 ? info.targetCellHeight : grid.minRows(info.minHeight);
+        return new WidgetCanvas.Slot(0, 0, WidgetGrid.clamp(columns, 1, grid.columns()),
+                WidgetGrid.clamp(rows, 1, grid.rows()));
+    }
+
+    private WidgetCanvas.Slot oldSize(int id) {
+        var defaults = defaultSize(widgetManager.getAppWidgetInfo(id));
         int legacyWidth = preferences.getInt("widget_width_" + id, 0);
         int legacyHeight = preferences.getInt("widget_height_" + id, 0);
         int columns = preferences.getInt("widget_columns_" + id,
-                legacyWidth > 0 ? grid.columnSpan(dp(legacyWidth)) : defaultColumns);
+                legacyWidth > 0 ? grid.columnSpan(dp(legacyWidth)) : defaults.columns());
         int rows = preferences.getInt("widget_rows_" + id,
-                legacyHeight > 0 ? grid.rowSpan(dp(legacyHeight)) : defaultRows);
+                legacyHeight > 0 ? grid.rowSpan(dp(legacyHeight)) : defaults.rows());
         return new WidgetCanvas.Slot(0, 0, WidgetGrid.clamp(columns, 1, grid.columns()),
                 WidgetGrid.clamp(rows, 1, grid.rows()));
     }
@@ -915,28 +1029,46 @@ public final class MinusOneActivity extends Activity {
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
-    private int pixelsToDp(int value) { return Math.round(value / getResources().getDisplayMetrics().density); }
+
+    private Bundle widgetOptions(int widthPx, int heightPx) {
+        var options = new Bundle();
+        if (widthPx <= 0 || heightPx <= 0) return options;
+        float density = getResources().getDisplayMetrics().density;
+        float width = widthPx / density, height = heightPx / density;
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY, AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, (int) width);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, (int) width);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, (int) height);
+        options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, (int) height);
+        options.putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, new ArrayList<>(List.of(new SizeF(width, height))));
+        return options;
+    }
 
     private final class FeedWidgetView extends AppWidgetHostView {
         private record Opacity(Drawable drawable, int alpha) {}
 
         private final Map<View, Opacity> panelBackgrounds = new WeakHashMap<>();
         private final Map<ImageView, Opacity> panelImages = new WeakHashMap<>();
-        private int lastWidth, lastHeight;
+        private SizeF lastSize;
+        private String lastDiagnostic;
+        private boolean hasRemoteViews;
+        private long lastSizeDelivery;
+        private int remoteLayout;
         private final Runnable updateSize = () -> {
-            int width = pixelsToDp(getWidth()), height = pixelsToDp(getHeight());
-            if (width <= 0 || height <= 0 || (width == lastWidth && height == lastHeight)) return;
-            lastWidth = width;
-            lastHeight = height;
-            // Pixel Launcher reports the actual widget size and adds no AppWidgetHostView default padding.
-            var options = new Bundle();
-            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width);
-            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, width);
-            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height);
-            options.putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, height);
-            options.putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES,
-                    new ArrayList<>(List.of(new SizeF(width, height))));
-            updateAppWidgetOptions(options);
+            float density = getResources().getDisplayMetrics().density;
+            float width = getWidth() / density, height = getHeight() / density;
+            if (width <= 0 || height <= 0 || getAppWidgetInfo() == null) return;
+            var size = new SizeF(width, height);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (size.equals(lastSize) && (hasRemoteViews || now - lastSizeDelivery < MISSING_WIDGET_RETRY_MS)) return;
+            try {
+                updateAppWidgetOptions(widgetOptions(getWidth(), getHeight()));
+                lastSize = size;
+                lastSizeDelivery = now;
+                noteState("size", false);
+            } catch (RuntimeException unavailable) {
+                Log.i("NativeComplements", "MINUS_ONE_WIDGET_SIZE_UNAVAILABLE " + unavailable.getClass().getSimpleName());
+            }
         };
 
         FeedWidgetView(Context context) { super(context); }
@@ -944,13 +1076,56 @@ public final class MinusOneActivity extends Activity {
         @Override public void setAppWidget(int id, AppWidgetProviderInfo info) {
             super.setAppWidget(id, info);
             setPadding(0, 0, 0, 0);
+            // Provider reconnection resets its content even when this view keeps the same bounds.
+            lastSize = null;
+            requestSizeUpdate();
+        }
+
+        void requestSizeUpdate() {
+            removeCallbacks(updateSize);
+            post(updateSize);
+        }
+
+        void noteState(String event, boolean force) {
+            if (!dev.local.sunwindowdemo.features.diagnostics.DiagnosticsStore.state().getBoolean("recording")) return;
+            var info = getAppWidgetInfo();
+            String provider = info == null || info.provider == null ? "none" : info.provider.getPackageName();
+            String root = getChildCount() == 0 ? "none" : getChildAt(0).getClass().getSimpleName();
+            String state = "id=" + getAppWidgetId() + " provider=" + provider
+                    + " px=" + getWidth() + "x" + getHeight() + " density=" + getResources().getDisplayMetrics().density
+                    + " orientation=" + getResources().getConfiguration().orientation
+                    + " providerMin=" + (info == null ? "none" : info.minWidth + "x" + info.minHeight)
+                    + " reported=" + lastSize + " remote=" + hasRemoteViews + " layout=" + remoteLayout + " root=" + root;
+            if (!force && state.equals(lastDiagnostic)) return;
+            try {
+                var options = widgetManager.getAppWidgetOptions(getAppWidgetId());
+                var sizes = options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF.class);
+                Log.i("NativeComplements", "MINUS_ONE_WIDGET " + event + " " + state
+                        + " range=" + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) + "x"
+                        + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) + ".."
+                        + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) + "x"
+                        + options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+                        + " sizes=" + (sizes == null ? 0 : sizes.size()) + " category="
+                        + options.getInt(AppWidgetManager.OPTION_APPWIDGET_HOST_CATEGORY));
+                lastDiagnostic = state;
+            } catch (RuntimeException unavailable) {
+                Log.i("NativeComplements", "MINUS_ONE_WIDGET_DIAGNOSTICS_UNAVAILABLE " + unavailable.getClass().getSimpleName());
+            }
         }
 
         @Override public void updateAppWidget(RemoteViews remoteViews) {
+            hasRemoteViews = remoteViews != null;
+            remoteLayout = remoteViews == null ? 0 : remoteViews.getLayoutId();
             restorePanelOpacity();
             super.updateAppWidget(remoteViews);
             updatePanelOpacity();
             if (widgetBackgroundOpacity < 1f) post(this::updatePanelOpacity);
+            noteState("views", false);
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            noteState("layout", false);
         }
 
         void updatePanelOpacity() {
@@ -1027,8 +1202,12 @@ public final class MinusOneActivity extends Activity {
         @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
             super.onSizeChanged(width, height, oldWidth, oldHeight);
             post(this::updatePanelOpacity);
-            removeCallbacks(updateSize);
-            postDelayed(updateSize, 120);
+            requestSizeUpdate();
+        }
+
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            requestSizeUpdate();
         }
 
         @Override protected void onDetachedFromWindow() {

@@ -34,9 +34,11 @@ final class WindowControl {
         if("mini".equals(form))return Previous.RETAIN_MINI;
         return WindowPolicy.autoMini(autoMini,different,sameToken,form,validMini)?Previous.MINIMIZE:Previous.FINISH;
     }
-    static Geometry.Placement resize(Geometry.Placement p,float scale,float normal,boolean landscape,boolean horizontal){
-        if(!Float.isFinite(scale))throw new IllegalArgumentException("scale");
-        return centered(p,GestureMath.clampScale(scale,normal,landscape,horizontal),centerX(p),centerY(p));
+    record Resize(Geometry.Placement placement,float requestedScale) {}
+    static Resize resize(Geometry.Placement p,float scale,float normal,boolean landscape,boolean horizontal,Geometry.Placement before){
+        float requested=GestureMath.clampScale(scale,normal,landscape,horizontal);
+        float preview=horizontal||before==null?requested:GestureMath.portraitPreview(before.scale(),requested);
+        return new Resize(centered(p,preview,centerX(p),centerY(p)),requested);
     }
     record Drag(Geometry.Placement placement,float opacity) {}
     static Drag drag(Geometry.Placement base,float opacity,float progress,float cx,float cy){

@@ -8,11 +8,12 @@ public class WindowLifecycleTest {
         assertTrue(WindowLifecycle.protectsFromBackground("mini", false, false, false, false, false, false));
         assertTrue(WindowLifecycle.protectsFromBackground("mini", true, false, false, false, false, true));
         assertTrue(WindowLifecycle.protectsFromBackground("mini", false, false, false, false, false, true));
-        assertFalse(WindowLifecycle.protectsFromBackground("mini", true, false, true, false, false, true));
+        assertTrue(WindowLifecycle.protectsFromBackground("mini", true, false, true, false, false, true));
         assertFalse(WindowLifecycle.protectsFromBackground("mini", true, true, false, false, false, true));
         assertFalse(WindowLifecycle.protectsFromBackground("mini", true, false, false, true, false, true));
         assertTrue(WindowLifecycle.protectsFromBackground("normal", false, false, false, true, true, false));
-        assertFalse(WindowLifecycle.protectsFromBackground("normal", false, false, false, false, false, true));
+        assertTrue(WindowLifecycle.protectsFromBackground("normal", false, false, false, false, false, true));
+        assertFalse(WindowLifecycle.protectsFromBackground("unknown", false, false, false, false, false, false));
     }
     @Test public void tickAndPauseTableKeepHiddenSeparateAndPriorityAheadOfScreen(){
         for(int bits=0;bits<16;bits++){

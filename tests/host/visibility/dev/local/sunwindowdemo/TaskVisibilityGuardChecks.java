@@ -22,6 +22,15 @@ public final class TaskVisibilityGuardChecks {
         mask.release();require(original.alpha==1&&task.surface.alpha==.6f);
 
         task=new FrameworkAccess.Task();mask=new TaskVisibilityGuard(access,task);mask.hide();
+        original=task.surface;task.surface=new SurfaceControl();mask.rebindForRecovery();
+        require(mask.ownsCurrentSurface()&&original.alpha==0&&task.surface.alpha==0);
+        var reveal=new SurfaceControl.Transaction();
+        mask.stageRelease(.5f,reveal);
+        require(mask.holding()&&task.surface.alpha==0);
+        reveal.apply();mask.releaseApplied();
+        require(!mask.holding()&&original.alpha==1&&task.surface.alpha==.5f);
+
+        task=new FrameworkAccess.Task();mask=new TaskVisibilityGuard(access,task);mask.hide();
         SurfaceControl.failApply=true;
         try{mask.release();throw new AssertionError();}catch(IllegalStateException expected){}
         require(mask.holding());SurfaceControl.failApply=false;mask.release();require(task.surface.alpha==1);

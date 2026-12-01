@@ -59,7 +59,7 @@ final class TaskDecoration {
         a.call(builder,"setColorLayer");a.call(builder,"setHidden",new Class<?>[]{boolean.class},true);
         return (SurfaceControl)a.call(builder,"build");
     }
-    /** Fill only transparent app pixels. The task owns crop, corners, alpha, transform and visibility. */
+    /** Fill transparent app pixels; clipBacking keeps fill off the task's antialiased edge. */
     void updateBacking(Object task,int width,int height,boolean enabled)throws Exception{
         if(!enabled){
             if(backing!=null&&backingShown){tx(a.transaction(task),"hide",new Class<?>[]{SurfaceControl.class},backing);backingShown=false;}
@@ -80,6 +80,19 @@ final class TaskDecoration {
         }
         if(!backingShown){tx(t,"show",new Class<?>[]{SurfaceControl.class},backing);backingShown=true;}
     }
+    /** Keep white fill inside the content's independently antialiased rounded edge. */
+    void clipBacking(Object t,Rect content,float radius,float scale)throws Exception{
+        if(backing==null||!backing.isValid()||content==null||content.isEmpty()
+            ||!Float.isFinite(radius)||!Float.isFinite(scale)||scale<=0)return;
+        Rect crop=new Rect(content);
+        // Two physical pixels, not dp: normal and mini must exclude the same AA fringe.
+        int inset=radius>0?Math.min((int)Math.ceil(2f/scale),Math.max(0,(Math.min(crop.width(),crop.height())-1)/2)):0;
+        crop.inset(inset,inset);
+        float inner=Math.max(0,Math.min(radius-inset,Math.min(crop.width(),crop.height())/2f));
+        // Shell endpoints can commit after LIVE: never cache uncommitted transaction state.
+        tx(t,"setCrop",new Class<?>[]{SurfaceControl.class,Rect.class},backing,crop);
+        tx(t,"setCornerRadius",new Class<?>[]{SurfaceControl.class,float.class},backing,inner);
+    }
     private void removeBacking(Object t)throws Exception{
         if(backing!=null){tx(t,"remove",new Class<?>[]{SurfaceControl.class},backing);backing.release();}
         backing=null;backingParent=null;backingWidth=backingHeight=0;backingShown=false;
@@ -94,6 +107,9 @@ final class TaskDecoration {
         // cached layer, so a former fullscreen task cannot retain a stale higher Z.
         a.finishLayers.invoke(null,parent,t);
     }
+    private float handleOffset;
+    private boolean handleLeft;
+    void handlePosition(float value,boolean left){handleOffset=Float.isFinite(value)?value:0;handleLeft=left;}
     boolean update(Object task,Object parent,Geometry.Placement p,float density,boolean landscape,float alpha,boolean structural) throws Exception {
         return update(task,parent,p,density,landscape,alpha,alpha,structural,a.transaction(task));
     }
@@ -118,8 +134,9 @@ final class TaskDecoration {
         MotionStyle.Bar b=MotionStyle.bar(p.scale());
         float length=b.length()*density,thickness=b.thickness()*density,gap=b.margin()*density;
         Rect pb=parentBounds;
-        float x=landscape?p.x()+p.width()*p.scale()+gap:p.x()+(p.width()*p.scale()-length)/2;
-        float y=landscape?p.y()+(p.height()*p.scale()-length)/2:p.y()+p.height()*p.scale()+gap;
+        float x=!landscape?p.x()+(p.width()*p.scale()-length)/2:handleLeft
+            ?p.x()-gap-handleOffset-Math.max(1,Math.round(thickness)):p.x()+p.width()*p.scale()+gap+handleOffset;
+        float y=landscape?p.y()+(p.height()*p.scale()-length)/2:p.y()+p.height()*p.scale()+gap+handleOffset;
         tx(t,"setRelativeLayer",new Class<?>[]{SurfaceControl.class,SurfaceControl.class,int.class},bar,surface,1);
         tx(t,"setPosition",new Class<?>[]{SurfaceControl.class,float.class,float.class},bar,x-pb.left,y-pb.top);
         tx(t,"setWindowCrop",new Class<?>[]{SurfaceControl.class,int.class,int.class},bar,

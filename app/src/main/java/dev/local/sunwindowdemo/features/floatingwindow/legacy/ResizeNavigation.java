@@ -11,6 +11,7 @@ final class ResizeNavigation {
     }
 
     boolean navigating(){return navigating;}
+    Geometry.Placement before(){return before;}
 
     void track(long id,Geometry.Placement placement){
         if(id!=gesture){gesture=id;before=placement;}

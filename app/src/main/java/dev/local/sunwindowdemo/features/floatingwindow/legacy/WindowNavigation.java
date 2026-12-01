@@ -12,6 +12,7 @@ final class WindowNavigation {
         volatile int taskId=-1;
         volatile String targetPackage;
         volatile boolean dispatched,nativeTarget;
+        boolean explicitWindow;
         Launch(long generation,String hint,String expectedPackage,int userId,long sentAt,String foregroundPackage){
             this.generation=generation;this.hint=hint;this.expectedPackage=expectedPackage;
             this.userId=userId;this.sentAt=sentAt;this.foregroundPackage=foregroundPackage;
@@ -27,6 +28,6 @@ final class WindowNavigation {
         }
         void dispatched(long current){if(generation==current)dispatched=true;}
         void bind(int id,String pkg){taskId=id;targetPackage=pkg;}
-        boolean keepNativeForeground(){return nativeTarget;}
+        boolean keepNativeForeground(){return nativeTarget&&!explicitWindow;}
     }
 }

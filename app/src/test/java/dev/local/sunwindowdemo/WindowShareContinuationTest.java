@@ -94,6 +94,7 @@ public class WindowShareContinuationTest {
         final Area area=new Area();
         Display display;
         Activity top;
+        Rect lastBounds;
         int mode=5,modeWrites,boundsWrites,frontCalls;
         public void moveToFront(String reason){frontCalls++;}
         boolean attached=true,focusable=true,alwaysTop=true;
@@ -124,7 +125,7 @@ public class WindowShareContinuationTest {
         public void setAlwaysOnTop(boolean value){alwaysTop=value;}
         public void setForceTranslucent(boolean value){}
         public void setWindowingMode(int value){mode=value;modeWrites++;}
-        public void setBounds(Rect value){boundsWrites++;}
+        public void setBounds(Rect value){lastBounds=new Rect(value);boundsWrites++;}
     }
     public static final class Activity {
         public String packageName="example.same",launchedFromPackage="example.same";
@@ -212,6 +213,26 @@ public class WindowShareContinuationTest {
         assertNull(engine.activityStarting(source,request,started,0,10123));assertSame(owner,get(engine,"active"));
         assertFalse(engine.owns(target));assertEquals(0,target.modeWrites);assertEquals(0,target.boundsWrites);
     }
+    @Test public void explicitShortcutChildIsAcquiredBeforeItsFirstClientResume()throws Exception{
+        owner.explicitWindow=true;
+        engine.launchAttempt.set(new WindowEngine.LaunchAttempt(request,source,10123,0));
+        try{
+            engine.beforeNativeResume(request);
+            assertNotNull(logs.toString(),engine.launchAttempt.get().ticket);
+            WindowEngine.Session next=(WindowEngine.Session)get(engine,"active");
+            assertSame(target,next.task);assertTrue(next.explicitWindow);assertSame(owner.launchFlow,next.launchFlow);
+            assertEquals(new Rect(0,0,1200,2133),target.lastBounds);
+            assertEquals(5,target.mode);
+        }finally{engine.launchAttempt.remove();}
+    }
+    @Test public void earlyShortcutAcquisitionRequiresExactRequestAndCaller()throws Exception{
+        owner.explicitWindow=true;
+        engine.launchAttempt.set(new WindowEngine.LaunchAttempt(request,source,10124,0));
+        engine.beforeNativeResume(request);assertNull(engine.launchAttempt.get().ticket);assertSame(owner,get(engine,"active"));
+        engine.launchAttempt.set(new WindowEngine.LaunchAttempt(new Object(),source,10123,0));
+        engine.beforeNativeResume(request);assertNull(engine.launchAttempt.get().ticket);assertFalse(engine.owns(target));
+        engine.launchAttempt.remove();
+    }
     @Test public void resolverSameUidHopAcquiresExistingInheritedTaskThroughRealSnapshotAndActivation()throws Exception{
         assertTrue(continuing());assertTrue(engine.continuationPriorityAllowed(owner));
         Object ticket=engine.activityStarting(source,request,started,0,10123);assertNotNull(logs.toString(),ticket);
@@ -222,6 +243,27 @@ public class WindowShareContinuationTest {
         assertSame(lease,next.lease);assertNotNull(logs.toString(),next.cover);assertTrue(next.cover.mask.holding());assertNull(next.startMask);
         assertFalse(logs.toString(),logs.stream().anyMatch(line->line.startsWith("COVER_SKIPPED")));assertTrue(journal.getBaseFile().exists());
         assertEquals(atm.deferred,atm.continued);assertEquals(1,wms.traversals);
+    }
+    @Test public void explicitShareContinuationAcquiresReusedFullscreenTaskBehindProxy()throws Exception{
+        engine.launchForeground.set(new WindowEngine.NativeForeground(proxy,owner.pkg,0,root.display,5,true,target));
+        try{
+            Object ticket=engine.activityStarting(source,request,started,0,10123);
+            assertNotNull(logs.toString(),ticket);assertTrue(engine.owns(target));
+        }finally{engine.launchForeground.remove();}
+    }
+    @Test public void pendingHandoffPublishesProtectionBeforeAnyUiFrameArrives()throws Exception{
+        Class<?> type=dev.local.sunwindowdemo.features.background.BackgroundHost.class;
+        var constructor=type.getDeclaredConstructor(java.util.function.Consumer.class);constructor.setAccessible(true);
+        Object host=constructor.newInstance((java.util.function.Consumer<String>)logs::add);
+        Field live=type.getDeclaredField("live");live.setAccessible(true);Object previous=live.get(null);live.set(null,host);
+        try{
+            Object ticket=engine.activityStarting(source,request,started,0,10123);assertNotNull(logs.toString(),ticket);
+            assertTrue(dev.local.sunwindowdemo.features.background.BackgroundHost.protectsFromCleanup(owner.uid));
+            assertNull(get(engine,"frameSink"));
+        }finally{
+            live.set(null,previous);Field worker=type.getDeclaredField("worker");worker.setAccessible(true);
+            Handler background=(Handler)worker.get(host);background.removeCallbacksAndMessages(null);background.getLooper().quitSafely();
+        }
     }
     private void postedSuccessStaysBehindPriority(boolean authentication)throws Exception{
         Object ticket=engine.activityStarting(source,request,started,0,10123);assertNotNull(logs.toString(),ticket);

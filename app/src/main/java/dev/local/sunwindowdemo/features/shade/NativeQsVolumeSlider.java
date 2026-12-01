@@ -48,6 +48,7 @@ final class NativeQsVolumeSlider {
     private Object brightnessModel, compactBrightness, volumeContent;
     private Object brightnessPalette;
     private Object lastCompactTiles, wrappedCompactTiles;
+    private Object lastExpandedTiles, wrappedExpandedTiles, emptyContent;
     private Object compactScope, expandedScope, emptyModifier, brightnessElement, volumeElement;
     private Method drawSceneElement;
     private SliderContents compactSliders, expandedSliders;
@@ -136,33 +137,12 @@ final class NativeQsVolumeSlider {
 
             module.hook(layout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if (!available()) return chain.proceed();
-                var args = chain.getArgs().toArray();
-                if (!enabled() && preferences.get(BRIGHTNESS_VISIBILITY) == 0
-                        && preferences.get(ADAPTIVE_BRIGHTNESS_SHORTCUT) == 0) {
-                    if (args[0] != lastWrappedBrightness || expandedSliders == null) return chain.proceed();
-                    args[0] = expandedSliders.source();
-                    args[5] = 0;
-                    return chain.proceed(args);
-                }
-                var original = expandedSliders != null && args[0] == lastWrappedBrightness
-                        ? expandedSliders.source() : args[0];
-                var sliders = bindSliders(expandedSliders, expandedScope, original);
-                if (sliders != expandedSliders) {
-                    var body = kotlinFunction(function2, content -> {
-                        var state = current();
-                        drawSliders(pairedLayout, content[0], sliders, preferences.get(BRIGHTNESS_VISIBILITY) != 2,
-                                state.enabled() && state.max() > state.min());
-                        return unit;
-                    });
-                    lastWrappedBrightness = call(composableLambda, null, 0x56a47e12, true, body);
-                    expandedSliders = sliders;
-                }
-                args[0] = lastWrappedBrightness;
-                args[5] = 0;
+                var args = expandedLayoutArgs(chain.getArgs().toArray(), pairedLayout);
                 return chain.proceed(args);
             });
             module.hook(pairedLayout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (!available() || isVolumeContent(chain.getArg(1))) return chain.proceed();
+                if (!available() || isSliderContent(chain.getArg(1))) return chain.proceed();
+                current(); // Subscribe this composition to preference revisions, including ordering changes.
                 var original = chain.getArg(0);
                 if (original == wrappedCompactTiles) original = lastCompactTiles;
                 final var tiles = original;
@@ -180,10 +160,14 @@ final class NativeQsVolumeSlider {
                     wrappedCompactTiles = call(composableLambda, null, 0x5e1f4c18, true,
                             kotlinFunction(function2, content -> {
                                 var state = current();
+                                boolean bottom = preferences.get(BRIGHTNESS_BOTTOM) != 0
+                                        && preferences.get(BRIGHTNESS_VISIBILITY) == 1;
+                                if (bottom) call(function2Invoke, tiles, content[0], 0);
                                 drawSliders(pairedLayout, content[0], sliders,
                                         preferences.get(BRIGHTNESS_VISIBILITY) == 1 && supportsCompactBrightness() && brightnessModel != null,
                                         preferences.get(VOLUME_COMPACT) != 0 && state.enabled() && state.max() > state.min());
-                                return call(function2Invoke, tiles, content[0], 0);
+                                if (!bottom) call(function2Invoke, tiles, content[0], 0);
+                                return unit;
                             }));
                     lastCompactTiles = tiles;
                     compactSliders = sliders;
@@ -198,6 +182,56 @@ final class NativeQsVolumeSlider {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i(TAG, "Native Quick Settings volume slider unavailable", error);
         }
+    }
+
+    // Native expanded layout slots: brightness, full tile grid, media. Keep media in its native slot.
+    Object[] expandedLayoutArgs(Object[] args, Method pairedLayout) throws Throwable {
+        var state = current(); // Subscribe the layout itself to preference/ordering revisions.
+        boolean wrappedBrightness = expandedSliders != null
+                && (args[0] == lastWrappedBrightness || args[0] == emptyContent);
+        Object original = wrappedBrightness ? expandedSliders.source() : args[0];
+        Object tiles = args[1] == wrappedExpandedTiles ? lastExpandedTiles : args[1];
+        if (!state.enabled() && preferences.get(BRIGHTNESS_VISIBILITY) == 0
+                && preferences.get(ADAPTIVE_BRIGHTNESS_SHORTCUT) == 0) {
+            if (wrappedBrightness || args[1] == wrappedExpandedTiles) {
+                args[0] = original;
+                args[1] = tiles;
+                args[5] = 0;
+            }
+            return args;
+        }
+        var sliders = bindSliders(expandedSliders, expandedScope, original);
+        boolean changed = sliders != expandedSliders;
+        if (changed) {
+            var body = kotlinFunction(function2, content -> {
+                var current = current();
+                drawSliders(pairedLayout, content[0], sliders, preferences.get(BRIGHTNESS_VISIBILITY) != 2,
+                        current.enabled() && current.max() > current.min());
+                return unit;
+            });
+            lastWrappedBrightness = call(composableLambda, null, 0x56a47e12, true, body);
+            expandedSliders = sliders;
+        }
+        boolean bottom = preferences.get(BRIGHTNESS_BOTTOM) != 0 && preferences.get(BRIGHTNESS_VISIBILITY) == 1;
+        if (bottom) {
+            if (emptyContent == null) emptyContent = kotlinFunction(function2, content -> unit);
+            if (changed || tiles != lastExpandedTiles || wrappedExpandedTiles == null) {
+                // A single Column is required: the native media-in-row branch calls the tile slot inside a Box.
+                wrappedExpandedTiles = call(composableLambda, null, 0x56a47e13, true,
+                        kotlinFunction(function2, content -> {
+                            call(pairedLayout, null, tiles, lastWrappedBrightness, false, content[0], 0);
+                            return unit;
+                        }));
+                lastExpandedTiles = tiles;
+            }
+            args[0] = emptyContent;
+            args[1] = wrappedExpandedTiles;
+        } else {
+            args[0] = lastWrappedBrightness;
+            args[1] = tiles;
+        }
+        args[5] = 0;
+        return args;
     }
 
     private void installSceneElements(ClassLoader loader, Class<?> composer, Class<?> modifier) {
@@ -245,9 +279,10 @@ final class NativeQsVolumeSlider {
         }));
     }
 
-    private boolean isVolumeContent(Object content) {
-        return content == volumeContent || (compactSliders != null && content == compactSliders.volume())
-                || (expandedSliders != null && content == expandedSliders.volume());
+    private boolean isSliderContent(Object content) {
+        return content != null && (content == lastWrappedBrightness || content == volumeContent
+                || (compactSliders != null && content == compactSliders.volume())
+                || (expandedSliders != null && content == expandedSliders.volume()));
     }
 
     private void captureBrightnessPalette(ClassLoader loader, Class<?> composer, Class<?> colors) {

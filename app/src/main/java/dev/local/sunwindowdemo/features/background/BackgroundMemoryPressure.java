@@ -11,14 +11,23 @@ final class BackgroundMemoryPressure {
     private static final long DEBOUNCE_MS = 3000;
     private static final int MAX_TRIMS = 4;
     private static final Path MEMINFO = Path.of("/proc/meminfo");
+    private final long startKiB;
+    private final long targetKiB;
 
     private long lowSince = -1;
     private long beforeLastTrim;
     private int trims;
     private boolean paused;
 
+    BackgroundMemoryPressure() { this(-1); }
+
+    BackgroundMemoryPressure(long totalKiB) {
+        startKiB = totalKiB > 0 ? Math.max(256 * 1024L, Math.min(START_KIB, totalKiB / 16)) : START_KIB;
+        targetKiB = totalKiB > 0 ? Math.max(startKiB * 2, Math.min(TARGET_KIB, totalKiB / 8)) : TARGET_KIB;
+    }
+
     boolean shouldTrim(long now, long available) {
-        if (available >= TARGET_KIB || (paused && available >= START_KIB)) reset();
+        if (available >= targetKiB || (paused && available >= startKiB)) reset();
         if (paused || available < 0) {
             finishRound();
             return false;
@@ -27,7 +36,7 @@ final class BackgroundMemoryPressure {
             if (available <= beforeLastTrim || trims >= MAX_TRIMS) finishRound();
             return !paused;
         }
-        if (available >= START_KIB) {
+        if (available >= startKiB) {
             lowSince = -1;
             return false;
         }
@@ -52,10 +61,18 @@ final class BackgroundMemoryPressure {
     }
 
     static long availableKiB() {
+        return memoryKiB("MemAvailable:");
+    }
+
+    static long totalKiB() {
+        return memoryKiB("MemTotal:");
+    }
+
+    private static long memoryKiB(String key) {
         try (var reader = Files.newBufferedReader(MEMINFO)) {
             for (String line; (line = reader.readLine()) != null;) {
-                if (!line.startsWith("MemAvailable:")) continue;
-                String[] fields = line.substring("MemAvailable:".length()).trim().split("\\s+");
+                if (!line.startsWith(key)) continue;
+                String[] fields = line.substring(key.length()).trim().split("\\s+");
                 return fields.length == 2 && "kB".equals(fields[1]) ? Long.parseLong(fields[0]) : -1;
             }
         } catch (IOException | NumberFormatException | SecurityException unavailable) { return -1; }

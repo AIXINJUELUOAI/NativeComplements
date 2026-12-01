@@ -68,8 +68,8 @@ final class WindowLifecycle {
     }
     static boolean protectsFromBackground(String form, boolean edgeHidden, boolean parked, boolean closing,
                                           boolean restoring, boolean restoreForeground, boolean presentationSuspended) {
-        return !parked && !closing && (!restoring || restoreForeground)
-            && (!presentationSuspended || edgeHidden || "mini".equals(form));
+        // Security/screen suspension changes presentation, not retained task ownership.
+        return ("normal".equals(form) || "mini".equals(form)) && !parked && (!restoring || restoreForeground);
     }
     static boolean resumableState(String state){
         return "PAUSED".equals(state)||"STARTED".equals(state)||"STOPPED".equals(state)||"STOPPING".equals(state);

@@ -338,7 +338,7 @@ public final class SettingsBackup {
         Map<String, Map<String, Field>> groups = new LinkedHashMap<>();
         Map<String, Field> corner = group(groups, "corner");
         bools(corner, "longBackWindow", "hideTopHint", "landscape", "keyboard", "hideRecents", "autoMinimizeOnOpen",
-                "endOnClose", "keepEdgeAwake", "doubleClose", "notificationWindow", "landscapeShareWindow", "swipeMini", "swipeMiniHint", "showHeat", "menuBlur");
+                "endOnClose", "keepEdgeAwake", "doubleClose", "contactSwitch", "notificationWindow", "landscapeShareWindow", "swipeMini", "swipeMiniHint", "showHeat", "menuBlur");
         corner.put("heat", number(36, 72)); corner.put("distance", number(24, 100));
         corner.put("selectionDistance", number(50, 100)); corner.put("radius", number(120, 260));
         corner.put("icon", number(32, 56)); corner.put("fanCount", number(1, 5)); corner.put("windowDim", number(0, 100));
@@ -353,6 +353,7 @@ public final class SettingsBackup {
         shade.put("udfps_size", number(50, 200));
         bools(group(groups, "navbar_immersive"), "enabled");
         shade.put("qs_brightness_visibility", number(0, 2));
+        shade.put("qs_brightness_bottom", number(0, 1));
         shade.put("qs_adaptive_brightness_shortcut", number(0, 1));
         shade.put("qs_media_slider", number(0, 1));
         shade.put("qs_volume_compact", number(0, 1));
@@ -412,7 +413,7 @@ public final class SettingsBackup {
     private static void bools(Map<String, Field> fields, String... names) { for (String name : names) fields.put(name, BOOL); }
 
     private static boolean target(String value) {
-        return Rules.validPackage(value) || (value.startsWith("quick:") && QuickActionCatalog.find(value.substring(6)) != null);
+        return Rules.validPackage(value) || (value.startsWith("quick:") && (QuickActionCatalog.find(value.substring(6)) != null || QuickActionCatalog.findWindow(value.substring(6)) != null));
     }
     private static Object targets(Object value) {
         Set<String> seen = new LinkedHashSet<>();

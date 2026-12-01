@@ -88,6 +88,20 @@ public final class BackgroundPolicyTest {
         assertFalse(pressure.shouldTrim(23000, low + 1));
     }
 
+    @Test public void pressureRoundScalesDownForSmallerMemoryAndUsesBoundedRecoveryTarget() {
+        long gib = 1024 * 1024;
+        BackgroundMemoryPressure pressure = new BackgroundMemoryPressure(8 * gib);
+        assertFalse(pressure.shouldTrim(0, 3 * gib / 4));
+        assertFalse(pressure.shouldTrim(1000, gib / 4));
+        assertTrue(pressure.shouldTrim(4000, gib / 4));
+        pressure.trimmed(gib / 4);
+        assertFalse(pressure.shouldTrim(5000, gib));
+        BackgroundMemoryPressure large = new BackgroundMemoryPressure(32 * gib);
+        assertFalse(large.shouldTrim(0, 2 * gib));
+        assertFalse(large.shouldTrim(1000, gib / 2));
+        assertTrue(large.shouldTrim(4000, gib / 2));
+    }
+
     @Test public void lowMemoryRoundStopsAfterFourTrimsEvenIfMemoryImproves() {
         BackgroundMemoryPressure pressure = new BackgroundMemoryPressure();
         assertFalse(pressure.shouldTrim(0, 512_000));
@@ -182,6 +196,21 @@ public final class BackgroundPolicyTest {
         BackgroundStore.process(context, pkg, push, Action.ALLOW);
         selected = BackgroundStore.settings(context).rule(pkg);
         assertEquals(Action.ALLOW, action(selected, pkg, push, pkg));
+    }
+
+    @Test public void keepActiveOverridesOldFreezeRulesUntilAnExplicitNewFreezeSelection() {
+        Context context = RuntimeEnvironment.getApplication();
+        BackgroundStore.batch(context, QQ, Action.FREEZE);
+        BackgroundStore.process(context, QQ, PUSH, Action.FREEZE);
+        BackgroundStore.keepActive(context, QQ, true);
+        AppRule retained = BackgroundStore.settings(context).rule(QQ);
+        assertEquals(Action.ALLOW, action(retained, QQ, QQ, QQ));
+        assertEquals(Action.ALLOW, action(retained, QQ, PUSH, QQ));
+        assertEquals(Action.FREEZE, action(retained, QQ, QQ + ":other", QQ));
+        BackgroundStore.process(context, QQ, PUSH, Action.FREEZE);
+        retained = BackgroundStore.settings(context).rule(QQ);
+        assertFalse(retained.keepActive());
+        assertEquals(Action.FREEZE, action(retained, QQ, PUSH, QQ));
     }
 
     @Test public void backgroundProtectionRetainsOnlyMainCachedRankAndDoesNotChangeFreezing() {
