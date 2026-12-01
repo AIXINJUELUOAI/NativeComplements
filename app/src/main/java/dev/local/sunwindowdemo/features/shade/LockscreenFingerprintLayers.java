@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import android.content.Context;
 import android.graphics.RenderNode;
 import android.os.Build;
 import android.os.Bundle;
@@ -35,7 +36,7 @@ public final class LockscreenFingerprintLayers {
     private Field renderNodeField;
     private Method setProtectionSuppressed;
     private Object protectionSuppressed;
-    private boolean available, hideBackground, hideForeground;
+    private boolean available, splitProtection, hideBackground, hideForeground;
     private volatile int size = DEFAULT_SIZE;
     private final BiometricPromptFingerprintBackground prompt = new BiometricPromptFingerprintBackground(() -> size / 100d);
 
@@ -49,15 +50,16 @@ public final class LockscreenFingerprintLayers {
         if (available) return;
         try {
             var entry = Class.forName(ShadeStore.SYSTEM_UI + ".keyguard.ui.view.DeviceEntryIconView", false, loader);
-            if (!ViewGroup.class.isAssignableFrom(entry)) throw new NoSuchMethodException("device entry view");
+            if (!FrameLayout.class.isAssignableFrom(entry) || entry.getDeclaredField("iconView").getType() != ImageView.class
+                    || entry.getDeclaredField("bgView").getType() != ImageView.class)
+                throw new NoSuchFieldException("device entry image layers");
+            var constructor = entry.getDeclaredConstructor(Context.class, loader.loadClass(ShadeStore.SYSTEM_UI + ".log.TouchHandlingViewLogger"));
             installSizeHook(module);
-            for (var constructor : entry.getDeclaredConstructors()) {
-                module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                    var result = chain.proceed();
-                    trackEntry((ViewGroup) chain.getThisObject());
-                    return result;
-                });
-            }
+            module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                var result = chain.proceed();
+                trackEntry((ViewGroup) chain.getThisObject());
+                return result;
+            });
             installProtection(module, loader);
             prompt.install(module, loader, note);
             available = true;
@@ -186,22 +188,36 @@ public final class LockscreenFingerprintLayers {
             backgroundProtection.setAccessible(true);
             var flowPackage = "kotlinx.coroutines.flow.";
             var flow = loader.loadClass(flowPackage + "Flow");
-            var flowApi = loader.loadClass(flowPackage + "FlowKt");
+            Class<?> facade;
+            try { facade = loader.loadClass(flowPackage + "FlowKt"); }
+            catch (ClassNotFoundException split) { facade = null; }
             var stateFlow = loader.loadClass(flowPackage + "StateFlow");
             var scopeType = loader.loadClass("kotlinx.coroutines.CoroutineScope");
             var transformType = loader.loadClass("kotlin.jvm.functions.Function4");
-            // This build keeps the three-flow overload, so use a constant flow for its third input.
-            var combine = flowApi.getMethod("combine", flow, flow, flow, transformType);
-            var constant = flowApi.getMethod("flowOf", Object.class).invoke(null, Boolean.TRUE);
+            // CP4A separates the Kotlin facade into three owners. Require the whole chain before hooking.
+            var zip = facade != null ? facade : loader.loadClass(flowPackage + "FlowKt__ZipKt");
+            var builder = facade != null ? facade : loader.loadClass(flowPackage + "FlowKt__BuildersKt");
+            var share = facade != null ? facade : loader.loadClass(flowPackage + "FlowKt__ShareKt");
+            var combine = zip.getMethod("combine", flow, flow, flow, transformType);
+            var flowOf = builder.getMethod("flowOf", Object.class);
             var sharing = loader.loadClass(flowPackage + "SharingStarted");
             var eagerField = loader.loadClass(flowPackage + "SharingStarted$Companion").getDeclaredField("Eagerly");
             eagerField.setAccessible(true);
-            var eager = eagerField.get(null);
-            var stateIn = flowApi.getMethod("stateIn", flow, scopeType, sharing, Object.class);
+            var stateIn = share.getMethod("stateIn", flow, scopeType, sharing, Object.class);
             var value = stateFlow.getMethod("getValue");
             var mutable = loader.loadClass(flowPackage + "StateFlowKt").getMethod("MutableStateFlow", Object.class);
+            var mutableType = loader.loadClass(flowPackage + "MutableStateFlow");
+            if (!stateFlow.isAssignableFrom(backgroundProtection.getType())
+                    || !backgroundProtection.getType().isAssignableFrom(stateIn.getReturnType()) || value.getReturnType() != Object.class
+                    || !java.lang.reflect.Modifier.isStatic(eagerField.getModifiers()) || !sharing.isAssignableFrom(eagerField.getType())
+                    || !returnsStatic(combine, flow) || !returnsStatic(flowOf, flow) || !returnsStatic(stateIn, stateFlow)
+                    || !returnsStatic(mutable, mutableType)) throw new NoSuchMethodException("device entry protection flow ABI");
+            var constant = flowOf.invoke(null, Boolean.TRUE);
+            var eager = eagerField.get(null);
             var suppressed = mutable.invoke(null, hideBackground && !hideForeground);
             var writeSuppressed = suppressed.getClass().getMethod("setValue", Object.class);
+            if (writeSuppressed.getReturnType() != void.class || constant == null || eager == null)
+                throw new NoSuchMethodException("device entry protection flow helpers");
             var transform = Proxy.newProxyInstance(loader, new Class<?>[] {transformType}, (instance, method, args) ->
                     switch (method.getName()) {
                         case "invoke" -> Boolean.TRUE.equals(args[0]) && !Boolean.TRUE.equals(args[1]);
@@ -226,9 +242,14 @@ public final class LockscreenFingerprintLayers {
             });
             protectionSuppressed = suppressed;
             setProtectionSuppressed = writeSuppressed;
+            splitProtection = facade == null;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i(TAG, "Fingerprint background protection unavailable", error);
         }
+    }
+
+    private static boolean returnsStatic(Method method, Class<?> type) {
+        return java.lang.reflect.Modifier.isStatic(method.getModifiers()) && type.isAssignableFrom(method.getReturnType());
     }
 
     private boolean sizeAvailable() { return available && renderNodeField != null; }
@@ -237,15 +258,24 @@ public final class LockscreenFingerprintLayers {
         return (enlarged() && view instanceof ViewGroup entry && entries.containsKey(entry)) || prompt.requiresUnclip(view);
     }
 
-    static void update(Bundle config, boolean pixelOs) {
-        INSTANCE.applySettings(config, pixelOs);
+    @SuppressWarnings("DiscouragedApi")
+    static void update(Context context, Bundle config, boolean legacy) {
+        boolean supported = legacy;
+        if (!legacy && INSTANCE.splitProtection && config != null) {
+            var resources = context.getResources();
+            supported = resources.getIdentifier("device_entry_icon_view", "id", ShadeStore.SYSTEM_UI) != 0
+                    && resources.getIdentifier("alternate_bouncer_udfps_icon_view", "id", ShadeStore.SYSTEM_UI) != 0
+                    && resources.getIdentifier("device_entry_icon_fg", "id", ShadeStore.SYSTEM_UI) != 0
+                    && resources.getIdentifier("device_entry_icon_bg", "id", ShadeStore.SYSTEM_UI) != 0;
+        }
+        INSTANCE.applySettings(config, supported);
     }
 
-    private void applySettings(Bundle config, boolean pixelOs) {
+    private void applySettings(Bundle config, boolean supported) {
         if (!available) return;
-        boolean nextBackground = pixelOs && config != null && config.getBoolean("hideUdfpsBackground");
-        boolean nextForeground = pixelOs && config != null && config.getBoolean("hideUdfpsForeground");
-        int nextSize = pixelOs && config != null && sizeAvailable()
+        boolean nextBackground = supported && config != null && config.getBoolean("hideUdfpsBackground");
+        boolean nextForeground = supported && config != null && config.getBoolean("hideUdfpsForeground");
+        int nextSize = supported && config != null && sizeAvailable()
                 ? Math.clamp(config.getInt("udfpsSize", DEFAULT_SIZE), MIN_SIZE, MAX_SIZE) : DEFAULT_SIZE;
         boolean visibilityChanged = nextBackground != hideBackground || nextForeground != hideForeground;
         boolean sizeChanged = nextSize != size;

@@ -22,6 +22,37 @@ public class LockscreenDoubleTapTest {
         public Object getChildAtRawPosition(float x, float y) { return hit; }
     }
 
+    public static final class LegacyBouncer {
+        boolean showing;
+        public boolean isBouncerShowing() { return showing; }
+    }
+
+    public static final class BouncerState {
+        Object value;
+        public Object getValue() { return value; }
+    }
+
+    private final BouncerState showingFlow = new BouncerState();
+
+    @Test public void bouncerMustExplicitlyReportHidden() throws Exception {
+        var old = new LegacyBouncer();
+        var legacy = LockscreenDoubleTap.PrimaryBouncer.resolve(LegacyBouncer.class);
+        assertTrue(legacy.hidden(old));
+        old.showing = true;
+        assertFalse(legacy.hidden(old));
+
+        var field = getClass().getDeclaredField("showingFlow");
+        field.setAccessible(true);
+        var pixel = new LockscreenDoubleTap.PrimaryBouncer(field, BouncerState.class.getMethod("getValue"));
+        assertFalse(pixel.hidden(this));
+        showingFlow.value = "false";
+        assertFalse(pixel.hidden(this));
+        showingFlow.value = true;
+        assertFalse(pixel.hidden(this));
+        showingFlow.value = false;
+        assertTrue(pixel.hidden(this));
+    }
+
     @Test public void usesNativeNotificationHitInsteadOfMeasuredRowHeight() throws Exception {
         var type = LockscreenDoubleTap.class.getDeclaredField("notificationStack");
         var method = LockscreenDoubleTap.class.getDeclaredField("notificationAt");

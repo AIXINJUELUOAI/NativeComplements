@@ -15,15 +15,21 @@ public class MobileSignalBinderTest {
     public static class StaticBinder {
         public static ModernStatusBarViewBinding bind(ViewGroup view,Model model,int location,Logger logger){return null;}
     }
+    public static class PixelBinding implements ModernStatusBarViewBinding {}
+    public static class PixelBinder {
+        public static PixelBinding bind(ViewGroup view,Model model,int location,Logger logger){return null;}
+    }
     public static class UnknownBinder {
         public Object bind(ViewGroup view,Model model,int location,Logger logger){return null;}
     }
     @Test public void kotlinStaticAndInstanceBindShareExactArgumentPositions()throws Exception{
-        var instance=MobileSignalBinder.bindMethod(InstanceBinder.class,Model.class,Logger.class);
-        var singleton=MobileSignalBinder.bindMethod(StaticBinder.class,Model.class,Logger.class);
+        var contract=ModernStatusBarViewBinding.class;
+        var instance=MobileSignalBinder.bindMethod(InstanceBinder.class,Model.class,Logger.class,contract);
+        var singleton=MobileSignalBinder.bindMethod(StaticBinder.class,Model.class,Logger.class,contract);
         assertFalse(Modifier.isStatic(instance.getModifiers()));assertTrue(Modifier.isStatic(singleton.getModifiers()));
         assertArrayEquals(new Class<?>[]{ViewGroup.class,Model.class,int.class,Logger.class},singleton.getParameterTypes());
-        assertEquals(ModernStatusBarViewBinding.class,instance.getReturnType());
-        assertThrows(NoSuchMethodException.class,()->MobileSignalBinder.bindMethod(UnknownBinder.class,Model.class,Logger.class));
+        assertEquals(contract,instance.getReturnType());
+        assertEquals(PixelBinding.class,MobileSignalBinder.bindMethod(PixelBinder.class,Model.class,Logger.class,contract).getReturnType());
+        assertThrows(NoSuchMethodException.class,()->MobileSignalBinder.bindMethod(UnknownBinder.class,Model.class,Logger.class,contract));
     }
 }

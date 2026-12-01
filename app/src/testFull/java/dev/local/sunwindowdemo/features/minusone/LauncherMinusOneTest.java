@@ -10,6 +10,14 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
 public class LauncherMinusOneTest {
+    @Test public void readsWorkspaceProfileFromEitherLauncherAbi() throws ReflectiveOperationException {
+        Object expected = new Object();
+        var stock = new Object() { private final Object workspaceProfile = expected; };
+        var legacy = new Object() { private Object getWorkspaceProfile() { return expected; } };
+        assertSame(expected, LauncherMinusOne.workspaceProfile(stock));
+        assertSame(expected, LauncherMinusOne.workspaceProfile(legacy));
+    }
+
     @Test public void topShadowRemainsWholeOnDesktopAndHandsOffOnlyTheCoveredWidth() {
         var original = new RectF(0, 0, 1200, 200);
         for (boolean rtl : new boolean[]{false, true}) {

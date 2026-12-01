@@ -20,14 +20,14 @@ public final class NativeQsGridHost {
             var create = Instrumentation.class.getMethod("callApplicationOnCreate", Application.class);
             module.hook(create).setPriority(100).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 var app = (Application) chain.getArg(0);
-                if (round == null && ShadeStore.SYSTEM_UI.equals(app.getPackageName()) && PixelOsShade.supports(app)) {
+                if (round == null && ShadeStore.SYSTEM_UI.equals(app.getPackageName())) {
+                    boolean legacy = PixelOsShade.supports(app);
                     PREFERENCES.load(HostSnapshot.open(app, "shade").cached());
                     var grid = new NativeQsGrid(module, PREFERENCES);
-                    grid.install(app, loader);
-                    grid.installLabels(loader);
+                    grid.install(app, loader, legacy);
+                    grid.installLabels(loader, legacy);
                     round = new RoundQsTiles(module);
-                    round.load(app);
-                    round.install(loader);
+                    round.install(app, loader, legacy);
                     round.setEnabled(PREFERENCES.get(QsGridPreferences.Option.ROUND_TILES) != 0);
                 }
                 return chain.proceed();

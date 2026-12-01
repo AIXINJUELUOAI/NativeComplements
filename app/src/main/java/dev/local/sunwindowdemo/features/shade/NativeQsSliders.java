@@ -19,7 +19,8 @@ public final class NativeQsSliders {
     }
 
     public static void connect(Application app) {
-        if (sliders != null && PixelOsShade.supports(app)) sliders.initialize(app, false);
+        if (sliders != null && ShadeStore.SYSTEM_UI.equals(app.getPackageName())
+                && (sliders.supportsStockAbi() || PixelOsShade.supports(app))) sliders.initialize(app, false);
     }
 
     static void update(Bundle settings) {

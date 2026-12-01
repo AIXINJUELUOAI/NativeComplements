@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import android.content.Context;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,10 +33,25 @@ public final class WifiSignalVisibility {
             String statusbar = ShadeStore.SYSTEM_UI + ".statusbar.";
             var container = Class.forName(statusbar + "phone.StatusIconContainer", false, loader);
             if (!ViewGroup.class.isAssignableFrom(container)) throw new NoSuchMethodException("status icon container");
-            displayable = Class.forName(statusbar + "StatusIconDisplayable", false, loader);
-            getSlot = displayable.getMethod("getSlot");
-            isIconVisible = displayable.getMethod("isIconVisible");
-            isIconBlocked = displayable.getMethod("isIconBlocked");
+            var icon = Class.forName(statusbar + "StatusIconDisplayable", false, loader);
+            String pipeline = statusbar + "pipeline.";
+            var modern = loader.loadClass(pipeline + "shared.ui.view.ModernStatusBarView");
+            var stacked = loader.loadClass(pipeline + "shared.ui.view.SingleBindableStatusBarComposeIconView");
+            var wifiView = loader.loadClass(pipeline + "wifi.ui.view.ModernStatusBarWifiView");
+            var wifiFactory = wifiView.getDeclaredMethod("constructAndBind", Context.class, String.class,
+                    loader.loadClass(pipeline + "wifi.ui.viewmodel.LocationBasedWifiViewModel"));
+            var mobileView = loader.loadClass(pipeline + "mobile.ui.view.ModernStatusBarMobileView");
+            var mobileFactory = mobileView.getDeclaredMethod("constructAndBind", Context.class,
+                    loader.loadClass(pipeline + "mobile.ui.MobileViewLogger"), String.class,
+                    loader.loadClass(pipeline + "mobile.ui.viewmodel.LocationBasedMobileViewModel"));
+            if (!icon.isAssignableFrom(modern) || !View.class.isAssignableFrom(modern)
+                    || !modern.isAssignableFrom(wifiView) || !modern.isAssignableFrom(mobileView)
+                    || !modern.isAssignableFrom(stacked) || !isFactory(wifiFactory, wifiView) || !isFactory(mobileFactory, mobileView))
+                throw new NoSuchMethodException("native Wi-Fi/mobile icon ABI");
+            displayable = wifiView;
+            getSlot = icon.getMethod("getSlot");
+            isIconVisible = icon.getMethod("isIconVisible");
+            isIconBlocked = icon.getMethod("isIconBlocked");
             ignoredSlots = container.getDeclaredField("mIgnoredSlots");
             if (!Set.class.isAssignableFrom(ignoredSlots.getType())) throw new NoSuchFieldException("ignored slots");
             ignoredSlots.setAccessible(true);
@@ -58,6 +74,22 @@ public final class WifiSignalVisibility {
         }
     }
 
+    private static boolean isFactory(Method method, Class<?> result) {
+        return java.lang.reflect.Modifier.isStatic(method.getModifiers()) && method.getReturnType() == result;
+    }
+
+    static void update(Context context, boolean value, boolean legacy) {
+        setEnabled(available && value && (legacy || (matchesSlot(context, WIFI)
+                && matchesSlot(context, MOBILE) && matchesSlot(context, STACKED_MOBILE))));
+    }
+
+    @SuppressWarnings("DiscouragedApi")
+    private static boolean matchesSlot(Context context, String slot) {
+        var resources = context.getResources();
+        int id = resources.getIdentifier("status_bar_" + slot, "string", "android");
+        return id != 0 && slot.equals(resources.getString(id));
+    }
+
     static void setEnabled(boolean value) {
         if (!available || enabled == value) return;
         enabled = value;
@@ -71,7 +103,7 @@ public final class WifiSignalVisibility {
         if (!enabled) return chain.proceed();
 
         var ignored = (Set<String>) ignoredSlots.get(container);
-        if (ignored.contains(WIFI) || !hasVisibleWifi(container)) return chain.proceed();
+        if (ignored == null || ignored.contains(WIFI) || !hasVisibleWifi(container)) return chain.proceed();
         boolean addedMobile = ignored.add(MOBILE);
         boolean addedStacked = false;
         try {

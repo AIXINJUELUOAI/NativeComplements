@@ -33,7 +33,8 @@ final class MobileSignalBinder {
         Class<?> binder = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.binder.MobileIconBinder", false, loader);
         Class<?> model = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.LocationBasedMobileViewModel", false, loader);
         Class<?> logger = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.MobileViewLogger", false, loader);
-        Method bind = bindMethod(binder,model,logger);
+        Class<?> binding = Class.forName("com.android.systemui.statusbar.pipeline.shared.ui.binder.ModernStatusBarViewBinding", false, loader);
+        Method bind = bindMethod(binder,model,logger,binding);
         Method subscriptionId = ReflectiveAccess.method(model, "getSubscriptionId");
         if (subscriptionId.getReturnType() != int.class || java.lang.reflect.Modifier.isStatic(subscriptionId.getModifiers()))
             throw new NoSuchMethodException("mobile subscription id");
@@ -100,10 +101,10 @@ final class MobileSignalBinder {
         }
     }
 
-    static Method bindMethod(Class<?> binder,Class<?> model,Class<?> logger)throws NoSuchMethodException{
+    static Method bindMethod(Class<?> binder,Class<?> model,Class<?> logger,Class<?> binding)throws NoSuchMethodException{
         Method method=binder.getDeclaredMethod("bind",ViewGroup.class,model,int.class,logger);
-        // Kotlin @JvmStatic and instance bind have identical argument positions; neither needs a receiver here.
-        if(!method.getReturnType().getSimpleName().equals("ModernStatusBarViewBinding"))
+        // Stock Pixel declares the concrete binding; both builds return the same host contract.
+        if(!binding.isInterface() || !binding.isAssignableFrom(method.getReturnType()))
             throw new NoSuchMethodException("MobileIconBinder.bind return ABI");
         method.setAccessible(true);return method;
     }

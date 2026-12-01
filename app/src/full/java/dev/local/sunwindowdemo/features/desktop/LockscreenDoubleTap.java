@@ -26,7 +26,8 @@ final class LockscreenDoubleTap {
     private static KeyguardManager keyguard;
     private static Method sleep;
     private static Field interaction, owner, status, primary, alternate, upcoming, launching;
-    private static Method state, dozing, dreaming, primaryShowing, alternateShowing;
+    private static Method state, dozing, dreaming, alternateShowing;
+    private static PrimaryBouncer primaryShowing;
     private static Field firstTouchTarget, touchChild;
     private static Class<?> notificationStack;
     private static Method notificationAt;
@@ -49,7 +50,7 @@ final class LockscreenDoubleTap {
             dozing = status.getType().getMethod("isDozing");
             dreaming = status.getType().getMethod("isDreaming");
             upcoming = status.getType().getField("mUpcomingState");
-            primaryShowing = primary.getType().getMethod("isBouncerShowing");
+            primaryShowing = PrimaryBouncer.resolve(primary.getType());
             alternateShowing = alternate.getType().getMethod("isVisibleState");
             firstTouchTarget = ViewGroup.class.getDeclaredField("mFirstTouchTarget");
             firstTouchTarget.setAccessible(true);
@@ -173,9 +174,36 @@ final class LockscreenDoubleTap {
         Object controller = owner.get(handler), stateController = status.get(controller);
         return (Integer)state.invoke(stateController) == 1 && upcoming.getInt(stateController) == 1
                 && !(Boolean)dozing.invoke(stateController) && !(Boolean)dreaming.invoke(stateController)
-                && !(Boolean)primaryShowing.invoke(primary.get(controller))
+                && primaryShowing.hidden(primary.get(controller))
                 && !(Boolean)alternateShowing.invoke(alternate.get(controller))
                 && !launching.getBoolean(controller);
+    }
+
+    record PrimaryBouncer(Field showingFlow, Method read) {
+        static PrimaryBouncer resolve(Class<?> interactor) throws ReflectiveOperationException {
+            Method legacy;
+            try {
+                legacy = interactor.getMethod("isBouncerShowing");
+            } catch (NoSuchMethodException absent) {
+                // Pixel's native touch dispatch reads this state, not isFullyShowing().
+                var flow = interactor.getDeclaredField("isShowing");
+                var flowType = flow.getType();
+                if (!flowType.getName().equals("kotlinx.coroutines.flow.ReadonlyStateFlow")
+                        || java.lang.reflect.Modifier.isStatic(flow.getModifiers())) throw absent;
+                var read = flowType.getMethod("getValue");
+                if (read.getReturnType() != Object.class || java.lang.reflect.Modifier.isStatic(read.getModifiers())) throw absent;
+                flow.setAccessible(true);
+                return new PrimaryBouncer(flow, read);
+            }
+            if (legacy.getReturnType() != boolean.class || java.lang.reflect.Modifier.isStatic(legacy.getModifiers()))
+                throw new NoSuchMethodException("primary bouncer state");
+            return new PrimaryBouncer(null, legacy);
+        }
+
+        boolean hidden(Object interactor) throws ReflectiveOperationException {
+            var source = showingFlow == null ? interactor : showingFlow.get(interactor);
+            return source != null && Boolean.FALSE.equals(read.invoke(source));
+        }
     }
 
     private static boolean outsideFingerprint(Display display, float x, float y) {

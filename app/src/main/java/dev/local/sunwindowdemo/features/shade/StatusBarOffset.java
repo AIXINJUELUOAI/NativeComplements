@@ -107,15 +107,14 @@ public final class StatusBarOffset {
         HostSnapshot.Result read = snapshot.read(() -> context.getContentResolver()
                 .call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
         if (read.report()) note("STATUS_BAR_SETTINGS " + read.summary());
-        boolean mergeSignals = read.config() != null && read.config().getBoolean("mergeSignalIcons")
-                && PixelOsShade.supports(context);
+        boolean mergeSignals = read.config() != null && read.config().getBoolean("mergeSignalIcons");
         main.post(() -> {
-            WifiSignalVisibility.setEnabled(mergeSignals);
+            WifiSignalVisibility.update(context, mergeSignals, pixelOs);
             if (read.config() != null) {
                 set(read.config().getInt("statusBarOffset", 0));
                 StatusIconScale.set(read.config().getInt("notificationIconScale",100),read.config().getInt("systemIconScale",100));
             }
-            LockscreenFingerprintLayers.update(read.config(), pixelOs);
+            LockscreenFingerprintLayers.update(context, read.config(), pixelOs);
             if (retryLoad != null) main.removeCallbacks(retryLoad);
             NativeQsSliders.update(read.config());
             if (!read.live()) { retryLoad=()->load(context);main.postDelayed(retryLoad,snapshot.retryDelay(3000)); }

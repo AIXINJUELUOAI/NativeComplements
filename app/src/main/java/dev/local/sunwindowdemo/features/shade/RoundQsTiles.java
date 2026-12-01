@@ -16,24 +16,23 @@ final class RoundQsTiles {
     private final XposedInterface module;
 
     RoundQsTiles(XposedInterface module) { this.module = module; }
-    void setEnabled(boolean value) { enabled = value; }
+    void setEnabled(boolean value) { enabled = ready && value; }
     private static final String TILE_PACKAGE = SYSTEM_UI + ".qs.panels.ui.compose.infinitegrid.";
     private static final int TILE_ICON_ONLY = 2;
     private static final int TILE_MODIFIER = 5;
     private final ThreadLocal<Boolean> roundShape = new ThreadLocal<>();
     private final Map<Object, Object> originalModifiers = Collections.synchronizedMap(new WeakHashMap<>());
+    private boolean ready;
     private volatile boolean enabled;
-    private float diameterDp = 72f;
 
     @SuppressWarnings("DiscouragedApi")
-    void load(Context context) {
-        var resources = context.getResources();
-        int id = resources.getIdentifier("common_tile_default_tile_height", "dimen", SYSTEM_UI);
-        if (id != 0) diameterDp = resources.getDimension(id) / resources.getDisplayMetrics().density;
-    }
-
-    void install(ClassLoader loader) {
+    void install(Context context, ClassLoader loader, boolean legacy) {
         try {
+            var resources = context.getResources();
+            int id = resources.getIdentifier("common_tile_default_tile_height", "dimen", SYSTEM_UI);
+            if (id == 0 && !legacy) return;
+            float diameterDp = id == 0 ? 72f : resources.getDimension(id) / resources.getDisplayMetrics().density;
+            if (!Float.isFinite(diameterDp) || diameterDp <= 0) return;
             var tiles = loader.loadClass(TILE_PACKAGE + "TileKt");
             var defaults = loader.loadClass(TILE_PACKAGE + "TileDefaults");
             var composer = loader.loadClass("androidx.compose.runtime.Composer");
@@ -46,17 +45,36 @@ final class RoundQsTiles {
             var ratio = loader.loadClass("androidx.compose.foundation.layout.AspectRatioKt")
                     .getMethod("aspectRatio", modifier, float.class, boolean.class);
             var animateShape = findMangled(defaults, "animateShapeAsState-", float.class, String.class, composer, int.class);
+            var viewModelPackage = SYSTEM_UI + ".qs.panels.ui.viewmodel.";
+            var viewModel = loader.loadClass(viewModelPackage + "TileViewModel");
+            var function = loader.loadClass("kotlin.jvm.functions.Function0");
             var tile = Arrays.stream(tiles.getDeclaredMethods()).filter(method -> {
                 var parameters = method.getParameterTypes();
-                return method.getName().equals("Tile") && parameters.length == 15
-                        && parameters[TILE_ICON_ONLY] == boolean.class
-                        && parameters[11] == composer;
+                if (!method.getName().equals("Tile") || method.getReturnType() != void.class
+                        || !java.lang.reflect.Modifier.isStatic(method.getModifiers())
+                        || !(parameters.length == 16 || (legacy && parameters.length == 15))) return false;
+                int composerIndex = parameters.length - 4;
+                return parameters[1] == viewModel && parameters[TILE_ICON_ONLY] == boolean.class
+                        && parameters[3] == function && parameters[7] == modifier
+                        && parameters[10].getName().equals(viewModelPackage + "DetailsViewModel")
+                        && (composerIndex == 11 || parameters[11] == boolean.class)
+                        && parameters[composerIndex] == composer && parameters[composerIndex + 1] == int.class
+                        && parameters[composerIndex + 2] == int.class && parameters[composerIndex + 3] == int.class;
             }).findFirst().orElseThrow(NoSuchMethodException::new);
             var tileExpandable = Arrays.stream(tiles.getDeclaredMethods()).filter(method -> {
                 var parameters = method.getParameterTypes();
-                return method.getName().equals("TileExpandable") && parameters.length == 9
-                        && parameters[TILE_MODIFIER] == modifier && parameters[7] == composer;
+                return method.getName().equals("TileExpandable") && method.getReturnType() == void.class
+                        && java.lang.reflect.Modifier.isStatic(method.getModifiers()) && parameters.length == 9
+                        && (parameters[0].getName().equals(SYSTEM_UI + ".animation.ExpandableImpl")
+                            || (legacy && parameters[0].getName().equals(SYSTEM_UI + ".animation.Expandable")))
+                        && parameters[1] == function && parameters[2].getName().equals("androidx.compose.ui.graphics.Shape")
+                        && parameters[3] == function && parameters[TILE_MODIFIER] == modifier
+                        && parameters[7] == composer && parameters[8] == int.class;
             }).findFirst().orElseThrow(NoSuchMethodException::new);
+            if (!modifier.isInstance(emptyModifier) || !modifier.isInstance(center) || then.getReturnType() != modifier
+                    || heightIn.getReturnType() != modifier || ratio.getReturnType() != modifier
+                    || animateShape.getReturnType() != loader.loadClass("androidx.compose.runtime.MutableState"))
+                throw new NoSuchMethodException("QS tile shape helpers");
 
             module.hook(animateShape).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if (!Boolean.TRUE.equals(roundShape.get()) || !"QSTileCornerRadius".equals(chain.getArg(1))) {
@@ -65,10 +83,11 @@ final class RoundQsTiles {
                 return chain.proceed(new Object[] {diameterDp / 2f, chain.getArg(1), chain.getArg(2), chain.getArg(3)});
             });
             module.hook(tile).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (!enabled || !Boolean.TRUE.equals(chain.getArg(TILE_ICON_ONLY))) return chain.proceed();
-                roundShape.set(true);
+                if (!enabled) return chain.proceed();
+                var previous = roundShape.get();
+                roundShape.set(Boolean.TRUE.equals(chain.getArg(TILE_ICON_ONLY)));
                 try { return chain.proceed(); }
-                finally { roundShape.remove(); }
+                finally { if (previous == null) roundShape.remove(); else roundShape.set(previous); }
             });
             module.hook(tileExpandable).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 var supplied = chain.getArg(TILE_MODIFIER);
@@ -86,6 +105,7 @@ final class RoundQsTiles {
                 args[TILE_MODIFIER] = square;
                 return chain.proceed(args);
             });
+            ready = true;
             Log.i(TAG, "Native circular quick settings tiles registered");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i(TAG, "Native tile shape unavailable", error);

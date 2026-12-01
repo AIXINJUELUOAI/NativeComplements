@@ -106,6 +106,24 @@ public class MinusOneWidgetRestoreTest {
     }
     private void publish(AppWidgetHostView view){ReflectionHelpers.<Runnable>getField(view,"updateSize").run();}
 
+    @Test public void readsLiveHostCallbacksFromEitherServiceAbi() throws ReflectiveOperationException {
+        class StockHost {
+            private Object mCallbacks = new Object();
+            private Object getCallbacks() { return mCallbacks; }
+        }
+        class LegacyHost { private Object callbacks = new Object(); }
+        var stock = new StockHost();
+        var legacy = new LegacyHost();
+        var stockAccess = MinusOneWidgetRefresh.hostCallbacks(StockHost.class, Object.class);
+        var legacyAccess = MinusOneWidgetRefresh.hostCallbacks(LegacyHost.class, Object.class);
+        assertSame(stock.mCallbacks, stockAccess.get(stock));
+        assertSame(legacy.callbacks, legacyAccess.get(legacy));
+        stock.mCallbacks = null;
+        legacy.callbacks = null;
+        assertNull(stockAccess.get(stock));
+        assertNull(legacyAccess.get(legacy));
+    }
+
     @Test public void optedInDiagnosticsReportGeometryWithoutWidgetTextOrLabels() {
         var view=widget();
         var content=new RemoteViews("android",android.R.layout.simple_list_item_1);

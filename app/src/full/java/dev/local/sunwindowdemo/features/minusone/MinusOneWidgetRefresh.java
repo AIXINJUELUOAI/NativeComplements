@@ -19,6 +19,7 @@ public final class MinusOneWidgetRefresh {
     private MinusOneWidgetRefresh() {}
 
     public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+        XposedInterface.HookHandle optionsHook = null;
         try {
             String name = "com.android.server.appwidget.AppWidgetServiceImpl";
             Class<?> service = Class.forName(name, false, loader);
@@ -26,16 +27,17 @@ public final class MinusOneWidgetRefresh {
             Class<?> host = Class.forName(name + "$Host", false, loader);
             Class<?> hostId = Class.forName(name + "$HostId", false, loader);
             Class<?> provider = Class.forName(name + "$Provider", false, loader);
+            Class<?> callbackType = Class.forName("com.android.internal.appwidget.IAppWidgetHost", false, loader);
             Method options = method(service, "updateAppWidgetOptions", String.class, int.class, Bundle.class);
-            Method listen = method(service, "startListening", Class.forName("com.android.internal.appwidget.IAppWidgetHost", false, loader),
-                    String.class, int.class, int[].class);
+            Method listen = method(service, "startListening", callbackType, String.class, int.class, int[].class);
             Method lookup = method(service, "lookupWidgetLocked", int.class, int.class, String.class);
             Method views = method(widget, "getEffectiveViewsLocked");
             Method user = method(provider, "getUserId"), ownerUser = method(host, "getUserId");
             Method update = method(service, "sendUpdateIntentLocked", provider, int[].class, boolean.class);
             Field lock = field(service, "mLock"), widgetHost = field(widget, "host"), widgetProvider = field(widget, "provider");
             Field savedOptions = field(widget, "options");
-            Field hostKey = field(host, "id"), callbacks = field(host, "callbacks");
+            Field hostKey = field(host, "id");
+            var callbacks = hostCallbacks(host, callbackType);
             Field keyUid = field(hostId, "uid"), keyPackage = field(hostId, "packageName"), keyId = field(hostId, "hostId");
             if (options.getReturnType() != void.class || lookup.getReturnType() != widget
                     || !listen.getReturnType().getName().equals("android.content.pm.ParceledListSlice")
@@ -71,7 +73,7 @@ public final class MinusOneWidgetRefresh {
                     note.accept("MINUS_ONE_WIDGET_REFRESH_FAILED " + unavailable.getClass().getSimpleName());
                 }
             };
-            module.hook(options).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            optionsHook = module.hook(options).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 int uid = Binder.getCallingUid();
                 Object result = chain.proceed();
                 if (pkg.equals(chain.getArg(0))) refresh.missing(chain.getThisObject(), uid, (Integer) chain.getArg(1));
@@ -87,8 +89,24 @@ public final class MinusOneWidgetRefresh {
             });
             note.accept("MINUS_ONE_WIDGET_REFRESH_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            if (optionsHook != null) optionsHook.unhook();
             note.accept("MINUS_ONE_WIDGET_REFRESH_UNAVAILABLE " + unavailable.getClass().getSimpleName());
         }
+    }
+
+    @FunctionalInterface
+    interface HostCallbacks { Object get(Object host) throws ReflectiveOperationException; }
+
+    static HostCallbacks hostCallbacks(Class<?> host, Class<?> callbackType) throws ReflectiveOperationException {
+        Method getter;
+        try { getter = method(host, "getCallbacks"); }
+        catch (NoSuchMethodException absent) {
+            var legacy = field(host, "callbacks");
+            if (legacy.getType() != callbackType) throw new NoSuchFieldException("app widget host callbacks ABI");
+            return legacy::get;
+        }
+        if (getter.getReturnType() != callbackType) throw new NoSuchMethodException("app widget host callbacks ABI");
+        return getter::invoke;
     }
 
     private static Method method(Class<?> type, String name, Class<?>... parameters) throws NoSuchMethodException {

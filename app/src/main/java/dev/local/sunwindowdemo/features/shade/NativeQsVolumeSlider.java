@@ -77,8 +77,18 @@ final class NativeQsVolumeSlider {
             var mutableState = loader.loadClass("androidx.compose.runtime.MutableState");
             stateGet = mutableState.getMethod("getValue");
             stateSet = mutableState.getMethod("setValue", Object.class);
-            stateOf = loader.loadClass("androidx.compose.runtime.SnapshotStateKt")
-                    .getMethod("mutableStateOf$default", Object.class);
+            var snapshot = loader.loadClass("androidx.compose.runtime.SnapshotStateKt");
+            boolean stock;
+            try {
+                stateOf = snapshot.getMethod("mutableStateOf$default", Object.class);
+                stock = false;
+            } catch (NoSuchMethodException absent) {
+                stateOf = snapshot.getMethod("mutableStateOf$default", Object.class,
+                        loader.loadClass("androidx.compose.runtime.SnapshotMutationPolicy"), int.class, Object.class);
+                stock = true;
+            }
+            if (stock && stateOf.getReturnType() != mutableState) throw new NoSuchMethodException("mutable snapshot state");
+            final boolean stockAbi = stock;
             startGroup = composer.getMethod("startReplaceGroup", int.class);
             endGroup = composer.getMethod("endReplaceGroup");
             unit = loader.loadClass("kotlin.Unit").getField("INSTANCE").get(null);
@@ -105,7 +115,11 @@ final class NativeQsVolumeSlider {
             dimensions = drawSlider.getParameterTypes()[9].getField("Defaults").get(null);
             platformColors = loader.loadClass("com.android.compose.PlatformSliderDefaults")
                     .getMethod("defaultPlatformSliderColors", composer);
-            materialColors = loader.loadClass("androidx.compose.material3.SliderDefaults").getMethod("colors", composer);
+            var sliderDefaults = loader.loadClass("androidx.compose.material3.SliderDefaults");
+            materialColors = stockAbi ? sliderDefaults.getMethod("colors", composer, int.class)
+                    : sliderDefaults.getMethod("colors", composer);
+            if (materialColors.getReturnType() != drawSlider.getParameterTypes()[10])
+                throw new NoSuchMethodException("Material slider colors");
             floatRange = loader.loadClass("kotlin.ranges.RangesKt").getMethod("rangeTo", float.class, float.class);
             floatRange.setAccessible(true);
             loadedIcon = loader.loadClass(SYSUI + ".common.shared.model.Icon$Loaded")
@@ -114,16 +128,17 @@ final class NativeQsVolumeSlider {
             var text = Arrays.stream(loader.loadClass("androidx.compose.material3.TextKt").getDeclaredMethods())
                     .filter(method -> {
                         var types = method.getParameterTypes();
-                        return method.getName().startsWith("Text-") && types.length == 17
-                                && types[0] == String.class && types[1] == modifier && types[13] == composer;
+                        return (stockAbi ? method.getName().equals("Text-Nvy7gAk") : method.getName().startsWith("Text-"))
+                                && types.length == (stockAbi ? 18 : 17) && method.getReturnType() == void.class
+                                && types[0] == String.class && types[1] == modifier && types[stockAbi ? 14 : 13] == composer;
                     }).findFirst().orElseThrow(NoSuchMethodException::new);
             volumeContent = composableLambda.invoke(null, 0x65932104, true, kotlinFunction(function2, args -> {
                 render(args[0]);
                 return unit;
             }));
-            captureBrightnessPalette(loader, composer, drawSlider.getParameterTypes()[10]);
+            captureBrightnessPalette(loader, composer, drawSlider.getParameterTypes()[10], stockAbi);
             installSceneElements(loader, composer, modifier);
-            installCompactBrightness(loader, composer, modifier);
+            installCompactBrightness(loader, composer, modifier, stockAbi);
             adaptiveBrightness.install(module, loader, composer, modifier, emptyModifier, drawBrightness, () -> brightnessModel);
 
             module.hook(text).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain ->
@@ -285,7 +300,7 @@ final class NativeQsVolumeSlider {
                 || (expandedSliders != null && content == expandedSliders.volume()));
     }
 
-    private void captureBrightnessPalette(ClassLoader loader, Class<?> composer, Class<?> colors) {
+    private void captureBrightnessPalette(ClassLoader loader, Class<?> composer, Class<?> colors, boolean stockAbi) {
         try {
             var brightness = loader.loadClass(SYSUI + ".brightness.ui.compose.BrightnessSliderKt");
             var brightnessSlider = Arrays.stream(brightness.getDeclaredMethods()).filter(method -> {
@@ -295,8 +310,9 @@ final class NativeQsVolumeSlider {
             var slider = Arrays.stream(loader.loadClass("androidx.compose.material3.SliderKt").getDeclaredMethods())
                     .filter(method -> {
                         var types = method.getParameterTypes();
-                        return method.getName().equals("Slider") && types.length == 14
-                                && types[0] == float.class && types[5] == colors && types[10] == composer;
+                        return method.getName().equals("Slider") && types.length == (stockAbi ? 13 : 14)
+                                && method.getReturnType() == void.class && types[0] == float.class
+                                && types[5] == colors && types[10] == composer;
                     }).findFirst().orElseThrow(NoSuchMethodException::new);
             module.hook(slider).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
                 if (Boolean.TRUE.equals(renderingBrightness.get())) brightnessPalette = chain.getArg(5);
@@ -325,7 +341,7 @@ final class NativeQsVolumeSlider {
         } finally { call(endGroup, composer); }
     }
 
-    private void installCompactBrightness(ClassLoader loader, Class<?> composer, Class<?> modifier) {
+    private void installCompactBrightness(ClassLoader loader, Class<?> composer, Class<?> modifier, boolean stockAbi) {
         try {
             var container = loader.loadClass(SYSUI + ".qs.ui.viewmodel.QuickSettingsContainerViewModel");
             brightnessModelField = container.getDeclaredField("brightnessSliderViewModel");
@@ -334,17 +350,35 @@ final class NativeQsVolumeSlider {
             var colors = loader.loadClass(prefix + "ContainerColors");
             brightnessColors = colors.getDeclaredConstructor(long.class, long.class);
             brightnessColors.setAccessible(true);
-            drawBrightness = loader.loadClass(prefix + "BrightnessSliderKt").getDeclaredMethod("BrightnessSliderContainer",
-                    brightnessModelField.getType(), modifier, colors, loader.loadClass(prefix + "BrightnessSliderDimensions"),
-                    composer, int.class, int.class);
-            colorResource = loader.loadClass("androidx.compose.ui.res.ColorResources_androidKt")
-                    .getMethod("colorResource", composer, int.class);
-            transparentColor = loader.loadClass("androidx.compose.ui.graphics.Color").getField("Transparent").getLong(null);
+            var brightness = loader.loadClass(prefix + "BrightnessSliderKt");
+            var dimensions = loader.loadClass(prefix + "BrightnessSliderDimensions");
+            var resource = loader.loadClass("androidx.compose.ui.res.ColorResources_androidKt");
+            if (stockAbi) {
+                drawBrightness = brightness.getDeclaredMethod("BrightnessSliderContainer", brightnessModelField.getType(),
+                        modifier, colors, dimensions, boolean.class, composer, int.class, int.class);
+                colorResource = resource.getMethod("colorResource", int.class, composer, int.class);
+                // The stock QQS caller passes packed transparent sRGB as a literal zero.
+                transparentColor = 0L;
+            } else {
+                drawBrightness = brightness.getDeclaredMethod("BrightnessSliderContainer", brightnessModelField.getType(),
+                        modifier, colors, dimensions, composer, int.class, int.class);
+                colorResource = resource.getMethod("colorResource", composer, int.class);
+                transparentColor = loader.loadClass("androidx.compose.ui.graphics.Color").getField("Transparent").getLong(null);
+            }
+            if (drawBrightness.getReturnType() != void.class || colorResource.getReturnType() != long.class)
+                throw new NoSuchMethodException("Quick Quick Settings brightness");
             compactBrightness = composableLambda.invoke(null, 0x5fdc6e11, true,
                     kotlinFunction(function2, args -> {
                         if (brightnessModel != null && scrimColorId != 0) {
-                            var palette = brightnessColors.newInstance(transparentColor, call(colorResource, null, args[0], scrimColorId));
-                            call(drawBrightness, null, brightnessModel, sliderModifier, palette, null, args[0], 0, 8);
+                            var tint = stockAbi ? call(colorResource, null, scrimColorId, args[0], 0)
+                                    : call(colorResource, null, args[0], scrimColorId);
+                            var palette = brightnessColors.newInstance(transparentColor, tint);
+                            if (stockAbi) {
+                                // As in the native QQS call, default both the dimensions and new flag.
+                                call(drawBrightness, null, brightnessModel, sliderModifier, palette, null, false, args[0], 0, 24);
+                            } else {
+                                call(drawBrightness, null, brightnessModel, sliderModifier, palette, null, args[0], 0, 8);
+                            }
                         }
                         return unit;
                     }));
@@ -388,7 +422,9 @@ final class NativeQsVolumeSlider {
                 return unit;
             });
             noOp = kotlinFunction(function0, args -> unit);
-            compositionState = stateOf.invoke(null, readAudio(enabled));
+            compositionState = stateOf.getParameterCount() == 4
+                    ? stateOf.invoke(null, readAudio(enabled), null, 2, null)
+                    : stateOf.invoke(null, readAudio(enabled));
             context.registerReceiver(new BroadcastReceiver() {
                 @Override public void onReceive(Context unused, Intent intent) {
                     if (intent.getIntExtra(STREAM_TYPE, -1) == MEDIA) refresh(enabled());
@@ -404,6 +440,7 @@ final class NativeQsVolumeSlider {
         }
     }
 
+    boolean supportsStockAbi() { return installed && stateOf.getParameterCount() == 4; }
     boolean available() { return compositionState != null; }
     boolean enabled() { return available() && current().enabled(); }
     void setEnabled(boolean enabled) { refresh(enabled); }
@@ -450,7 +487,8 @@ final class NativeQsVolumeSlider {
             case "getDisabledMessage", "getHapticFilter" -> null;
             default -> throw new UnsupportedOperationException(method.getName());
         });
-        var fallbackColors = call(materialColors, null, composer);
+        var fallbackColors = materialColors.getParameterCount() == 2
+                ? call(materialColors, null, composer, 0) : call(materialColors, null, composer);
         call(drawSlider, null, model, changeVolume, null, call(platformColors, null, composer), sliderModifier,
                 null, noOp, null, false, dimensions, brightnessPalette == null ? fallbackColors : brightnessPalette,
                 composer, 0, 128);
