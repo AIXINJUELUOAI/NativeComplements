@@ -2,7 +2,7 @@
 
 ## 来源与边界
 
-贡献者：[LFRon](https://github.com/LFRon)（提交作者 mozixun）。来源为 [PR #4](https://github.com/AIXINJUELUOAI/NativeComplements/pull/4)（`89b0c783518b833da5f39bfa5de0131a13de392b`）及后续 [PR #10](https://github.com/AIXINJUELUOAI/NativeComplements/pull/10)；当前范围以源码与本目录合同为准，不沿用旧版本的验收结论。
+贡献者：[LFRon](https://github.com/LFRon)（提交作者 mozixun）。来源为 [PR #4](https://github.com/AIXINJUELUOAI/NativeComplements/pull/4)（`89b0c783518b833da5f39bfa5de0131a13de392b`）、后续 [PR #10](https://github.com/AIXINJUELUOAI/NativeComplements/pull/10) 与 [PR #23](https://github.com/AIXINJUELUOAI/NativeComplements/pull/23) 的锁屏、弹幕和蜂窝绑定修复；当前范围以源码与本目录合同为准，不沿用旧版本的验收结论。
 
 维护者信息仅用于首次一次提示、关于页署名与反馈路由，不作为权限或兼容性认证。维护者仓库未开启 Issues 时使用[主项目反馈](https://github.com/AIXINJUELUOAI/NativeComplements/issues)，不要求贡献者补测试模板或报告，不在各功能页添加兼容警告。
 
@@ -17,6 +17,7 @@
 | 小窗 | 共用 FrameworkAccess、任务准入和恢复；参数布局按宿主真实方法解析，不复制引擎 |
 | 返回／通知／截图 | 保留原生角落准入、通知正文原 PendingIntent、派发前回退与派发后不重发；字段／getter 仅局部解析，不恢复长侧滑 |
 | 桌面与图标 | getter、缓存参数及协变返回值局部解析，空白双击仍核真实桌面状态；不自动写 Minimal／ThemePreference |
+| 锁屏与弹幕 | 锁屏按实际交互处理器核验当前和即将进入的状态，保留指纹、认证和内容命中保护；弹幕仅替换已识别的原生横幅决策，保留全屏意图 |
 | 导航 | 保既有 SystemUI／Taskbar owner、显示器及原生手势边界，不恢复旧逐应用模板 |
 | 横屏双栏 | 保 Pixel 字段／emit；LOS getter 在真实 repository 的 Resources 身份及精确求值调用栈内逐次投影，配置刷新 callback 为必要条件；不把 suspend collect 当异步作用域，不写 Flow 或强开 Scene／Dual |
 | 信号／旋转 | Kotlin 静态 binder 与接口 getter 局部接入；保原生订阅、输入、点击和超时，各组 deopt／安装失败局部回滚 |

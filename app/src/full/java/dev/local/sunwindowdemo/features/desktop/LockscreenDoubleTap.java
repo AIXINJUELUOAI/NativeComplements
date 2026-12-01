@@ -10,8 +10,9 @@ import android.widget.EditText;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.features.shade.ShadeStore;
 import io.github.libxposed.api.*;
-import java.lang.reflect.Method;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.WeakHashMap;
@@ -25,9 +26,6 @@ final class LockscreenDoubleTap {
     private static PowerManager power;
     private static KeyguardManager keyguard;
     private static Method sleep;
-    private static Field interaction, owner, status, primary, alternate, upcoming, launching;
-    private static Method state, dozing, dreaming, alternateShowing;
-    private static PrimaryBouncer primaryShowing;
     private static Field firstTouchTarget, touchChild;
     private static Class<?> notificationStack;
     private static Method notificationAt;
@@ -37,21 +35,9 @@ final class LockscreenDoubleTap {
     static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
         try {
             Class<?> root = Class.forName("com.android.systemui.shade.NotificationShadeWindowView", false, loader);
+            Class<?> controller = Class.forName("com.android.systemui.shade.NotificationShadeWindowViewController", false, loader);
+            KeyguardAccess access = new KeyguardAccess(root, controller);
             Method dispatch = root.getMethod("dispatchTouchEvent", MotionEvent.class);
-            interaction = root.getField("mInteractionEventHandler");
-            owner = interaction.getType().getDeclaredField("this$0");
-            owner.setAccessible(true);
-            Class<?> controller = owner.getType();
-            status = controller.getField("mStatusBarStateController");
-            primary = controller.getField("mPrimaryBouncerInteractor");
-            alternate = controller.getField("mAlternateBouncerInteractor");
-            launching = controller.getField("mExpandAnimationRunning");
-            state = status.getType().getMethod("getState");
-            dozing = status.getType().getMethod("isDozing");
-            dreaming = status.getType().getMethod("isDreaming");
-            upcoming = status.getType().getField("mUpcomingState");
-            primaryShowing = PrimaryBouncer.resolve(primary.getType());
-            alternateShowing = alternate.getType().getMethod("isVisibleState");
             firstTouchTarget = ViewGroup.class.getDeclaredField("mFirstTouchTarget");
             firstTouchTarget.setAccessible(true);
             touchChild = firstTouchTarget.getType().getDeclaredField("child");
@@ -67,7 +53,7 @@ final class LockscreenDoubleTap {
                 boolean nativeBlank = false;
                 blockedBy = "none";
                 try {
-                    blankBefore = view != null && ready(view) && blank(view, event.getRawX(), event.getRawY(), true);
+                    blankBefore = view != null && ready(view, access) && blank(view, event.getRawX(), event.getRawY(), true);
                     nativeBlank = view != null && nativeBlankTarget(view);
                 } catch (ReflectiveOperationException | RuntimeException failure) {
                     if (tracedFailures++ < 3) note.accept("LOCKSCREEN_PREFLIGHT_FAILED " + failure);
@@ -75,13 +61,13 @@ final class LockscreenDoubleTap {
                 Object result = chain.proceed();
                 if (view == null) return result;
                 try {
-                    boolean allowed = Boolean.TRUE.equals(result) && blankBefore && ready(view)
+                    boolean allowed = Boolean.TRUE.equals(result) && blankBefore && ready(view, access)
                             && blank(view, event.getRawX(), event.getRawY(), true)
                             && (event.getActionMasked() == MotionEvent.ACTION_DOWN ? nativeBlankTarget(view) : nativeBlank)
                             && outsideFingerprint(view.getDisplay(), event.getRawX(), event.getRawY());
                     if (enabled && event.getActionMasked() == MotionEvent.ACTION_UP && tracedTaps++ < 12) {
                         note.accept("LOCKSCREEN_TAP_CHECK allowed=" + allowed + " before=" + blankBefore
-                                + " ready=" + ready(view) + " consumed=" + result + " target=" + touchTarget
+                                + " ready=" + ready(view, access) + " consumed=" + result + " target=" + touchTarget
                                 + " blocked=" + blockedBy + " fingerprint=" + fingerprintKnown
                                 + " focus=" + view.hasWindowFocus());
                     }
@@ -90,7 +76,7 @@ final class LockscreenDoubleTap {
                     if (taps.event(event.getActionMasked(), event.getEventTime(), event.getRawX(), event.getRawY(),
                             event.getPointerCount(), allowed, config.getScaledTouchSlop(),
                             config.getScaledDoubleTapSlop(), ViewConfiguration.getDoubleTapTimeout(),
-                            ViewConfiguration.getLongPressTimeout()) && ready(view)) {
+                            ViewConfiguration.getLongPressTimeout()) && ready(view, access)) {
                         sleep.invoke(power, SystemClock.uptimeMillis(), 4, 0);
                         note.accept("LOCKSCREEN_DOUBLE_TAP_SLEEP");
                     }
@@ -161,22 +147,92 @@ final class LockscreenDoubleTap {
                 && read.config().getBoolean("lockscreenDoubleTapSleep", false);
     }
 
-    private static boolean ready(View view) throws ReflectiveOperationException {
+    private static boolean ready(View view, KeyguardAccess access) throws ReflectiveOperationException {
         return enabled && fingerprintKnown && power != null && keyguard != null && power.isInteractive()
                 && keyguard.isKeyguardLocked() && view.isAttachedToWindow()
                 && view.getDisplay() != null && view.getDisplay().getDisplayId() == 0
-                && nativeKeyguard(view);
+                && access.showing(view);
     }
 
-    private static boolean nativeKeyguard(View view) throws ReflectiveOperationException {
-        Object handler = interaction.get(view);
-        if (handler == null) return false;
-        Object controller = owner.get(handler), stateController = status.get(controller);
-        return (Integer)state.invoke(stateController) == 1 && upcoming.getInt(stateController) == 1
-                && !(Boolean)dozing.invoke(stateController) && !(Boolean)dreaming.invoke(stateController)
-                && primaryShowing.hidden(primary.get(controller))
-                && !(Boolean)alternateShowing.invoke(alternate.get(controller))
-                && !launching.getBoolean(controller);
+    static final class KeyguardAccess {
+        private final Class<?> controllerType;
+        private final Field interaction, status, primary, alternate, upcoming, launching;
+        private final Method state, nextState, dozing, dreaming, alternateShowing;
+        private final PrimaryBouncer primaryShowing;
+        private Class<?> callbackType;
+        private Field owner;
+
+        KeyguardAccess(Class<?> root, Class<?> controller) throws ReflectiveOperationException {
+            controllerType = controller;
+            interaction = instanceField(root, "mInteractionEventHandler");
+            status = instanceField(controller, "mStatusBarStateController");
+            primary = instanceField(controller, "mPrimaryBouncerInteractor");
+            alternate = instanceField(controller, "mAlternateBouncerInteractor");
+            launching = instanceField(controller, "mExpandAnimationRunning");
+            if (launching.getType() != boolean.class) throw new NoSuchFieldException("mExpandAnimationRunning");
+            Class<?> statusType = status.getType();
+            state = getter(statusType, "getState", int.class);
+            dozing = getter(statusType, "isDozing", boolean.class);
+            dreaming = getter(statusType, "isDreaming", boolean.class);
+            if (interaction.getType().isInterface()) {
+                nextState = getter(statusType, "getCurrentOrUpcomingState", int.class);
+                upcoming = null;
+            } else {
+                nextState = null;
+                upcoming = instanceField(statusType, "mUpcomingState");
+                if (upcoming.getType() != int.class) throw new NoSuchFieldException("mUpcomingState");
+                owner = ownerField(interaction.getType());
+            }
+            primaryShowing = PrimaryBouncer.resolve(primary.getType());
+            alternateShowing = getter(alternate.getType(), "isVisibleState", boolean.class);
+        }
+
+        private static Field instanceField(Class<?> type, String name) throws NoSuchFieldException {
+            Field field = type.getDeclaredField(name);
+            if (Modifier.isStatic(field.getModifiers())) throw new NoSuchFieldException(name);
+            field.setAccessible(true);
+            return field;
+        }
+
+        private static Method getter(Class<?> type, String name, Class<?> result) throws NoSuchMethodException {
+            Method method = type.getMethod(name);
+            if (method.getReturnType() != result || Modifier.isStatic(method.getModifiers()))
+                throw new NoSuchMethodException(name);
+            method.setAccessible(true);
+            return method;
+        }
+
+        private Field ownerField(Class<?> handler) throws NoSuchFieldException {
+            Field field = instanceField(handler, "this$0");
+            if (field.getType() != controllerType) throw new NoSuchFieldException("interaction owner");
+            return field;
+        }
+
+        boolean showing(Object view) throws ReflectiveOperationException {
+            Object handler = interaction.get(view);
+            if (handler == null) return false;
+            if (interaction.getType().isInterface() && handler.getClass() != callbackType) {
+                // LOS's actual anonymous callback owns this$0; its generated number is not part of the ABI.
+                callbackType = handler.getClass();
+                owner = null;
+                if (callbackType.getClassLoader() == controllerType.getClassLoader()
+                        && callbackType.getName().startsWith(controllerType.getName() + "$")) {
+                    try { owner = ownerField(callbackType); }
+                    catch (NoSuchFieldException unknown) { return false; }
+                }
+            }
+            if (owner == null) return false;
+            Object controller = owner.get(handler);
+            if (controller == null) return false;
+            Object current = status.get(controller), alternateBouncer = alternate.get(controller);
+            // mTouchCancelled can still describe the previous gesture before native ACTION_DOWN.
+            return current != null && (Integer)state.invoke(current) == 1
+                    && (nextState != null ? (Integer)nextState.invoke(current) : upcoming.getInt(current)) == 1
+                    && !(Boolean)dozing.invoke(current) && !(Boolean)dreaming.invoke(current)
+                    && primaryShowing.hidden(primary.get(controller))
+                    && alternateBouncer != null && !(Boolean)alternateShowing.invoke(alternateBouncer)
+                    && !launching.getBoolean(controller);
+        }
     }
 
     record PrimaryBouncer(Field showingFlow, Method read) {

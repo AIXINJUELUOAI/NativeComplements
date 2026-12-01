@@ -32,7 +32,120 @@ public class LockscreenDoubleTapTest {
         public Object getValue() { return value; }
     }
 
+    private interface Interaction {}
+
+    private interface Status {
+        int getState();
+        int getCurrentOrUpcomingState();
+        boolean isDozing();
+        boolean isDreaming();
+    }
+
+    public static final class AlternateBouncer {
+        boolean visible;
+        public boolean isVisibleState() { return visible; }
+    }
+
+    private static final class LosShade {
+        private Interaction mInteractionEventHandler;
+    }
+
+    private static final class LosController implements Status {
+        private final Status mStatusBarStateController = this;
+        private final LegacyBouncer mPrimaryBouncerInteractor = new LegacyBouncer();
+        private final AlternateBouncer mAlternateBouncerInteractor = new AlternateBouncer();
+        private boolean mExpandAnimationRunning, mTouchCancelled;
+        private int state = 1, next = 1;
+
+        Interaction handler() {
+            return new Interaction() {
+                @Override public String toString() { return LosController.this.toString(); }
+            };
+        }
+
+        @Override public int getState() { return state; }
+        @Override public int getCurrentOrUpcomingState() { return next; }
+        @Override public boolean isDozing() { return false; }
+        @Override public boolean isDreaming() { return false; }
+
+        // Right scope and field name, but not the controller type.
+        private record WrongOwner(Object this$0) implements Interaction {}
+    }
+
+    private record ForeignHandler(LosController this$0) implements Interaction {}
+
+    private static final class ConcreteController {
+        private final ConcreteController mStatusBarStateController = this;
+        private final LegacyBouncer mPrimaryBouncerInteractor = new LegacyBouncer();
+        private final AlternateBouncer mAlternateBouncerInteractor = new AlternateBouncer();
+        private boolean mExpandAnimationRunning;
+        private int mUpcomingState = 1;
+
+        public int getState() { return 1; }
+        public boolean isDozing() { return false; }
+        public boolean isDreaming() { return false; }
+
+        final class Handler {
+            @Override public String toString() { return ConcreteController.this.toString(); }
+        }
+    }
+
+    private static final class ConcreteShade {
+        private ConcreteController.Handler mInteractionEventHandler;
+    }
+
     private final BouncerState showingFlow = new BouncerState();
+
+    @Test public void losUsesStatusInterfaceAndKeepsBouncerAndAnimationGuards() throws Exception {
+        var access = new LockscreenDoubleTap.KeyguardAccess(LosShade.class, LosController.class);
+        var shade = new LosShade();
+        var controller = new LosController();
+        shade.mInteractionEventHandler = controller.handler();
+        controller.mTouchCancelled = true; // Still set from the previous gesture.
+        assertTrue(access.showing(shade));
+        controller.next = 0;
+        assertFalse(access.showing(shade));
+        controller.next = 1;
+        controller.state = 0;
+        assertFalse(access.showing(shade));
+        controller.state = 1;
+        controller.mPrimaryBouncerInteractor.showing = true;
+        assertFalse(access.showing(shade));
+        controller.mPrimaryBouncerInteractor.showing = false;
+        controller.mAlternateBouncerInteractor.visible = true;
+        assertFalse(access.showing(shade));
+        controller.mAlternateBouncerInteractor.visible = false;
+        controller.mExpandAnimationRunning = true;
+        assertFalse(access.showing(shade));
+    }
+
+    @Test public void losRejectsMissingAndUnverifiedOwnersWithoutReusingCachedOwner() throws Exception {
+        var access = new LockscreenDoubleTap.KeyguardAccess(LosShade.class, LosController.class);
+        var shade = new LosShade();
+        var controller = new LosController();
+        assertFalse(access.showing(shade));
+        shade.mInteractionEventHandler = controller.handler();
+        assertTrue(access.showing(shade));
+        shade.mInteractionEventHandler = new ForeignHandler(controller);
+        assertFalse(access.showing(shade));
+        shade.mInteractionEventHandler = new LosController.WrongOwner(controller);
+        assertFalse(access.showing(shade));
+        assertFalse(access.showing(shade));
+        shade.mInteractionEventHandler = controller.handler();
+        assertTrue(access.showing(shade));
+    }
+
+    @Test public void upcomingStateFieldIsOnlyUsedForConcreteHandler() throws Exception {
+        assertThrows(NoSuchMethodException.class,
+                () -> new LockscreenDoubleTap.KeyguardAccess(LosShade.class, ConcreteController.class));
+        var access = new LockscreenDoubleTap.KeyguardAccess(ConcreteShade.class, ConcreteController.class);
+        var controller = new ConcreteController();
+        var shade = new ConcreteShade();
+        shade.mInteractionEventHandler = controller.new Handler();
+        assertTrue(access.showing(shade));
+        controller.mUpcomingState = 0;
+        assertFalse(access.showing(shade));
+    }
 
     @Test public void bouncerMustExplicitlyReportHidden() throws Exception {
         var old = new LegacyBouncer();

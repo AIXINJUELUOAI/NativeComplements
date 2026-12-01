@@ -16,6 +16,9 @@ OBJECT = 'Ljava/lang/Object;'
 PRIMARY = SYS + 'bouncer/domain/interactor/PrimaryBouncerInteractor;'
 FLOW = 'Lkotlinx/coroutines/flow/ReadonlyStateFlow;'
 SHADE = SYS + 'shade/NotificationShadeWindowView;'
+SHADE_CONTROLLER = SYS + 'shade/NotificationShadeWindowViewController;'
+SHADE_HANDLER = SHADE_CONTROLLER[:-1] + '$1;'
+BAR_STATE = SYS + 'statusbar/StatusBarStateControllerImpl;'
 MOBILE = SYS + 'statusbar/pipeline/mobile/'
 BINDER = MOBILE + 'ui/binder/MobileIconBinder;'
 BIND_RESULT = BINDER[:-1] + '$bind$2;'
@@ -37,7 +40,8 @@ DISPLAYABLE = SYS + 'statusbar/StatusIconDisplayable;'
 
 
 def verify_system_ui(apk):
-    targets = {PRIMARY, FLOW, SHADE, BINDER, BIND_RESULT, BINDING, MOBILE_VIEW, QS + 'Kt;',
+    targets = {PRIMARY, FLOW, SHADE, SHADE_CONTROLLER, SHADE_HANDLER, BAR_STATE,
+               BINDER, BIND_RESULT, BINDING, MOBILE_VIEW, QS + 'Kt;',
                BRIGHTNESS, VOLUME, COLOR_RES, RUNTIME + 'SnapshotStateKt;', MATERIAL + 'SliderDefaults;',
                MATERIAL + 'SliderKt;', MATERIAL + 'TextKt;', TILE, TEXT_STYLE, ENTRY, ICONS, DISPLAYABLE,
                *(FLOWS + 'FlowKt__' + name + 'Kt;' for name in ('Zip', 'Builders', 'Share'))}
@@ -55,7 +59,13 @@ def verify_system_ui(apk):
     def has_call(stream, callee):
         return any((m['owner'], m['name'], m['descriptor']) == callee for i in stream if (m := i.get('method')))
 
-    assert any(f['name'] == 'isShowing' and f['type'] == FLOW and not f['access_flags'] & 8 for f in classes[PRIMARY]['fields'])
+    for owner, name, field_type in ((SHADE, 'mInteractionEventHandler', SHADE_HANDLER),
+                                    (SHADE_HANDLER, 'this$0', SHADE_CONTROLLER),
+                                    (SHADE_CONTROLLER, 'mStatusBarStateController', BAR_STATE),
+                                    (BAR_STATE, 'mUpcomingState', 'I'),
+                                    (PRIMARY, 'isShowing', FLOW)):
+        assert any(f['name'] == name and f['type'] == field_type and not f['access_flags'] & 8
+                   for f in classes[owner]['fields']), (owner, name, field_type)
     native_value = ('Lkotlinx/coroutines/flow/StateFlowImpl;', 'getValue', '()' + OBJECT)
     delegate = '$$delegate_0'
     getter = instructions(dexes, *method(FLOW, 'getValue', '()' + OBJECT))
