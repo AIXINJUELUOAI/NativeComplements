@@ -8,7 +8,7 @@ import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import java.util.function.Consumer;
 
-/** Pixel Launcher 907 dock search; stays native if unavailable. */
+/** Pixel Launcher 907 overview taskbar, overview button fade and dock search; each part stays native if unavailable. */
 public final class OverviewLauncher {
     private static boolean installed;
 
@@ -40,6 +40,16 @@ public final class OverviewLauncher {
             DockSearch.install(module, loader, app);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             note.accept("DOCK_SEARCH_UNAVAILABLE " + unavailable.getClass().getSimpleName());
+        }
+        try {
+            RecentsDock.install(module, loader, app);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            note.accept("OVERVIEW_TASKBAR_UNAVAILABLE " + unavailable.getClass().getSimpleName());
+        }
+        try {
+            if (OverviewSettings.actionsFade(app)) PhoneOverviewActions.install(module, loader);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+            note.accept("OVERVIEW_ACTIONS_UNAVAILABLE " + unavailable.getClass().getSimpleName());
         }
     }
 }
