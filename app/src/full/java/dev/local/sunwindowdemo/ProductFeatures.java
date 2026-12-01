@@ -51,6 +51,7 @@ final class ProductFeatures {
     }
     static void installLauncher(XposedModule module,ClassLoader loader,Consumer<String> note){
         dev.local.sunwindowdemo.features.minusone.LauncherMinusOne.install(module,loader,note);
+        dev.local.sunwindowdemo.features.overview.OverviewLauncher.install(module,loader,note);
         LauncherRotationSuggestion.install(module,loader,note);
         DesktopDoubleTap.install(module,loader,note);
     }
