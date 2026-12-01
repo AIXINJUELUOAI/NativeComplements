@@ -33,7 +33,10 @@ final class MobileSignalBinder {
         Class<?> binder = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.binder.MobileIconBinder", false, loader);
         Class<?> model = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.LocationBasedMobileViewModel", false, loader);
         Class<?> logger = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.MobileViewLogger", false, loader);
-        Class<?> binding = Class.forName("com.android.systemui.statusbar.pipeline.shared.ui.binder.ModernStatusBarViewBinding", false, loader);
+        Class<?> binding = null;
+        try {
+            binding = Class.forName("com.android.systemui.statusbar.pipeline.shared.ui.binder.ModernStatusBarViewBinding", false, loader);
+        } catch (ClassNotFoundException optimized) { /* R8 can specialize the anonymous return type. */ }
         Method bind = bindMethod(binder,model,logger,binding);
         Method subscriptionId = ReflectiveAccess.method(model, "getSubscriptionId");
         if (subscriptionId.getReturnType() != int.class || java.lang.reflect.Modifier.isStatic(subscriptionId.getModifiers()))
@@ -103,9 +106,13 @@ final class MobileSignalBinder {
 
     static Method bindMethod(Class<?> binder,Class<?> model,Class<?> logger,Class<?> binding)throws NoSuchMethodException{
         Method method=binder.getDeclaredMethod("bind",ViewGroup.class,model,int.class,logger);
-        // Stock Pixel declares the concrete binding; both builds return the same host contract.
-        if(!binding.isInterface() || !binding.isAssignableFrom(method.getReturnType()))
-            throw new NoSuchMethodException("MobileIconBinder.bind return ABI");
+        Class<?> result = method.getReturnType();
+        // Stock Pixel can declare a concrete implementation of the host interface.
+        boolean supported = binding != null ? binding.isInterface() && binding.isAssignableFrom(result)
+                : result.getName().equals(binder.getName() + "$bind$2")
+                    && result.getClassLoader() == binder.getClassLoader()
+                    && java.lang.reflect.Modifier.isFinal(result.getModifiers());
+        if (!supported) throw new NoSuchMethodException("MobileIconBinder.bind return ABI");
         method.setAccessible(true);return method;
     }
 
