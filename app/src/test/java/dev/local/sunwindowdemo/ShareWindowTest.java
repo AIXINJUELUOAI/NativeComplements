@@ -51,6 +51,16 @@ public class ShareWindowTest {
         assertTrue(ShareWindow.eligibleIntent(new Intent("sample.app.PAY").setPackage("org.example.payment"),false));
         assertFalse(ShareWindow.eligibleIntent(new Intent("android.app.action.CONFIRM_DEVICE_CREDENTIAL"),false));
     }
+    @Test public void apkFileSharingDoesNotUseInstallerRouting(){
+        for (String action : new String[]{Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE}) {
+            Intent share=new Intent(action).setType("application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            assertFalse(ShareWindow.installerIntent(share));
+            assertFalse(ShareWindow.nativeFullscreenIntent(share));
+            assertTrue(ShareWindow.eligibleIntent(share,true));
+            assertTrue(ShareWindow.eligibleIntent(share,false));
+        }
+    }
     @Test public void earlyRoutingCopiesOptionsWithoutChangingTheOriginal()throws Exception{
         ActivityOptions original=ActivityOptions.makeBasic().setLaunchBounds(new Rect(10,20,110,220));
         Rect target=new Rect(0,0,1200,2133);ActivityOptions next=ShareWindow.launchOptions(original,target);

@@ -2,6 +2,7 @@ package dev.local.sunwindowdemo;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.RectF;
 import android.hardware.display.DisplayManager;
@@ -42,6 +43,7 @@ final class SwipeMini {
     private static float progress;
     private static boolean armed;
     private static WeakReference<TextView> hint=new WeakReference<>(null);
+    private static int hintDisplayRotation=-1;
     private static final java.util.Set<Object> acceptedHandlers=java.util.Collections.synchronizedSet(
         java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>()));
 
@@ -71,7 +73,7 @@ final class SwipeMini {
     record Targets(Method displacement,Method endTarget,Method haptic,Field recents,Field gesture,Field context,
                    Field deviceState,Method navBarPosition,Method leftEdge,Method rightEdge,Method runningIds,Method nativeEnd,Field handles,Method simulator,Method currentCrop,Method currentMatrix,Method currentRadius,
                    Method transformParams,Method targetAlpha,Method workspaceView,Method invalidate,Method invalidateLauncher,
-                   Constructor<?> displayInfo,Method readDisplayInfo,Field logicalWidth,Field logicalHeight,Object home,Object recentsTarget){}
+                   Constructor<?> displayInfo,Method readDisplayInfo,Field logicalWidth,Field logicalHeight,Field displayRotation,Object home,Object recentsTarget){}
     /** Live-tile params of an accepted handoff: the system mask owns the visuals, so the native
      *  home fly-out (which shrinks toward the centre when no icon exists) stays invisible. */
     private static final java.util.Set<Object> hiddenTiles=java.util.Collections.synchronizedSet(
@@ -124,6 +126,8 @@ final class SwipeMini {
         Constructor<?> displayInfo=info.getDeclaredConstructor();displayInfo.setAccessible(true);
         Method readDisplayInfo=exact(Display.class.getDeclaredMethod("getDisplayInfo",info),boolean.class);
         Field logicalWidth=field(info,"logicalWidth",int.class),logicalHeight=field(info,"logicalHeight",int.class);
+        Field displayRotation=null;
+        try{displayRotation=field(info,"rotation",int.class);}catch(ReflectiveOperationException|RuntimeException ignored){}
         Object home=null,recentsTarget=null;
         for(Object value:target.getEnumConstants()){
             String name=((Enum<?>)value).name();
@@ -131,7 +135,7 @@ final class SwipeMini {
         }
         if(home==null||recentsTarget==null)throw new NoSuchFieldException("GestureEndTarget");
         return new Targets(displacement,endTarget,haptic,recents,gesture,context,deviceState,navBarPosition,leftEdge,rightEdge,runningIds,nativeEnd,handles,simulator,currentCrop,currentMatrix,currentRadius,
-            transformParams,targetAlpha,workspaceView,invalidate,invalidateLauncher,displayInfo,readDisplayInfo,logicalWidth,logicalHeight,home,recentsTarget);
+            transformParams,targetAlpha,workspaceView,invalidate,invalidateLauncher,displayInfo,readDisplayInfo,logicalWidth,logicalHeight,displayRotation,home,recentsTarget);
     }
 
     static void install(XposedModule module,ClassLoader loader,Consumer<String> logger){
@@ -199,11 +203,19 @@ final class SwipeMini {
             progress=-displacement/extent;
             was=armed;now=progress>THRESHOLD;armed=now;
         }
-        if(was==now&&!(fresh&&!now))return;
+        int rotation=now&&showHint&&t.displayRotation()!=null?t.displayRotation().getInt(info):-1;
+        if(was==now&&!(fresh&&!now)){
+            if(now&&rotation>=0&&rotation!=hintDisplayRotation){
+                hintDisplayRotation=rotation;
+                TextView view=hint.get();
+                if(view!=null&&view.getParent() instanceof FrameLayout root)positionHint(view,root);
+            }
+            return;
+        }
         log.accept("SWIPE_MINI_THRESHOLD armed="+now+" displacement="+displacement+" extent="+extent);
         if(now)t.haptic().invoke(handler);
         View anchor=(View)t.recents().get(handler);
-        showHint(anchor,now);
+        showHint(anchor,rotation);
     }
 
     private static boolean handoff(Targets t,Object handler){
@@ -265,12 +277,14 @@ final class SwipeMini {
         if(view!=null)view.post(()->hide(view));
     }
 
-    private static void showHint(View anchor,boolean show){
-        if(anchor==null)return;
+    private static void showHint(View anchor,int physicalRotation){
         TextView view=hint.get();
-        if(!show||!showHint){if(view!=null)hide(view);return;}
-        View root=anchor.getRootView();
-        if(!(root instanceof ViewGroup group))return;
+        if(!showHint||physicalRotation<0||physicalRotation>3||anchor==null
+            ||!(anchor.getRootView() instanceof FrameLayout group)||group.getDisplay()==null){
+            if(view!=null)hide(view);
+            return;
+        }
+        hintDisplayRotation=physicalRotation;
         if(view==null||view.getParent()!=group){
             if(view!=null&&view.getParent() instanceof ViewGroup old)old.removeView(view);
             view=new TextView(anchor.getContext());
@@ -280,15 +294,42 @@ final class SwipeMini {
             view.setTextColor(Color.WHITE);view.setTextSize(15);
             view.setShadowLayer(6*density,0,density,0x99000000);
             view.setAlpha(0);
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.TOP|Gravity.CENTER_HORIZONTAL);
-            WindowInsets insets=group.getRootWindowInsets();
-            lp.topMargin=(insets==null?0:insets.getInsets(WindowInsets.Type.statusBars()).top)+Math.round(24*density);
-            group.addView(view,lp);
+            view.addOnLayoutChangeListener((child,l,t,r,b,ol,ot,or,ob)->positionHint(child,group));
+            group.addView(view,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,ViewGroup.LayoutParams.WRAP_CONTENT,Gravity.CENTER));
             hint=new WeakReference<>(view);
         }
+        positionHint(view,group);
         view.animate().cancel();
         view.setScaleX(.9f);view.setScaleY(.9f);
         view.animate().alpha(1).scaleX(1).scaleY(1).setDuration(160).start();
+    }
+
+    private static void positionHint(View view,FrameLayout root){
+        Display local=root.getDisplay();
+        if(local==null||local.getDisplayId()!=Display.DEFAULT_DISPLAY||view.getHeight()==0)return;
+        WindowInsets window=root.getRootWindowInsets();
+        Insets safe=window==null?Insets.NONE:Insets.max(window.getInsets(WindowInsets.Type.statusBars()),
+            window.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout()));
+        int gap=Math.round(24*view.getResources().getDisplayMetrics().density);
+        placeHint(view,root.getWidth(),root.getHeight(),safe,gap,local.getRotation(),hintDisplayRotation);
+    }
+
+    static void placeHint(View view,int width,int height,Insets safe,int gap,int windowRotation,int physicalRotation){
+        int delta=(physicalRotation-windowRotation+4)%4;
+        float halfHeight=view.getHeight()/2f;
+        float offset=gap+halfHeight;
+        float x=(safe.left+width-safe.right)/2f,y=(safe.top+height-safe.bottom)/2f;
+        // Android's display transform for a positive quarter-turn is counterclockwise.
+        // Map physical top into the root's coordinates, then counter-rotate the text around its center.
+        switch(delta){
+            case 0 -> y=safe.top+offset;
+            case 1 -> x=width-safe.right-offset;
+            case 2 -> y=height-safe.bottom-offset;
+            case 3 -> x=safe.left+offset;
+        }
+        view.setRotation(90f*delta);
+        view.setTranslationX(x-view.getLeft()-view.getWidth()/2f);
+        view.setTranslationY(y-view.getTop()-halfHeight);
     }
 
     private static void hide(TextView view){

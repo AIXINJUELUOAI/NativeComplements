@@ -28,6 +28,7 @@ public class SwipeMiniTest {
         assertEquals("mDeviceState",t.deviceState().getName());assertEquals("getNavBarPosition",t.navBarPosition().getName());
         assertEquals("isLeftEdge",t.leftEdge().getName());assertEquals("isRightEdge",t.rightEdge().getName());
         assertEquals("getDisplayInfo",t.readDisplayInfo().getName());assertEquals("logicalHeight",t.logicalHeight().getName());
+        assertEquals("rotation",t.displayRotation().getName());
         assertEquals("mGestureState",t.gesture().getName());
         assertEquals("mRemoteTargetHandles",t.handles().getName());
         assertEquals("getCurrentCropRect",t.currentCrop().getName());
@@ -90,6 +91,21 @@ public class SwipeMiniTest {
             track.invoke(null,targets,handler,-1000f);assertTrue(armed.getBoolean(null));
             track.invoke(null,targets,handler,Float.NaN);assertFalse(armed.getBoolean(null));
         }finally{SwipeMini.configure(null,true);}
+    }
+
+    @Test public void hintUsesPhysicalTopAndUprightTextForEveryWindowRotation(){
+        var view=new android.view.View(org.robolectric.RuntimeEnvironment.getApplication());
+        view.layout(11,17,211,57);
+        var safe=android.graphics.Insets.of(12,20,36,48);
+        // Local positions for physical top: top, right, bottom, left.
+        float[][] centers={{588,64},{1120,1286},{588,2508},{56,1286}};
+        for(int local=0;local<4;local++)for(int physical=0;physical<4;physical++){
+            int delta=(physical-local+4)%4;
+            SwipeMini.placeHint(view,1200,2600,safe,24,local,physical);
+            assertEquals(centers[delta][0],111+view.getTranslationX(),0f);
+            assertEquals(centers[delta][1],37+view.getTranslationY(),0f);
+            assertEquals(delta*90f,view.getRotation(),0f);
+        }
     }
 
     private static void set(Object owner,Class<?> type,String name,Object value)throws Exception{

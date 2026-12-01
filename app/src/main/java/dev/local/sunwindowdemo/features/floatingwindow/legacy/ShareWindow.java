@@ -46,9 +46,13 @@ final class ShareWindow {
             ||ActivityOptions.class.getDeclaredMethod("getLaunchTaskFragmentToken").invoke(options)!=null);
     }
     static boolean installerIntent(Intent intent){
-        return intent!=null&&("application/vnd.android.package-archive".equalsIgnoreCase(intent.getType())
-            ||"android.intent.action.INSTALL_PACKAGE".equals(intent.getAction())
-            ||"android.content.pm.action.CONFIRM_INSTALL".equals(intent.getAction()));
+        if(intent==null)return false;
+        String action=intent.getAction();
+        // Sharing an APK file does not ask the receiving app to install it.
+        if(Intent.ACTION_SEND.equals(action)||Intent.ACTION_SEND_MULTIPLE.equals(action))return false;
+        return "application/vnd.android.package-archive".equalsIgnoreCase(intent.getType())
+            ||"android.intent.action.INSTALL_PACKAGE".equals(action)
+            ||"android.content.pm.action.CONFIRM_INSTALL".equals(action);
     }
     static boolean nativeFullscreenIntent(Intent intent){
         if(intent==null)return false;
