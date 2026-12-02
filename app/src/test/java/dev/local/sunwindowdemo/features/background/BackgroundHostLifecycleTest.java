@@ -1,8 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
-import android.os.Handler;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import java.time.Duration;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.Map;
@@ -15,8 +14,6 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
-import org.robolectric.Shadows;
-import org.robolectric.util.ReflectionHelpers;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -42,7 +39,7 @@ public class BackgroundHostLifecycleTest {
         Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
         Constructor<?> state = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
         state.setAccessible(true);
-        field(host, "state", state.newInstance(new BackgroundPolicy.Settings(true, Map.of()),
+        field(host, "state", state.newInstance(new BackgroundPolicy.Settings(true, false, Map.of()),
             Map.of(UID, "example.app", OTHER, "example.other"), Map.of()));
         field(host, "uidStateReady", true); field(host, "visibilityReady", true);
         field(host, "playbackReady", true); field(host, "gpsReady", true);
@@ -54,16 +51,89 @@ public class BackgroundHostLifecycleTest {
         host.worker.getLooper().quitSafely();
     }
 
+    @Test public void autostartRejectsMissingOptInAndUsesKnownBootSnapshotBeforeLiveConfig() throws Exception {
+        var on = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
+        var saved = new BackgroundPolicy.Settings(true, true, Map.of());
+        Map<Integer, String> installed = Map.of(UID, "example.app", OTHER, "example.other");
+        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
+        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
+        constructor.setAccessible(true);
+        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
+        var target = new ApplicationInfo();
+        target.uid = OTHER;
+        target.packageName = "example.other";
+        var caller = new ApplicationInfo();
+        caller.uid = UID;
+        caller.packageName = "example.app";
+        assertTrue(host.bootPolicyConfigured());
+        assertFalse(host.bootAutostartRule(target).autostart());
+        assertFalse(host.systemAutostartReady());
+        assertFalse(host.blocksColdStart(caller, target));
+        field(host, "configLive", true);
+        assertTrue(host.systemAutostartReady());
+        assertTrue(host.blocksColdStart(caller, target));
+        assertFalse(host.blocksColdStart(target, target));
+        var optedIn = Map.of("example.other", on);
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, optedIn), installed, Map.of()));
+        assertTrue(host.bootAutostartRule(target).autostart());
+        assertTrue(host.blocksColdStart(caller, target));
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, false, optedIn), installed, Map.of()));
+        assertNull(host.bootAutostartRule(target));
+        assertFalse(host.systemAutostartReady());
+        assertTrue(host.rule(target).autostart()); // retained while the global toggle is off
+        assertTrue(host.coldPolicyReady());
+        assertTrue(host.blocksColdStart(caller, target));
+        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
+        BackgroundHost.visibleWindows(UID);
+        assertFalse(host.blocksColdStart(caller, target));
+        target.uid = UID;
+        assertNull(host.bootAutostartRule(target)); // mismatched identity
+        target.uid = OTHER;
+        target.flags = ApplicationInfo.FLAG_SYSTEM;
+        assertNull(host.bootAutostartRule(target));
+        target.flags = 0;
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(false, true, saved.rules()), installed, Map.of()));
+        assertNull(host.bootAutostartRule(target));
+        assertFalse(host.systemAutostartReady());
+        assertFalse(host.coldPolicyReady());
+        Field empty = BackgroundHost.class.getDeclaredField("EMPTY");
+        empty.setAccessible(true);
+        field(host, "state", empty.get(null));
+        assertFalse(host.bootPolicyConfigured());
+        assertNull(host.bootAutostartRule(target));
+    }
+
+    @Test public void bootGateDoesNotConfuseTargetedReplayOrOtherCallersWithOriginalBoot() {
+        Intent boot = new Intent(Intent.ACTION_BOOT_COMPLETED);
+        assertTrue(BackgroundBootAccess.isOwnerBoot(boot, 0, 1000, 200, 200, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 10, 1000, 200, 200, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, 1000, 201, 200, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, UID, 200, 200, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot.setPackage("example.app"), 0, 1000, 200, 200, null, null));
+    }
+
+    @Test public void hiddenWindowNeedsKnownWorkSignalsAndAnIdleOwner() throws Exception {
+        assertTrue(BackgroundHost.canParkHiddenWindow(UID));
+        host.playback(Set.of(UID));
+        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+        host.playback(Set.of());
+        host.gps(Set.of(UID));
+        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+        host.gps(Set.of());
+        field(host, "gpsReady", false);
+        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+    }
+
     @Test public void handoffProtectsBothOwnersAndReleasesOnlyTheFinishedOwner() {
         BackgroundHost.visibleWindows(UID, OTHER, UID, -1, 1000, 110123);
         assertTrue(host.foreground(UID)); assertTrue(host.foreground(OTHER));
         assertTrue(BackgroundHost.protectsFromCleanup(UID));
-        assertFalse(host.foreground(110123)); assertFalse(host.canReclaim(UID));
+        assertFalse(host.foreground(110123)); assertFalse(host.canLimitWakeLock(UID));
         long generation = host.foregroundChange(UID);
         BackgroundHost.visibleWindows(OTHER);
         assertFalse(host.foreground(UID)); assertTrue(host.foreground(OTHER));
         assertFalse(BackgroundHost.protectsFromCleanup(UID));
-        assertTrue(host.canReclaim(UID)); assertTrue(host.foregroundChange(UID) > generation);
+        assertTrue(host.canLimitWakeLock(UID)); assertTrue(host.foregroundChange(UID) > generation);
         BackgroundHost.visibleWindows(); assertFalse(host.foreground(OTHER));
     }
 
@@ -78,67 +148,16 @@ public class BackgroundHostLifecycleTest {
         assertTrue(host.foregroundChange(UID) > generation);
     }
 
-    @Test public void WorkStartAndEndInvalidateOldFreezeAndReclaimRequests() {
-        long generation = host.reclaimSession(UID);
+    @Test public void WorkStartAndEndRefreshWakeLockProtection() {
+        long generation = host.foregroundChange(UID);
         host.playback(Set.of(UID));
-        assertFalse(host.canReclaim(UID)); assertTrue(host.reclaimSession(UID) > generation);
+        assertFalse(host.canLimitWakeLock(UID)); assertTrue(host.foregroundChange(UID) > generation);
         long active = host.foregroundChange(UID);
         host.playback(Set.of());
-        assertTrue(host.foregroundChange(UID) > active); assertTrue(host.canReclaim(UID));
+        assertTrue(host.foregroundChange(UID) > active); assertTrue(host.canLimitWakeLock(UID));
         active = host.foregroundChange(UID);
-        host.gps(Set.of(UID)); assertFalse(host.canReclaim(UID));
+        host.gps(Set.of(UID)); assertFalse(host.canLimitWakeLock(UID));
         host.gps(Set.of());
-        assertTrue(host.foregroundChange(UID) > active); assertTrue(host.canReclaim(UID));
-    }
-
-    public static final class NativeProcess {
-        public final ApplicationInfo info = new ApplicationInfo();
-        public int uid = UID, cpuWork, implicitWork, kills;
-        public String processName = "example.app:worker";
-        public int adj() { return 950; }
-        public int pid() { return 1234; }
-        public long sequence() { return 1; }
-        public Object thread() { return this; }
-        public int direct() { return cpuWork; }
-        public int implicit() { return implicitWork; }
-        public void kill(String reason, String detail, int code, int subcode, Object anr, boolean noisy, boolean group) { kills++; }
-    }
-    public static final class Manager { public final Object processLock = new Object(); }
-
-    @Test public void oldTrimTimerCannotEndAProcessAfterWorkAndANewBackgroundDelay() throws Exception {
-        var process = new NativeProcess();
-        process.info.uid = UID; process.info.packageName = "example.app"; process.info.processName = "example.app";
-        var rule = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.STRICT, null,
-            Map.of(process.processName, BackgroundPolicy.Action.TRIM), true, false, false);
-        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        Constructor<?> state = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
-        state.setAccessible(true);
-        field(host, "state", state.newInstance(new BackgroundPolicy.Settings(true, Map.of("example.app", rule)),
-            Map.of(UID, "example.app"), Map.of()));
-        field(host, "manager", new Manager());
-        Set<String> observed = java.util.concurrent.ConcurrentHashMap.newKeySet(); observed.add(process.processName);
-        field(host, "reportedProcesses", new java.util.concurrent.ConcurrentHashMap<>(Map.of("example.app", observed)));
-        Class<?> unsafe = Class.forName("sun.misc.Unsafe"); Field singleton = unsafe.getDeclaredField("theUnsafe"); singleton.setAccessible(true);
-        Object access = unsafe.getMethod("allocateInstance", Class.class).invoke(singleton.get(null), BackgroundProcessAccess.class);
-        ReflectionHelpers.setField(access, "host", host); ReflectionHelpers.setField(access, "process", NativeProcess.class);
-        ReflectionHelpers.setField(access, "appInfo", NativeProcess.class.getField("info"));
-        ReflectionHelpers.setField(access, "realUid", NativeProcess.class.getField("uid"));
-        ReflectionHelpers.setField(access, "name", NativeProcess.class.getField("processName"));
-        ReflectionHelpers.setField(access, "processLock", Manager.class.getField("processLock"));
-        for (String[] method : new String[][]{{"getAdj","adj"},{"getPid","pid"},{"getStartSequence","sequence"},{"getThread","thread"}})
-            ReflectionHelpers.setField(access, method[0], NativeProcess.class.getMethod(method[1]));
-        ReflectionHelpers.setField(access, "kill", NativeProcess.class.getMethod("kill", String.class, String.class, int.class, int.class, Object.class, boolean.class, boolean.class));
-        ReflectionHelpers.setField(access, "pendingTrim", new java.util.WeakHashMap<>());
-        ReflectionHelpers.setField(access, "reclaimCandidates", new java.util.WeakHashMap<>());
-        Class<?> work = Class.forName(BackgroundProcessAccess.class.getName() + "$WorkAccess");
-        Constructor<?> workConstructor = work.getDeclaredConstructor(java.lang.reflect.Method.class, java.lang.reflect.Method.class); workConstructor.setAccessible(true);
-        ReflectionHelpers.setField(access, "nativeWork", workConstructor.newInstance(NativeProcess.class.getMethod("direct"), NativeProcess.class.getMethod("implicit")));
-        var apply = BackgroundProcessAccess.class.getDeclaredMethod("apply", Object.class); apply.setAccessible(true);
-        var clock = Shadows.shadowOf(host.worker.getLooper());
-        apply.invoke(access, process); clock.idleFor(Duration.ofSeconds(2));
-        process.implicitWork = 1; apply.invoke(access, process); // A bound client starts real native work.
-        clock.idleFor(Duration.ofSeconds(1)); process.implicitWork = 0; apply.invoke(access, process);
-        clock.idleFor(Duration.ofSeconds(2)); assertEquals(0, process.kills); // Old deadline at t=5s.
-        clock.idleFor(Duration.ofSeconds(3)); assertEquals(1, process.kills); // Fresh delay completes at t=8s.
+        assertTrue(host.foregroundChange(UID) > active); assertTrue(host.canLimitWakeLock(UID));
     }
 }

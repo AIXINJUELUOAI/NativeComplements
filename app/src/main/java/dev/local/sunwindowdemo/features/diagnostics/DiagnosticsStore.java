@@ -8,6 +8,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.AtomicFile;
 import dev.local.sunwindowdemo.BuildConfig;
+import dev.local.sunwindowdemo.features.background.BackgroundLaunchLog;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -197,7 +198,13 @@ public final class DiagnosticsStore {
     /** IO only; refuse to race the active capture or an export. */
     public static synchronized void clear() {
         if (busy() || exporting) throw new IllegalStateException("Stop recording/export before deleting");
-        try { load(); if (application != null) deleteFiles(); }
+        try {
+            load();
+            if (application != null) {
+                deleteFiles();
+                BackgroundLaunchLog.clear(application);
+            }
+        }
         catch (IOException failure) { throw new IllegalStateException("Cannot delete local recording", failure); }
         BUFFER.clear(); SEEN.clear(); testEvents = false; bytes = 0;
         startedWall = startedElapsed = stoppedWall = elapsedMs = 0;
@@ -214,29 +221,45 @@ public final class DiagnosticsStore {
     }
     /** IO only; only a user-selected SAF URI, no upload. Lock prevents concurrent delete/start. */
     public static void export(Context context, Uri destination) throws IOException {
+        export(context, destination, false);
+    }
+
+    public static void exportLaunches(Context context, Uri destination) throws IOException {
+        export(context, destination, true);
+    }
+
+    private static void export(Context context, Uri destination, boolean launchesOnly) throws IOException {
         if (!"content".equals(destination.getScheme())) throw new IOException("SAF document required");
+        final String launches = BackgroundLaunchLog.snapshot(context);
         final String info, events;
         final File raw, errors;
         synchronized (DiagnosticsStore.class) {
             if (exporting) throw new IOException("Export already in progress");
-            info = exportInfo(); events = BUFFER.snapshot(now());
-            raw = file("logcat.txt"); errors = file("errors.txt"); exporting = true;
+            load(); expire();
+            if (!launchesOnly && busy()) throw new IOException("Stop recording before export");
+            boolean manual = !launchesOnly && startedWall > 0;
+            if (!manual && launches.isEmpty()) throw new IOException("No retained diagnostics");
+            info = manual ? exportInfo() : null;
+            events = manual ? BUFFER.snapshot(now()) : null;
+            raw = manual ? file("logcat.txt") : null;
+            errors = manual ? file("errors.txt") : null;
+            exporting = true;
         }
         try {
             OutputStream output = context.getContentResolver().openOutputStream(destination, "wt");
             if (output == null) throw new IOException("Cannot open document");
             try (ZipOutputStream zip = new ZipOutputStream(output)) {
-                entry(zip, "scope-and-state.txt", info);
-                fileEntry(zip, "system-logcat.txt", raw);
-                fileEntry(zip, "capture-errors.txt", errors);
-                entry(zip, "module-events.tsv", "elapsed_ms\tsource\tevent\texception\n" + events);
+                if (info != null) {
+                    entry(zip, "scope-and-state.txt", info);
+                    fileEntry(zip, "system-logcat.txt", raw);
+                    fileEntry(zip, "capture-errors.txt", errors);
+                    entry(zip, "module-events.tsv", "elapsed_ms\tsource\tevent\texception\n" + events);
+                }
+                if (!launches.isEmpty()) entry(zip, "background-launches.tsv", BackgroundLaunchLog.HEADER + launches + "\n");
             }
         } finally { synchronized (DiagnosticsStore.class) { exporting = false; } }
     }
-    private static String exportInfo() throws IOException {
-        load(); expire();
-        if (busy()) throw new IOException("Stop recording before export");
-        if (startedWall <= 0) throw new IOException("No retained recording");
+    private static String exportInfo() {
         StringBuilder info = new StringBuilder("Manual root logcat, all buffers readable by this device's logcat. No tag/priority filtering.\n")
                 .append("Since the requested start timestamp only; not all history, kernel or LSPosed logs.\n")
                 .append("ROM/SELinux/logd access, buffer availability and dropped messages limit actual coverage.\n")

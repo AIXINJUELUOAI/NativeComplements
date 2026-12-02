@@ -1,8 +1,10 @@
 package dev.local.sunwindowdemo.features.background;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.os.Process;
 import android.os.Bundle;
 import java.util.Collections;
 import java.util.List;
@@ -46,81 +48,143 @@ public final class BackgroundPolicyTest {
 
 
 
-    @Test public void lowMemoryTrimIsAChildProcessOptIn() {
-        Context context = RuntimeEnvironment.getApplication();
-        String child = DOUYIN + ":miniappX";
-        String push = DOUYIN + ":pushserver";
-        BackgroundStore.keepActive(context, DOUYIN, true);
-        BackgroundStore.process(context, DOUYIN, child, Action.RECLAIM);
-        BackgroundStore.process(context, DOUYIN, push, Action.ALLOW);
-        BackgroundStore.process(context, DOUYIN, DOUYIN, Action.RECLAIM);
-        AppRule rule = BackgroundStore.settings(context).rule(DOUYIN);
-        assertEquals(Action.RECLAIM, action(rule, DOUYIN, child, DOUYIN));
-        assertEquals(Action.ALLOW, action(rule, DOUYIN, DOUYIN, DOUYIN));
-        assertEquals(Action.ALLOW, action(rule, DOUYIN, push, DOUYIN));
-        assertEquals(Action.FREEZE, action(rule, DOUYIN, DOUYIN + ":other", DOUYIN));
-        assertThrows(IllegalArgumentException.class, () -> BackgroundStore.batch(context, DOUYIN, Action.RECLAIM));
-    }
-
-    @Test public void lowMemoryRoundDebouncesStopsAndRearms() {
-        long gib = 1024 * 1024;
-        long low = gib / 2;
-        BackgroundMemoryPressure pressure = new BackgroundMemoryPressure();
-        assertFalse(pressure.shouldTrim(0, low));
-        assertFalse(pressure.shouldTrim(1000, gib));
-        assertFalse(pressure.shouldTrim(2000, low));
-        assertFalse(pressure.shouldTrim(4999, low));
-        assertTrue(pressure.shouldTrim(5000, low));
-        pressure.trimmed(low);
-        assertTrue(pressure.shouldTrim(6000, 2 * gib));
-        pressure.trimmed(2 * gib);
-        assertFalse(pressure.shouldTrim(7000, 3 * gib));
-        assertFalse(pressure.shouldTrim(8000, low));
-        assertTrue(pressure.shouldTrim(11000, low));
-        pressure.trimmed(low);
-        assertFalse(pressure.shouldTrim(12000, low));
-        assertFalse(pressure.shouldTrim(16000, low));
-        assertFalse(pressure.shouldTrim(17000, gib));
-        assertFalse(pressure.shouldTrim(18000, low));
-        assertTrue(pressure.shouldTrim(21000, low));
-        pressure.trimmed(low);
-        assertFalse(pressure.shouldTrim(22000, -1));
-        assertFalse(pressure.shouldTrim(23000, low + 1));
-    }
-
-    @Test public void pressureRoundScalesDownForSmallerMemoryAndUsesBoundedRecoveryTarget() {
-        long gib = 1024 * 1024;
-        BackgroundMemoryPressure pressure = new BackgroundMemoryPressure(8 * gib);
-        assertFalse(pressure.shouldTrim(0, 3 * gib / 4));
-        assertFalse(pressure.shouldTrim(1000, gib / 4));
-        assertTrue(pressure.shouldTrim(4000, gib / 4));
-        pressure.trimmed(gib / 4);
-        assertFalse(pressure.shouldTrim(5000, gib));
-        BackgroundMemoryPressure large = new BackgroundMemoryPressure(32 * gib);
-        assertFalse(large.shouldTrim(0, 2 * gib));
-        assertFalse(large.shouldTrim(1000, gib / 2));
-        assertTrue(large.shouldTrim(4000, gib / 2));
-    }
-
-    @Test public void lowMemoryRoundStopsAfterFourTrimsEvenIfMemoryImproves() {
-        BackgroundMemoryPressure pressure = new BackgroundMemoryPressure();
-        assertFalse(pressure.shouldTrim(0, 512_000));
-        for (int i = 0; i < 4; i++) {
-            long available = 512_000 + i * 10_000;
-            assertTrue(pressure.shouldTrim(3000 + i * 1000, available));
-            pressure.trimmed(available);
+    @Test public void permanentDeviceIdleExemptionOnlyChangesInheritedSmartBehavior() {
+        Bundle saved = new Bundle();
+        saved.putString("rules", """
+            {"example.smart":{"processes":{"example.smart:worker":"FREEZE"}},
+             "example.batch":{"batch":"FREEZE"}, "example.restricted":{"mode":"DENY"},
+             "example.system":{"mode":"ALLOW"}}
+            """);
+        var settings = BackgroundStore.settings(saved);
+        String smart = "example.smart";
+        assertTrue(inheritsSmart(settings.rule(smart), smart));
+        assertEquals(Action.ALLOW, action(settings.rule(smart), smart, smart, smart, true));
+        assertEquals(Action.FREEZE, action(settings.rule(smart), smart, smart, smart, false));
+        assertFalse(inheritsSmart(settings.rule(smart), smart + ":worker"));
+        assertEquals(Action.FREEZE, action(settings.rule(smart), smart, smart + ":worker", smart, true));
+        for (String pkg : List.of("example.batch", "example.restricted")) {
+            assertFalse(inheritsSmart(settings.rule(pkg), pkg));
+            assertEquals(Action.FREEZE, action(settings.rule(pkg), pkg, pkg, pkg, true));
         }
-        assertFalse(pressure.shouldTrim(7000, 552_000));
-        assertFalse(pressure.shouldTrim(10000, 582_000));
+        String allow = "example.system";
+        assertFalse(inheritsSmart(settings.rule(allow), allow));
+        assertNull(action(settings.rule(allow), allow, allow, allow, true));
+    }
+
+    @Test public void oldKillingRulesMigrateWithoutAddingAKillOrChangingExplicitAllow() {
+        Bundle saved = new Bundle();
+        saved.putString("rules", """
+            {"example.app":{"mode":"SYSTEM","processes":{
+              "example.app:formerReclaim":"RECLAIM", "example.app:formerTrim":"TRIM",
+              "example.app:push":"ALLOW", "example.app":"RECLAIM"}}}
+            """);
+        var rule = BackgroundStore.settings(saved).rule("example.app");
+        assertEquals(Mode.ALLOW, rule.mode());
+        assertEquals(Map.of("example.app:formerReclaim", Action.FREEZE, "example.app:push", Action.ALLOW), rule.actions());
+    }
+
+    @Test public void autostartRequiresExplicitBooleanOptIn() {
+        Context context = RuntimeEnvironment.getApplication();
+        BackgroundStore.prefs(context).edit().putString("rules", """
+            {"com.tencent.mobileqq":{"restrict_boot":false},"example.malformed":{"autostart":"true"}}
+            """).commit();
+        assertFalse(BackgroundStore.settings(context).rule(QQ).autostart());
+        assertFalse(BackgroundStore.settings(context).rule(DOUYIN).autostart());
+        assertFalse(BackgroundStore.settings(context).rule("example.malformed").autostart());
+        BackgroundStore.enabled(context, true);
+        assertFalse(BackgroundStore.settings(context).autostartEnabled());
+        assertFalse(BackgroundStore.settings(context).managesAutostart());
+        BackgroundStore.autostart(context, QQ, true);
+        BackgroundStore.autostartEnabled(context, true);
+        var settings = BackgroundStore.settings(BackgroundStore.read(context));
+        assertTrue(settings.managesAutostart());
+        assertTrue(settings.rule(QQ).autostart());
+        assertFalse(settings.rule(DOUYIN).autostart());
+        BackgroundStore.autostartEnabled(context, false);
+        assertFalse(BackgroundStore.settings(context).managesAutostart());
+        assertTrue(BackgroundStore.settings(context).rule(QQ).autostart());
+        BackgroundStore.autostart(context, QQ, false);
+        assertFalse(BackgroundStore.settings(context).rule(QQ).autostart());
+    }
+
+    @Test public void retiredBindingSettingDoesNotChangeAutostart() {
+        Bundle config = new Bundle();
+        config.putString("rules", """
+            {"example.restricted":{"autostart":true,"restrict_background_bind":true},
+             "example.legacy":{"restrict_background_bind":true}}
+            """);
+        var settings = BackgroundStore.settings(config);
+        assertTrue(settings.rule("example.restricted").autostart());
+        assertFalse(settings.rule("example.legacy").autostart());
+    }
+
+    @Test public void onlyUnambiguousRecurringSyncEntersSystemColdGate() {
+        Bundle extras = new Bundle();
+        assertTrue(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, false, extras));
+        assertTrue(BackgroundBindAccess.systemColdBind("SYNC_PERIODIC", "android.permission.BIND_SYNC_ADAPTER", true, 0x15, 0));
+        assertFalse(BackgroundBindAccess.systemColdBind("SYNC_PROBE", null, true, 0x15, 0));
+        assertFalse(BackgroundBindAccess.periodicSync(false, -8, 0, -1, 0, 0, false, extras));
+        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 1, 0, false, extras));
+        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, true, extras));
+        extras.putBoolean("force", true);
+        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, false, extras));
+    }
+
+    @Test public void verifiedSystemBindingsExcludeUserInitiatedAndSystemRoleServices() {
+        long ordinary = android.content.Context.BIND_AUTO_CREATE;
+        long job = ordinary | android.content.Context.BIND_NOT_FOREGROUND
+            | android.content.Context.BIND_NOT_PERCEPTIBLE | 0x8000;
+        int background = Intent.FLAG_FROM_BACKGROUND;
+        String permission = "android.permission.BIND_JOB_SERVICE";
+        assertEquals("JOB", BackgroundBindAccess.serviceRoute(false, permission, null));
+        assertTrue(BackgroundBindAccess.systemColdBind("JOB", permission, true, job, background));
+        assertFalse(BackgroundBindAccess.systemColdBind("JOB", permission, true, job | 0x10000, background));
+        assertFalse(BackgroundBindAccess.systemColdBind("JOB", permission, false, job, background));
+        assertFalse(BackgroundBindAccess.systemColdBind("JOB", permission, true, job, 0));
+        assertTrue(BackgroundBindAccess.systemColdBind("BOUND_SERVICE", null, true, ordinary, background));
+        assertFalse(BackgroundBindAccess.systemColdBind("BOUND_SERVICE", "example.permission", true, ordinary, background));
+        assertEquals("ACCOUNT", BackgroundBindAccess.serviceRoute(false, null, "android.accounts.AccountAuthenticator"));
+        assertFalse(BackgroundBindAccess.systemColdBind("ACCOUNT", null, true, ordinary, background));
+        assertFalse(BackgroundBindAccess.systemColdBind("SYNC", null, true, ordinary, background));
+    }
+
+    @Test public void accountDiagnosticsUseExactComponentsAndDoNotEnableColdDenial() {
+        String action = "android.accounts.AccountAuthenticator";
+        var idlefish = ComponentName.unflattenFromString("com.taobao.idlefish/.alive.PushAliveAccountService");
+        var taobao = ComponentName.unflattenFromString("com.taobao.taobao/com.taobao.alv.account.AuthService");
+        assertTrue(BackgroundBindAccess.accountProbeTarget(action, idlefish));
+        assertTrue(BackgroundBindAccess.accountProbeTarget(action, taobao));
+        assertFalse(BackgroundBindAccess.accountProbeTarget(action, new ComponentName("me.ele", taobao.getClassName())));
+        assertFalse(BackgroundBindAccess.accountProbeTarget("other.action", taobao));
+        assertFalse(BackgroundBindAccess.accountProbeTarget(action, null));
+        assertEquals("ACCOUNT_FEATURES", BackgroundBindAccess.accountRoute("getAccountByTypeAndFeatures"));
+        assertEquals("ACCOUNT_LOGIN", BackgroundBindAccess.accountRoute("addAccountAsUser"));
+        assertEquals("ACCOUNT_UNKNOWN", BackgroundBindAccess.accountRoute(null));
+        assertFalse(BackgroundBindAccess.systemColdBind("ACCOUNT", "android.permission.BIND_ACCOUNT_AUTHENTICATOR",
+            true, Context.BIND_AUTO_CREATE, Intent.FLAG_FROM_BACKGROUND));
+    }
+
+    @Test public void bootWhitelistOnlyInterceptsOwnerSystemServerBootDelivery() {
+        Intent boot = new Intent(Intent.ACTION_BOOT_COMPLETED);
+        int system = Process.SYSTEM_UID;
+        assertTrue(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, null, null));
+        assertTrue(BackgroundBootAccess.isOwnerBoot(new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED), 0, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(new Intent(boot).setPackage("example.app"), 0, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 10, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, -1, 123, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, 10123, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, "some.app", null));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, null, new Object()));
+        assertFalse(BackgroundBootAccess.isOwnerBoot(new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), 0, system, 123, 123, null, null));
     }
 
     @Test public void bulkAppliesToFutureProcessesAndSingleOverridesStayEditable() {
         Context context = RuntimeEnvironment.getApplication();
         assertFalse(BackgroundStore.settings(context).enabled());
         AppRule initial = BackgroundStore.settings(context).rule(QQ);
-        assertEquals(Mode.STRICT, initial.mode());
-        assertEquals(Action.FREEZE, action(initial, QQ, PUSH, QQ));
-        BackgroundStore.mode(context, QQ, Mode.DEFAULT);
+        assertEquals(Mode.SMART, initial.mode());
+        assertEquals(Action.ALLOW, action(initial, QQ, PUSH, QQ));
+        BackgroundStore.mode(context, QQ, Mode.SMART);
 
         BackgroundStore.batch(context, QQ, Action.FREEZE);
         AppRule frozen = BackgroundStore.settings(context).rule(QQ);
@@ -135,7 +199,7 @@ public final class BackgroundPolicyTest {
 
         BackgroundStore.batch(context, QQ, null);
         assertEquals(Action.ALLOW, action(BackgroundStore.settings(context).rule(QQ), QQ, PUSH, QQ));
-        BackgroundStore.mode(context, QQ, Mode.STRICT);
+        BackgroundStore.mode(context, QQ, Mode.DENY);
         assertEquals(Action.FREEZE, action(BackgroundStore.settings(context).rule(QQ), QQ, PUSH, QQ));
     }
 
@@ -153,9 +217,9 @@ public final class BackgroundPolicyTest {
         assertTrue(upgraded.enabled());
         assertEquals(Action.FREEZE, action(upgraded.rule("legacy.app"), "legacy.app", "legacy.app:one", "legacy.app"));
         assertNull(action(upgraded.rule("legacy.app"), "legacy.app", "legacy.app:two", "legacy.app"));
-        assertEquals(Mode.STRICT, upgraded.rule("override.only").mode());
+        assertEquals(Mode.SMART, upgraded.rule("override.only").mode());
         assertEquals(Action.ALLOW, action(upgraded.rule("override.only"), "override.only", "override.only:push", "override.only"));
-        assertEquals(Mode.STRICT, upgraded.rule("new.app").mode());
+        assertEquals(Mode.SMART, upgraded.rule("new.app").mode());
         assertEquals(5000, BackgroundProcessAccess.FREEZE_DELAY_MS);
 
         Context context = RuntimeEnvironment.getApplication();
@@ -176,9 +240,6 @@ public final class BackgroundPolicyTest {
         app.uid += 100000;
         assertFalse(BackgroundStore.eligible(app));
 
-        AppRule custom = new AppRule(Mode.DEFAULT, null, Map.of(QQ, Action.TRIM, PUSH, Action.TRIM), true, false, false);
-        assertEquals(Action.ALLOW, action(custom, QQ, QQ, QQ));
-        assertEquals(Action.TRIM, action(custom, QQ, PUSH, QQ));
     }
 
     @Test public void keepActiveAllowsMainByDefaultAndPreservesExplicitProcessActions() {
@@ -213,30 +274,34 @@ public final class BackgroundPolicyTest {
         assertEquals(Action.FREEZE, action(retained, QQ, PUSH, QQ));
     }
 
-    @Test public void backgroundProtectionRetainsOnlyMainCachedRankAndDoesNotChangeFreezing() {
+    @Test public void perProcessRetentionPreservesLegacyDefaultProcessAndDoesNotChangeFreezing() {
         Context context = RuntimeEnvironment.getApplication();
-        String pkg = "user.protected.app";
-        AppRule old = BackgroundStore.settings(context).rule(pkg);
-        assertFalse(old.protectBackground());
-        assertEquals(999, backgroundAdj(old, pkg, pkg, 999));
-        BackgroundStore.protectBackground(context, pkg, true);
+        String pkg = "user.protected.app", main = pkg + ":ui", worker = pkg + ":worker";
+        assertFalse(BackgroundStore.settings(context).rule(pkg).protectsProcess(main, main));
+        BackgroundStore.prefs(context).edit().putString("rules", "{\"user.protected.app\":{\"protect_background\":true}}").commit();
+        AppRule legacy = BackgroundStore.settings(BackgroundStore.read(context)).rule(pkg);
+        assertEquals(900, backgroundAdj(legacy, main, main, 999));
+        assertEquals(999, backgroundAdj(legacy, worker, main, 999));
+        assertEquals(999, backgroundAdj(legacy, pkg, main, 999));
+        BackgroundStore.protectProcess(context, pkg, worker, main, true);
         AppRule rule = BackgroundStore.settings(BackgroundStore.read(context)).rule(pkg);
-        assertTrue(rule.protectBackground());
+        assertEquals(Set.of(main, worker), rule.retainedProcesses());
         assertFalse(rule.keepActive());
-        assertEquals(Action.FREEZE, action(rule, pkg, pkg, pkg));
-        assertTrue(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.FREEZE, false,
-            backgroundAdj(rule, pkg, pkg, 999)));
-        assertEquals(900, backgroundAdj(rule, pkg, pkg, 999));
-        assertEquals(900, backgroundAdj(rule, pkg, pkg, 900));
-        assertEquals(999, backgroundAdj(rule, pkg + ":worker", pkg, 999));
+        assertEquals(Action.FREEZE, action(rule, pkg, worker, main));
+        assertEquals(900, backgroundAdj(rule, worker, main, 999));
+        assertEquals(900, backgroundAdj(rule, main, main, 900));
         for (int adj : new int[]{-1000, 0, 200, 500, 850, 899, 1000, 1001})
-            assertEquals(adj, backgroundAdj(rule, pkg, pkg, adj));
-        BackgroundStore.mode(context, pkg, Mode.SYSTEM);
+            assertEquals(adj, backgroundAdj(rule, worker, main, adj));
+        BackgroundStore.mode(context, pkg, Mode.ALLOW);
+        BackgroundStore.batch(context, pkg, null);
         rule = BackgroundStore.settings(context).rule(pkg);
-        assertNull(action(rule, pkg, pkg, pkg));
-        assertEquals(900, backgroundAdj(rule, pkg, pkg, 950));
-        BackgroundStore.protectBackground(context, pkg, false);
-        assertEquals(950, backgroundAdj(BackgroundStore.settings(context).rule(pkg), pkg, pkg, 950));
+        assertNull(action(rule, pkg, worker, main));
+        assertEquals(900, backgroundAdj(rule, worker, main, 950));
+        BackgroundStore.protectProcess(context, pkg, main, main, false);
+        BackgroundStore.protectProcess(context, pkg, worker, main, false);
+        rule = BackgroundStore.settings(BackgroundStore.read(context)).rule(pkg);
+        assertEquals(950, backgroundAdj(rule, main, main, 950)); // never resurrect the old main flag
+        assertEquals(950, backgroundAdj(rule, worker, main, 950));
     }
 
     @Test public void observerKeepsResidentSwapAndMissingValuesSeparate() {
@@ -248,9 +313,10 @@ public final class BackgroundPolicyTest {
         assertEquals(-1, BackgroundObserver.parseStatus(List.of("VmRSS:\t0 kB")).swapKiB());
     }
 
-    @Test public void douyinPlaybackOverrideOnlyAppliesInStrictAndKeepsProcessOverrides() {
+    @Test public void douyinPlaybackOverrideOnlyAppliesInDenyAndKeepsProcessOverrides() {
         Context context = RuntimeEnvironment.getApplication();
-        assertFalse(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
+        assertTrue(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
+        BackgroundStore.mode(context, DOUYIN, Mode.DENY);
         assertTrue(BackgroundStore.settings(context).rule(QQ).playbackProtected());
         BackgroundStore.batch(context, DOUYIN, Action.FREEZE);
         assertFalse(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
@@ -261,11 +327,11 @@ public final class BackgroundPolicyTest {
         assertEquals(Action.ALLOW, action(rule, DOUYIN, DOUYIN + ":push", DOUYIN));
         assertEquals(Action.FREEZE, action(rule, DOUYIN, DOUYIN, DOUYIN));
         BackgroundStore.protectPlayback(context, DOUYIN, false);
-        BackgroundStore.mode(context, DOUYIN, Mode.DEFAULT);
+        BackgroundStore.mode(context, DOUYIN, Mode.SMART);
         assertTrue(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
-        BackgroundStore.mode(context, DOUYIN, Mode.SYSTEM);
+        BackgroundStore.mode(context, DOUYIN, Mode.ALLOW);
         assertTrue(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
-        BackgroundStore.mode(context, DOUYIN, Mode.STRICT);
+        BackgroundStore.mode(context, DOUYIN, Mode.DENY);
         assertFalse(BackgroundStore.settings(context).rule(DOUYIN).playbackProtected());
     }
 
@@ -275,15 +341,6 @@ public final class BackgroundPolicyTest {
         assertEquals(123456L, paused.start());
         assertTrue(paused.stopped());
         assertFalse(BackgroundFreezerAccess.parseStat("42 (name) S" + tail).stopped());
-    }
-
-    @Test public void strictTimingIncludesNonCachedProcessesWithoutOverridingProtection() {
-        assertTrue(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.FREEZE, false, 700));
-        assertFalse(BackgroundProcessAccess.usesStrictTiming(Mode.DEFAULT, Action.FREEZE, false, 700));
-        assertFalse(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.ALLOW, false, 700));
-        assertFalse(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.TRIM, false, 700));
-        assertFalse(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.FREEZE, true, 700));
-        assertFalse(BackgroundProcessAccess.usesStrictTiming(Mode.STRICT, Action.FREEZE, false, -1));
     }
 
     @Test public void staleMixerTracksRequireKnownOwnersAndIgnoreHistoricalEvents() {

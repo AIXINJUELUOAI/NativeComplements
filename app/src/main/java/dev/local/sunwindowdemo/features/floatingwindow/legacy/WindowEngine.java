@@ -64,7 +64,9 @@ final class WindowEngine {
     void audioWindowHooksReady(){audioWindowHooksReady=true;}
     private void revokeAudioContinuation(){if(audioContinuation!=null)audioContinuation.clear();}
     private boolean continuationReady;
+    private volatile boolean passiveHiddenReady;
     void continuationReady(){continuationReady=true;}
+    void passiveHiddenReady(){passiveHiddenReady=true;}
     record ShareLaunch(Object request,ActivityOptions options,IBinder lease,Object sourceTask,boolean nativeFullscreen,
             java.util.Map<Object,Rect> boundsHistory) {
         ShareLaunch(Object request,ActivityOptions options,IBinder lease,Object sourceTask,boolean nativeFullscreen){
@@ -460,7 +462,7 @@ final class WindowEngine {
         Object task, parent;
         int taskId, userId, mode, logicalShort, topState;
         int uid=-1;
-        boolean miniLarge,edgeHidden,geometryDirty,refreshingGeometry,resizing;
+        boolean miniLarge,edgeHidden,passiveHidden,geometryDirty,refreshingGeometry,resizing;
         final ResizeNavigation resizeNavigation=new ResizeNavigation();
         int edgeSide;
         float placementMargin;
@@ -1092,13 +1094,57 @@ final class WindowEngine {
         for(Session s:sessions)if(pkg.equals(s.pkg)&&!s.restoring)return false;
         return true;
     }
+    /** Let Android add its own share sheet to the verified source task. Never inject a destination. */
+    private boolean nativeShareInSource(Object request,Object source,ActivityOptions options,int realCallingUid){
+        try{
+            Session owner=active;
+            if(source==null||owner==null||!ShareWindow.shareChooserIntent((Intent)a.field(request,"intent"))
+                ||owner.uid!=realCallingUid||owner.uid!=a.integer(source,"getUid")
+                ||!owner.pkg.equals(a.field(source,"packageName"))
+                ||!WindowPolicy.sameWindowCaller((Integer)a.field(request,"launchedFromUid"),realCallingUid,owner.uid,
+                    (String)a.field(request,"launchedFromPackage"),owner.pkg)
+                ||owner.restoring||owner.closing||owner.fullTransition||owner.transitioning||owner.entering||owner.returning
+                ||owner.parked||owner.prioritySuspended||owner.screenSuspended||!"normal".equals(owner.frame)
+                ||pendingStart!=null||recovering||!uiReady||owner.lease==null||owner.lease!=uiLease||!owner.lease.isBinderAlive()
+                ||screenBlocked())return false;
+            Object task=owner.task;
+            if(task==null||a.call(source,"getTask")!=task||find(owner.taskId)!=task||!a.bool(task,"isAttached")
+                ||!a.bool(task,"isLeafTask")||!a.bool(task,"isVisibleRequested")||a.integer(task,"getWindowingMode")!=5
+                ||a.call(task,"topRunningActivity")!=source||(Boolean)a.field(source,"finishing")
+                ||!a.bool(source,"attachedToProcess")||!a.bool(source,"inFreeformWindowingMode"))return false;
+            Object display=a.call(task,"getDisplayContent"),requestDisplay=a.call(request,"getDisplayContent");
+            int user=(Integer)a.field(a.field(wms,"mPolicy"),"mCurrentUserId");
+            if(owner.userId!=user||owner.uid/100000!=user||a.integer(request,"getUid")/100000!=user
+                ||(Integer)a.field(task,"mUserId")!=user||display==null||display!=a.call(root,"getDefaultDisplay")
+                ||(Integer)a.field(display,"mDisplayId")!=0||(requestDisplay!=null&&requestDisplay!=display))return false;
+            Object chooser=a.call(a.field(request,"mTaskSupervisor"),"getSystemChooserActivity");
+            if(!(chooser instanceof ComponentName)||!chooser.equals(a.field(request,"mActivityComponent")))return false;
+            var info=(android.content.pm.ActivityInfo)a.field(request,"info");
+            int mode=(Integer)a.field(request,"launchMode");
+            var sourceInfo=(android.content.pm.ActivityInfo)a.field(source,"info");
+            if((mode!=0&&mode!=1)||(Integer)a.field(source,"launchMode")==3
+                ||info.documentLaunchMode==android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_ALWAYS
+                ||info.documentLaunchMode==android.content.pm.ActivityInfo.DOCUMENT_LAUNCH_INTO_EXISTING
+                ||!java.util.Objects.equals(info.requiredDisplayCategory,sourceInfo.requiredDisplayCategory))return false;
+            if(options!=null){
+                int windowMode=(Integer)a.call(options,"getLaunchWindowingMode");
+                if((windowMode!=0&&windowMode!=5)||options.getLaunchBounds()!=null||ShareWindow.explicitTask(options)
+                    ||(Integer)a.call(options,"getLaunchDisplayId")!=-1||(Integer)a.call(options,"getCallerDisplayId")!=-1
+                    ||a.call(options,"getLaunchTaskDisplayArea")!=null||(Integer)a.call(options,"getLaunchTaskDisplayAreaFeatureId")!=-1)return false;
+            }
+            return priorityState(owner)==0;
+        }catch(Exception|LinkageError unknown){return false;}
+    }
     ShareLaunch prepareInstaller(Object request,Object source,ActivityOptions options,int realCallingUid)throws Exception{
         if(lock==null||context==null||request==null)return null;
         synchronized(lock){
-            // Resolver/chooser is a native interaction, not a managed app window. Do not let
-            // it inherit mode 5; its eventual real target goes through the ordinary share path.
-            if(!nativeWindowRequest(request)&&!(Boolean)a.call(request,"isResolverOrDelegateActivity")
-                &&!excludedNewWindow((String)a.field(request,"packageName")))return null;
+            // Keep other system interactions fullscreen; only a verified share sheet may
+            // use the platform's existing same-task freeform path.
+            if(!nativeWindowRequest(request)){
+                if(a.bool(request,"isResolverOrDelegateActivity")){
+                    if(nativeShareInSource(request,source,options,realCallingUid))return null;
+                }else if(!excludedNewWindow((String)a.field(request,"packageName")))return null;
+            }
             source=launchSource(request,source,realCallingUid);
             Object task=source==null?null:a.call(source,"getTask");Session owner=sessionFor(task);
             if(owner==null||owner.restoring||owner.closing||recovering||screenBlocked()
@@ -1697,7 +1743,7 @@ final class WindowEngine {
             a.opacity(previous.task,0);
         }
         next.parked=false;next.closing=false;next.returning=false;next.backRequested=false;next.backComplete=false;
-        next.frame="normal";next.edgeHidden=false;next.edgeBarDragging=false;
+        next.frame="normal";next.edgeHidden=false;next.passiveHidden=false;next.edgeBarDragging=false;
         next.animationRev++;next.entering=true;next.entryStarted=false;next.entryFade=true;
         next.transitioning=true;next.fullTransition=false;next.presented=false;next.opacity=0;next.barAlpha=0;
         active=next;
@@ -1991,7 +2037,7 @@ final class WindowEngine {
                 Geometry.Placement destination=moved.placement();
                 if("EDGE_DOCK".equals(op)){
                     if(moved.hiddenSide()!=0){hideMini(s,p,moved.hiddenSide(),destination.y(),safe,margin);return;}
-                    s.edgeHidden=false;s.miniPlacement=destination;animate(s,p,destination,false,0,0);return;
+                    showEdgeTask(s);s.miniPlacement=destination;animate(s,p,destination,false,0,0);return;
                 }
                 s.placement=destination;
             }
@@ -2181,7 +2227,7 @@ final class WindowEngine {
         if(displaced!=null)finishGroup(displaced,false,"替换"+("mini".equals(target)?"迷你窗":"默认窗"));
         float startBar="mini".equals(s.frame)?0:s.barAlpha;
         if("mini".equals(s.frame)&&!s.edgeHidden)s.miniPlacement=s.placement;
-        s.edgeHidden=false;s.frame=target;s.animationRev++;s.fullTransition=false;s.radiusFactor=1;
+        showEdgeTask(s);s.frame=target;s.animationRev++;s.fullTransition=false;s.radiusFactor=1;
         Geometry.Placement start=s.placement;
         if(start==null){refresh(s);report("STATE");return;}
         Rect safe=new Rect();
@@ -2208,7 +2254,7 @@ final class WindowEngine {
     private void restoreMini(Session s)throws Exception{
         Geometry.Placement end=s.miniPlacement;
         if(end==null)return;
-        s.animationRev++;s.edgeHidden=false;
+        s.animationRev++;showEdgeTask(s);
         animate(s,s.placement,end,false,0,0);
         log.accept("MINI_EDGE_RESTORE task="+s.taskId+" side="+s.edgeSide);
     }
@@ -3146,7 +3192,7 @@ final class WindowEngine {
             ||!("mini".equals(s.frame)||"normal".equals(s.frame)))return false;
         try{synchronized(lock){
             if(!visible(s)||a.call(fragment,"getTask")!=s.task||!s.lease.isBinderAlive()
-                ||s.prioritySuspended&&!continueHidden(s)||s.screenSuspended&&!continueHidden(s)
+                ||s.passiveHidden&&passiveHiddenForBackground(s)||s.prioritySuspended&&!continueHidden(s)||s.screenSuspended&&!continueHidden(s)
                 ||context.getSystemService(KeyguardManager.class).isKeyguardLocked()&&!continueHidden(s)
                 ||a.bool(fragment,"shouldSleepOrShutDownActivities"))return false;
             Object top=a.call(fragment,"topRunningActivity");
@@ -4075,6 +4121,10 @@ final class WindowEngine {
                 updateScreenState(s);
                 if(updatePriorityState(s))renderFrame(s);
                 requestContinuationUpdate();
+                if(s.edgeHidden){
+                    updatePassiveHidden(s,passiveHiddenForBackground(s));
+                    syncBackgroundProtection();
+                }
                 WindowLifecycle.Pause pause=WindowLifecycle.pause(s.prioritySuspended,s.screenSuspended);
                 if(pause==WindowLifecycle.Pause.PRIORITY){
                     if(continueHidden(s)){resumeMini(s);traceVisibleRuntime(s,a.call(s.task,"getDisplayContent"));}
@@ -4529,9 +4579,55 @@ final class WindowEngine {
         if(s.safeBounds!=null)result.putExtra("safeLeft",s.safeBounds.left).putExtra("safeTop",s.safeBounds.top)
             .putExtra("safeRight",s.safeBounds.right).putExtra("safeBottom",s.safeBounds.bottom).putExtra("placementMargin",s.placementMargin);
     }
-    private static int backgroundProtectedUid(Session session){
-        return session!=null&&WindowLifecycle.protectsFromBackground(session.frame,session.edgeHidden,session.parked,session.closing,
-            session.restoring,session.restoreForeground,session.screenSuspended||session.prioritySuspended)?session.uid:-1;
+    private boolean passiveHiddenForBackground(Session s){
+        if(!passiveHiddenReady||keepEdgeAwake||recovering||pendingStart!=null||s==null||!s.edgeHidden
+            ||!"mini".equals(s.frame)||s.transitioning||s.entering||s.restoring||s.closing||s.fullTransition
+            ||s.parked||s.userId!=0||!visible(s)
+            ||!dev.local.sunwindowdemo.features.background.BackgroundHost.canParkHiddenWindow(s.uid))return false;
+        try{
+            if(s.lease==null||!s.lease.isBinderAlive()||find(s.taskId)!=s.task||!a.bool(s.task,"isAttached")
+                ||a.bool(s.task,"isFocused")||a.call(s.task,"getDisplayContent")!=a.call(root,"getDefaultDisplay")
+                ||(Integer)a.field(a.field(wms,"mPolicy"),"mCurrentUserId")!=s.userId)return false;
+            Object top=a.call(s.task,"topRunningActivity");
+            if(top==null||a.integer(top,"getUid")!=s.uid)return false;
+            android.content.pm.ActivityInfo info=(android.content.pm.ActivityInfo)a.field(top,"info");
+            android.content.pm.ApplicationInfo app=info==null?null:info.applicationInfo;
+            return app!=null&&app.uid==s.uid&&s.pkg.equals(app.packageName)
+                &&app.category!=android.content.pm.ApplicationInfo.CATEGORY_GAME
+                &&(app.flags&android.content.pm.ApplicationInfo.FLAG_IS_GAME)==0;
+        }catch(Exception|LinkageError unknown){return false;}
+    }
+    boolean parkHiddenActivity(Object record){
+        // Visibility runs in WM; never affect another task, UID, transition or user.
+        if(!passiveHiddenReady||lock==null||!Thread.holdsLock(lock))return false;
+        Session normal=active,mini=pinned;
+        if((normal==null||!normal.passiveHidden)&&(mini==null||!mini.passiveHidden))return false;
+        try{
+            Session s=sessionFor(a.call(record,"getTask"));
+            return s!=null&&s.passiveHidden&&passiveHiddenForBackground(s)&&a.integer(record,"getUid")==s.uid;
+        }catch(Exception|LinkageError unknown){return false;}
+    }
+    private void updatePassiveHidden(Session s,boolean hidden){
+        if(s.passiveHidden==hidden)return;
+        s.passiveHidden=hidden;
+        if(!hidden)syncBackgroundProtection();
+        try{a.call(root,"ensureActivitiesVisible");a.call(wms,"requestTraversal");}
+        catch(Exception|LinkageError unavailable){s.passiveHidden=false;syncBackgroundProtection();}
+    }
+    private void showEdgeTask(Session s){
+        if(!s.edgeHidden)return;
+        synchronized(lock){s.edgeHidden=false;updatePassiveHidden(s,false);}
+    }
+    private int backgroundProtectedUid(Session session){
+        if(session==null)return -1;
+        boolean passive=false;
+        if(session.edgeHidden&&session.passiveHidden)try{synchronized(lock){
+            Object top=a.call(session.task,"topRunningActivity");
+            passive=top!=null&&passiveHiddenForBackground(session)&&!a.bool(top,"isVisibleRequested")
+                &&WindowLifecycle.backgroundSettled(String.valueOf(a.call(top,"getState")));
+        }}catch(Exception|LinkageError ignored){}
+        return WindowLifecycle.protectsFromBackground(session.frame,session.parked,
+            session.restoring,session.restoreForeground,passive)?session.uid:-1;
     }
     private boolean blocksUpNavigation(){
         Session s=active;

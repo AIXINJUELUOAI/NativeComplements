@@ -15,8 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
-import dev.local.sunwindowdemo.features.background.BackgroundAppScreen
-import dev.local.sunwindowdemo.features.background.BackgroundList
+import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
 import dev.local.sunwindowdemo.features.background.BackgroundPolicy
 import dev.local.sunwindowdemo.features.background.BackgroundStore
 import dev.local.sunwindowdemo.features.smsblocking.SmsBlockingScreen
@@ -35,7 +34,7 @@ import org.robolectric.annotation.Config
 class ExplanatoryCopyTest {
     @get:Rule val compose = createRobolectricComposeRule()
 
-    @Test fun backgroundKeepsModesSwitchesAndProcessActionsWithoutExplanations() {
+    @Test fun backgroundAdvancedKeepsProcessControlsWithoutAdviceCopy() {
         val context = compose.activity
         val pkg = "com.ss.android.ugc.aweme"
         Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
@@ -43,34 +42,14 @@ class ExplanatoryCopyTest {
             applicationInfo = ApplicationInfo().apply { packageName = pkg; processName = pkg; uid = 12005 }
         })
         BackgroundStore.prefs(context).edit().clear().commit()
-        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.STRICT)
-        BackgroundStore.keepActive(context, pkg, true)
+        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.DENY)
         BackgroundStore.protectPlayback(context, pkg, true)
-        BackgroundStore.process(context, pkg, pkg, BackgroundPolicy.Action.FREEZE)
-        BackgroundStore.process(context, pkg, "$pkg:worker", BackgroundPolicy.Action.RECLAIM)
-        var details by mutableStateOf(false)
-        compose.setContent {
-            ComplementsTheme(dynamic = false) {
-                if (details) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    BackgroundAppScreen(pkg)
-                } else BackgroundList(listOf(LaunchableApp(pkg, "后台测试应用")), true, 0.dp, { details = true })
-            }
-        }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("后台测试应用").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("启用墓碑").assertIsOff()
-        compose.onNodeWithText("严格").assertExists()
-        compose.onNodeWithText("后台测试应用").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("后台播放保护").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("不进缓存").assertIsOn()
+        compose.setContent { ComplementsTheme(dynamic = false) { BackgroundAdvancedScreen(pkg) } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("进程操作").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("后台播放保护").assertIsOn()
         compose.onNodeWithText("冻结").assertExists()
-        compose.onNodeWithText("低内存时裁切").assertExists()
-        for (mode in BackgroundPolicy.Mode.entries) {
-            compose.runOnIdle { BackgroundStore.mode(context, pkg, mode) }
-            listOf("主进程当前设为冻结", "主进程默认放行", "开启后，抖音", "约 5 秒", "冻结和裁切在进程", "低内存时裁切：").forEach {
-                compose.onNodeWithText(it, substring = true).assertDoesNotExist()
-            }
-            compose.onNodeWithText("进程操作").assertExists()
+        listOf("严格", "后台运行", "低内存时裁切", "主进程当前设为冻结", "开启后，抖音", "约 5 秒").forEach {
+            compose.onNodeWithText(it, substring = true).assertDoesNotExist()
         }
     }
 

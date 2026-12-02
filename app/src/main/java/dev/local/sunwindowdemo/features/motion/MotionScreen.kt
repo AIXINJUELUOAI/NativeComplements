@@ -1,9 +1,6 @@
 package dev.local.sunwindowdemo.features.motion
 
 import android.content.SharedPreferences
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import dev.local.sunwindowdemo.features.gamemode.AppListPicker
@@ -11,7 +8,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
@@ -40,7 +36,7 @@ fun MotionScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp = 0
     }
     AppListPicker(visible, "逐应用设置", bottomInset, modifier = Modifier.widthIn(max = 680.dp),
         header = { SettingsGroup { ToggleRow("启用控制", "默认：${modeLabel(defaultMode)}", enabled) { MotionStore.enabled(context, it) } } }) { app ->
-        SettingRow(app.label, modeLabel(selected[app.packageName] ?: defaultMode), onClick = { editing = app }, leading = { MotionAppIcon(app) })
+        SettingRow(app.label, modeLabel(selected[app.packageName] ?: defaultMode), onClick = { editing = app }, leading = { AppListIcon(app) })
     }
     editing?.let { app ->
         AlertDialog(onDismissRequest = { editing = null }, title = { Text(app.label) }, text = {
@@ -56,13 +52,3 @@ fun MotionScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp = 0
     }
 }
 private fun modeLabel(mode: Int) = when (mode) { 1 -> "进入前台前 7 秒限制"; 2 -> "始终限制"; else -> "允许使用" }
-@Composable
-private fun MotionAppIcon(app: LaunchableApp) {
-    val bitmap = remember(app.packageName, app.icon) { app.icon?.let { drawable ->
-        Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also {
-            val old = android.graphics.Rect(drawable.bounds)
-            drawable.setBounds(0, 0, 96, 96); drawable.draw(Canvas(it)); drawable.bounds = old
-        }.asImageBitmap()
-    } }
-    if (bitmap == null) Glyph("gesture") else Image(bitmap, null, Modifier.size(42.dp))
-}

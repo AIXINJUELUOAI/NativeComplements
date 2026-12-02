@@ -4,16 +4,18 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class WindowLifecycleTest {
-    @Test public void liveMiniWindowsKeepBackgroundProtectionUntilClosedOrReleased() {
-        assertTrue(WindowLifecycle.protectsFromBackground("mini", false, false, false, false, false, false));
-        assertTrue(WindowLifecycle.protectsFromBackground("mini", true, false, false, false, false, true));
-        assertTrue(WindowLifecycle.protectsFromBackground("mini", false, false, false, false, false, true));
-        assertTrue(WindowLifecycle.protectsFromBackground("mini", true, false, true, false, false, true));
-        assertFalse(WindowLifecycle.protectsFromBackground("mini", true, true, false, false, false, true));
-        assertFalse(WindowLifecycle.protectsFromBackground("mini", true, false, false, true, false, true));
-        assertTrue(WindowLifecycle.protectsFromBackground("normal", false, false, false, true, true, false));
-        assertTrue(WindowLifecycle.protectsFromBackground("normal", false, false, false, false, false, true));
-        assertFalse(WindowLifecycle.protectsFromBackground("unknown", false, false, false, false, false, false));
+    @Test public void passiveEdgeReleasesOnlyItsWindowProtection() {
+        assertTrue(WindowLifecycle.protectsFromBackground("mini", false, false, false, false));
+        assertFalse(WindowLifecycle.protectsFromBackground("mini", false, false, false, true));
+        assertFalse(WindowLifecycle.protectsFromBackground("mini", true, false, false, false));
+        assertFalse(WindowLifecycle.protectsFromBackground("mini", false, true, false, false));
+        assertTrue(WindowLifecycle.protectsFromBackground("mini", false, true, true, true));
+        assertTrue(WindowLifecycle.protectsFromBackground("normal", false, false, false, false));
+        assertFalse(WindowLifecycle.protectsFromBackground("unknown", false, false, false, false));
+        assertTrue(WindowLifecycle.backgroundSettled("PAUSED"));
+        assertTrue(WindowLifecycle.backgroundSettled("STOPPED"));
+        for(String state:new String[]{"RESUMED","PAUSING","STOPPING","UNKNOWN",null})
+            assertFalse(WindowLifecycle.backgroundSettled(state));
     }
     @Test public void tickAndPauseTableKeepHiddenSeparateAndPriorityAheadOfScreen(){
         for(int bits=0;bits<16;bits++){

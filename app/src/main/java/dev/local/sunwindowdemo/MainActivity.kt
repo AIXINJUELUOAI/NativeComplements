@@ -22,7 +22,8 @@ open class MainActivity : ComponentActivity() {
         dev.local.sunwindowdemo.features.diagnostics.Diagnostics.initialize(this, dev.local.sunwindowdemo.features.diagnostics.Diagnostics.APP)
         controller = WindowController(this)
         setContent { ComplementsTheme { ModuleApp(controller, initialPage, ::openPage, ::finish, initialAppPackage,
-            { openAppSettings(Page.IconApp, it) }, { openAppSettings(Page.BackgroundApp, it) }) } }
+            { openAppSettings(Page.IconApp, it) }, { openAppSettings(Page.BackgroundApp, it) },
+            { openAppSettings(Page.BackgroundAdvanced, it) }) } }
         if (intent.action == "recover") controller.restore()
         requestStartupRoot()
     }

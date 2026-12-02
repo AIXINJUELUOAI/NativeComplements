@@ -1,19 +1,14 @@
 package dev.local.sunwindowdemo.features.barrage
 
 import android.content.SharedPreferences
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.local.sunwindowdemo.LaunchableApp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
@@ -63,21 +58,6 @@ private fun BarrageSettings(onHistory: () -> Unit = {}) {
         SliderRow("文字大小", null, value = config.getInt("size", 18), range = 12..32, unit = " sp") { BarrageStore.size(context, it) }
         SettingRow("弹幕记录", "$historyCount 条", onHistory)
     }
-}
-
-@Composable
-internal fun BarrageAppIcon(app: LaunchableApp?) {
-    val bitmap = remember(app?.packageName, app?.icon) {
-        app?.icon?.let { drawable ->
-            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also {
-                val old = android.graphics.Rect(drawable.bounds)
-                drawable.setBounds(0, 0, 96, 96)
-                drawable.draw(Canvas(it))
-                drawable.bounds = old
-            }.asImageBitmap()
-        }
-    }
-    if (bitmap == null) Glyph("apps") else Image(bitmap, null, Modifier.size(42.dp))
 }
 
 @Composable

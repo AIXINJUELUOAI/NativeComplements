@@ -38,7 +38,7 @@ internal fun indexRailVisible(firstVisibleItem: Int, firstSectionItem: Int?, scr
 
 @Composable
 fun AppListPicker(
-    apps: List<LaunchableApp>, title: String, bottomInset: Dp,
+    apps: List<LaunchableApp>, title: String?, bottomInset: Dp,
     emptyText: String = "暂无可显示的应用", modifier: Modifier = Modifier,
     loaded: Boolean = true, header: @Composable () -> Unit = {}, footer: @Composable () -> Unit = {},
     row: @Composable (LaunchableApp) -> Unit,
@@ -81,7 +81,7 @@ fun AppListPicker(
             item(key = "header") {
                 Column {
                     header()
-                    GroupTitle(title.ifBlank { "应用列表" })
+                    if (title != null) GroupTitle(title.ifBlank { "应用列表" })
                     if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (loaded && indexed.isEmpty()) Hint(if (query.isEmpty()) emptyText else "没有匹配的应用")
                 }

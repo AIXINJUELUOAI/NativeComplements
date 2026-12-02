@@ -384,7 +384,7 @@ public final class SettingsBackup {
         shade.put("outdoor_refresh_trigger", choice("MANUAL", "BRIGHTNESS", "LIGHT"));
         shade.put("outdoor_refresh_brightness", number(1, 100));
         shade.put("outdoor_refresh_light", number(100, 30_000));
-        Map<String, Field> background = group(groups, "background_management"); bools(background, "enabled", "background_wake_locks_enabled");
+        Map<String, Field> background = group(groups, "background_management"); bools(background, "enabled", "autostart_enabled", "background_wake_locks_enabled");
         background.put("rules", structured(SettingsBackup::backgroundRules)); background.put("background_wake_locks", structured(SettingsBackup::wakeLocks));
         Map<String, Field> icon = group(groups, "icon_layers"); bools(icon, "enabled", "notifications"); icon.put("mode", number(0, 2)); icon.put("originals", packages(512));
         for (String name : new String[]{"call_blocking", "sms_blocking"}) {
@@ -450,10 +450,19 @@ public final class SettingsBackup {
     private static Object backgroundRules(Object value) {
         for (var entry : packageMap(value, 512).entrySet()) {
             Map<String, Object> row = object(entry.getValue());
-            keys(row, Set.of("mode", "batch", "processes", "protect_playback", "keep_active", "protect_background"));
-            if (row.containsKey("mode")) enumValue(BackgroundPolicy.Mode.class, row.get("mode"));
+            keys(row, Set.of("mode", "batch", "processes", "protect_playback", "keep_active", "protect_background",
+                "retained_processes", "restrict_boot", "autostart", "restrict_background_bind"));
+            if (row.containsKey("retained_processes")) {
+                Set<String> seen = new LinkedHashSet<>();
+                for (Object process : array(row.get("retained_processes"), 512)) {
+                    String name = text(process, 255);
+                    if (!name.matches("[a-zA-Z0-9_.:]+") || !seen.add(name)) throw invalid("无效或重复的进程名");
+                }
+            }
+            if (row.containsKey("mode") && BackgroundPolicy.storedMode(text(row.get("mode"), 32)) == null)
+                throw invalid("未知后台运行模式");
             if (row.containsKey("batch") && !Set.of("ALLOW", "FREEZE").contains(row.get("batch"))) throw invalid("无效批量动作");
-            for (String key : new String[]{"protect_playback", "keep_active", "protect_background"}) if (row.containsKey(key)) BOOL.validate(row.get(key));
+            for (String key : new String[]{"protect_playback", "keep_active", "protect_background", "restrict_boot", "autostart", "restrict_background_bind"}) if (row.containsKey(key)) BOOL.validate(row.get(key));
             if (row.containsKey("protect_playback") && !BackgroundPolicy.supportsPlaybackOverride(entry.getKey())) throw invalid("该应用不支持播放保护覆盖");
             if (row.containsKey("processes")) {
                 Map<String, Object> processes = object(row.get("processes"));
@@ -461,7 +470,10 @@ public final class SettingsBackup {
                 for (var process : processes.entrySet()) {
                     String processName = process.getKey();
                     if (processName.length() > 255 || !processName.matches("[a-zA-Z0-9_.:]+")) throw invalid("无效进程名");
-                    enumValue(BackgroundPolicy.Action.class, process.getValue());
+                    // Accept backups from versions with process killing; the store decodes them safely.
+                    if (!Set.of("RECLAIM", "TRIM").contains(text(process.getValue(), 32))) {
+                        enumValue(BackgroundPolicy.Action.class, process.getValue());
+                    }
                 }
             }
         }

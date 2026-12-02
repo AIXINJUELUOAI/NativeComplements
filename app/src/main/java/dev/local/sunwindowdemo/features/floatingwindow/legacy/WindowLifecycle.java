@@ -66,11 +66,12 @@ final class WindowLifecycle {
     static boolean resumeMini(boolean installed,boolean visible,String form,boolean transitioning,boolean backRequested,boolean pendingStart){
         return installed&&visible&&"mini".equals(form)&&!transitioning&&!backRequested&&!pendingStart;
     }
-    static boolean protectsFromBackground(String form, boolean edgeHidden, boolean parked, boolean closing,
-                                          boolean restoring, boolean restoreForeground, boolean presentationSuspended) {
-        // Security/screen suspension changes presentation, not retained task ownership.
-        return ("normal".equals(form) || "mini".equals(form)) && !parked && (!restoring || restoreForeground);
+    static boolean protectsFromBackground(String form, boolean parked, boolean restoring,
+                                          boolean restoreForeground, boolean passiveHidden) {
+        return ("normal".equals(form) || "mini".equals(form)) && !parked
+            && (restoring ? restoreForeground : !passiveHidden);
     }
+    static boolean backgroundSettled(String state){return "PAUSED".equals(state)||"STOPPED".equals(state);}
     static boolean resumableState(String state){
         return "PAUSED".equals(state)||"STARTED".equals(state)||"STOPPED".equals(state)||"STOPPING".equals(state);
     }

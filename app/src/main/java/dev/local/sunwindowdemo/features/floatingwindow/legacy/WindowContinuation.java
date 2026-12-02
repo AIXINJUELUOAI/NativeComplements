@@ -69,11 +69,17 @@ final class WindowContinuation {
                 if(engine.continueHiddenTask(chain.getThisObject()))return true;return chain.proceed();
             }));
             hooks.add(module.hook(visible).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
-                boolean nativeVisible=(Boolean)chain.proceed();return nativeVisible||engine.continueHiddenActivity(chain.getThisObject());
+                boolean nativeVisible=(Boolean)chain.proceed();
+                return nativeVisible?!engine.parkHiddenActivity(chain.getThisObject()):engine.continueHiddenActivity(chain.getThisObject());
             }));
             // Callers may already contain ART-inlined visibility checks.
             module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class));
             engine.continuationReady();log.accept("EDGE_CONTINUATION_READY hooks="+hooks.size());
+            try{
+                Class<?> helper=Class.forName("com.android.server.wm.EnsureActivitiesVisibleHelper",false,a.task.getClassLoader());
+                Method check=a.method(helper,"setActivityVisibilityState",a.activity,a.activity,boolean.class);
+                if(check.getReturnType()==void.class&&module.deoptimize(check))engine.passiveHiddenReady();
+            }catch(Exception|LinkageError unavailable){log.accept("EDGE_BACKGROUND_UNAVAILABLE "+FrameworkAccess.reason(unavailable));}
         }catch(Throwable failure){
             for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
             log.accept("EDGE_CONTINUATION_UNAVAILABLE "+FrameworkAccess.reason(failure));

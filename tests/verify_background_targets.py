@@ -8,6 +8,8 @@ from verify_pixel_darkaod_targets import instructions, read_with_code
 
 
 AM = 'Lcom/android/server/am/'
+AMS = AM + 'ActivityManagerService;'
+AMS_LOCAL = AM + 'ActivityManagerService$LocalService;'
 WM = 'Lcom/android/server/wm/'
 PROC = AM + 'ProcessRecord;'
 STATE = AM + 'psc/ProcessRecordInternal;'
@@ -38,14 +40,80 @@ PROVIDER_HOLDER = 'Landroid/app/ContentProviderHolder;'
 POWER = 'Lcom/android/server/power/PowerManagerService;'
 WAKE_LOCK = 'Lcom/android/server/power/PowerManagerService$WakeLock;'
 WORK_SOURCE = 'Landroid/os/WorkSource;'
+HOSTING = AM + 'HostingRecord;'
+JOB_CONTEXT = 'Lcom/android/server/job/JobServiceContext;'
+PROCESS_STARTED = f'({PROC}IZJZ)Z'
+EXECUTE_JOB = '(Lcom/android/server/job/controllers/JobStatus;I)Z'
+USER_CONTROLLER = AM + 'UserController;'
+EXIT_TRACKER = AM + 'AppExitInfoTracker;'
+PM_INTERNAL = 'Landroid/content/pm/PackageManagerInternal;'
+START_PROCESS = f'({STRING}{APP}ZI{HOSTING}IZZ){PROC}'
+PROCESS_LIST = AM + 'ProcessList;'
+PROCESS_START = f'({STRING}{APP}ZI{HOSTING}IZZIZI{STRING * 3}[{STRING}Ljava/lang/Runnable;){PROC}'
+BROADCAST_QUEUE = AM + 'BroadcastProcessQueue;'
+QUEUE_IMPL = AM + 'BroadcastQueueImpl;'
+BROADCAST_COLD = f'({BROADCAST_QUEUE})Z'
+BROADCAST_SKIP = f'({BROADCAST_QUEUE}{BR}I{INTENT}){STRING}'
+SYNC = 'Lcom/android/server/content/'
+SYNC_MANAGER = SYNC + 'SyncManager;'
+SYNC_HANDLER = SYNC + 'SyncManager$SyncHandler;'
+SYNC_OP = SYNC + 'SyncOperation;'
+SYNC_ENDPOINT = SYNC + 'SyncStorageEngine$EndPoint;'
+SYNC_PROBE = f'({CONTEXT}Landroid/content/pm/RegisteredServicesCache$ServiceInfo;I{SYNC}SyncManager$OnReadyCallback;)V'
+BUNDLE = 'Landroid/os/Bundle;'
+FIREWALL = 'Lcom/android/server/firewall/IntentFirewall;'
+ATMS = WM + 'ActivityTaskManagerService;'
+MIRROR = WM + 'MirrorActiveUids;'
+STARTER = WM + 'ActivityStarter;'
+FIREWALL_ACTIVITY = f'({INTENT}II{STRING}{APP})Z'
+PRIVILEGES = 'Landroid/app/BackgroundStartPrivileges;'
+ACTIVITY = WM + 'ActivityRecord;'
+VISIBILITY_HELPER = WM + 'EnsureActivitiesVisibleHelper;'
+VISIBILITY_SET = f'({ACTIVITY * 2}Z)V'
+BOOT_COMPLETED = f'({INTENT}III)V'
+UID = AM + 'psc/UidRecordInternal;'
+UID_HOST = AM + 'UidRecord;'
+AM_CONSTANTS = AM + 'ActivityManagerConstants;'
+OOM_CALLBACK = AM + 'ActivityManagerService$OomAdjusterCallback;'
+PROC_SERVICES = AM + 'psc/ProcessServiceRecordInternal;'
+PROC_SERVICE = AM + 'psc/ServiceRecordInternal;'
+PROC_PROVIDERS = AM + 'psc/ProcessProviderRecordInternal;'
+PROC_PROVIDER = AM + 'psc/ContentProviderRecordInternal;'
+PROC_RECEIVERS = AM + 'psc/ProcessReceiverRecordInternal;'
+ACCOUNT = 'Lcom/android/server/accounts/AccountManagerService;'
+ACCOUNT_SESSION = ACCOUNT.replace(';', '$Session;')
+ACCOUNT_STUB = 'Landroid/accounts/IAccountManager$Stub;'
+ACCOUNT_BIND = f'({INTENT}Landroid/content/ServiceConnection;Landroid/content/Context$BindServiceFlags;Landroid/os/UserHandle;)Z'
 
 METHODS = {
-    AM + 'ActivityManagerService;': {
+    ACCOUNT: {'onTransact': '(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z'},
+    ACCOUNT_SESSION: {'bindToAuthenticator': f'({STRING})Z'},
+    ACCOUNT_STUB: {'getDefaultTransactionName': f'(I){STRING}'},
+    'Landroid/app/ContextImpl;': {'bindServiceAsUser': ACCOUNT_BIND},
+    AMS: {
         'systemReady': '(Ljava/lang/Runnable;Lcom/android/server/utils/TimingsTraceAndSlog;)V', 'updateOomAdjLocked': '(I)V',
-        'getFreezer': f'(){FREEZER}',
+        'getFreezer': f'(){FREEZER}', 'startProcessLocked': START_PROCESS,
+        'enqueueUidChangeLocked': f'({UID_HOST}II)V', 'idleUidsLocked': '()V',
+        'getRecordForAppLOSP': f'({THREAD}){PROC}', 'getProcessRecordLocked': f'({STRING}I){PROC}',
+        'isOnDeviceIdleAllowlistLOSP': '(IZ)Z', 'getUidProcessStateInnerLOSP': '(I)I',
     },
-    AM + 'ActivityManagerService$OomAdjusterCallback;': {'onProcessFreezabilityChanged': f'({STATE}ZIZII)V'},
-    WM + 'MirrorActiveUids;': {'onUidActive': '(II)V', 'onUidInactive': '(I)V', 'onUidProcStateChanged': '(II)V'},
+    HOSTING: {'getType': f'(){STRING}', 'getTriggerType': f'(){STRING}', 'getCallerUid': '()I',
+              'getCallerProcessName': f'(){STRING}', 'getName': f'(){STRING}', 'isProviderStable': '()Z', 'isPcc': '()Z'},
+    JOB_CONTEXT: {'executeRunnableJob': EXECUTE_JOB},
+    USER_CONTROLLER: {'broadcastBootCompletedIntent': BOOT_COMPLETED},
+    EXIT_TRACKER: {'scheduleNoteLmkdProcKilled': '(III)V'},
+    PM_INTERNAL: {'isPackageStopped': f'({STRING}I)Z'},
+    'Lcom/android/server/LocalServices;': {'getService': '(Ljava/lang/Class;)Ljava/lang/Object;'},
+    AMS_LOCAL: {'setDeviceIdleAllowlist': '([I[I)V'},
+    OOM_CALLBACK: {'onProcessFreezabilityChanged': f'({STATE}ZIZII)V'},
+    UID: {'getUid': '()I', 'isIdle': '()Z', 'getCurProcState': '()I', 'isCurAllowListed': '()Z',
+          'getHasForegroundServices': '()Z', 'getLastBackgroundTime': '()J'},
+    PROC_SERVICES: {'hasExecutingServices': '()Z', 'hasForegroundServices': '()Z', 'numberOfRunningServices': '()I',
+                    'getRunningServiceInternalAt': f'(I){PROC_SERVICE}'},
+    PROC_SERVICE: {'getConnectionsSize': '()I'},
+    PROC_PROVIDERS: {'numberOfProviders': '()I', 'getProviderInternalAt': f'(I){PROC_PROVIDER}'},
+    PROC_PROVIDER: {'numberOfConnections': '()I', 'getHasExternalProcessHandles': '()Z'},
+    PROC_RECEIVERS: {'isReceivingBroadcast': '()Z'},
     TRACKER: {'onAnyActivityVisible': f'({WP})V', 'onAllActivitiesInvisible': f'({WP})V',
               'removeProcess': f'({WP}){WM}VisibleActivityProcessTracker$CpuTimeRecord;'},
     AM + 'psc/OomAdjuster;': {'applyOomAdjLSP': f'({STATE}Z)V', 'getFreezePolicy': f'({STATE})Z'},
@@ -57,8 +125,12 @@ METHODS = {
     FREEZE_HANDLER: {'freezeProcess': f'({PROC})V'},
     ANDROID_PROCESS: {'getUidForPid': '(I)I', 'setProcessFrozen': '(IIZ)V'},
     STATE: {'getCurAdj': '()I', 'setCurAdj': '(I)V', 'getCurProcState': '()I', 'setCurProcState': '(I)V',
-            'getCurCpuTimeReasons': '()I', 'getCurImplicitCpuTimeReasons': '()I'},
+            'getCurCpuTimeReasons': '()I', 'getCurImplicitCpuTimeReasons': '()I', 'getCurCapability': '()I',
+            'getUidRecord': f'(){UID}', 'getHasStartedServices': '()Z', 'isKilled': '()Z',
+            'getServices': f'(){PROC_SERVICES}', 'getProviders': f'(){PROC_PROVIDERS}', 'getReceivers': f'(){PROC_RECEIVERS}'},
     PROC: {'getPid': '()I', 'getStartSeq': '()J', 'getThread': f'(){THREAD}', 'getApplicationUid': '()I',
+           'isPendingStart': '()Z', 'getHostingRecord': f'(){HOSTING}',
+           'getWindowProcessController': f'(){WP}',
            'killLocked': f'({STRING * 2}IILandroid/app/ApplicationExitInfo$AnrInfo;ZZ)V'},
     LOC + ';': {'getName': f'(){STRING}'},
     LOC + '$Registration;': {'onActive': '()V', 'onInactive': '()V', 'getIdentity': f'(){IDENTITY}',
@@ -66,12 +138,29 @@ METHODS = {
     AUDIO: {'getClientUid': '()I', 'getClientPid': '()I', 'getSessionId': '()I',
             'getPlayerInterfaceId': '()I', 'isActive': '()Z'},
     SERVICE_MANAGER: {'checkService': f'({STRING})Landroid/os/IBinder;'},
-    AM + 'BroadcastQueueImpl;': {'enqueueBroadcastLocked': f'({BR})V'},
+    QUEUE_IMPL: {'enqueueBroadcastLocked': f'({BR})V', 'scheduleReceiverColdLocked': BROADCAST_COLD,
+                 'shouldSkipReceiver': BROADCAST_SKIP},
+    SYNC_HANDLER: {'dispatchSyncOperation': f'({SYNC_OP})Z', 'startSyncH': f'({SYNC_OP})V'},
+    SYNC_MANAGER: {'sendOnUnsyncableAccount': SYNC_PROBE},
+    SYNC_OP: {'getClonedExtras': f'(){BUNDLE}', 'isExpedited': '()Z',
+              'isScheduledAsExpeditedJob': '()Z', 'isInitialization': '()Z'},
+    ATMS: {'getProcessController': f'({THREAD}){WP}'},
+    MIRROR: {'getUidState': '(I)I', 'onUidActive': '(II)V', 'onUidInactive': '(I)V', 'onUidProcStateChanged': '(II)V'},
+    FIREWALL: {'checkStartActivity': FIREWALL_ACTIVITY},
     AM + 'BroadcastSkipPolicy;': {'shouldSkipMessage': f'({BR}Landroid/content/pm/ResolveInfo;Z){STRING}'},
     SERVICES: {
         'startServiceLocked': f'({THREAD}{INTENT}{STRING}IIZ{STRING * 2}ILandroid/app/BackgroundStartPrivileges;ZI{STRING * 2})Landroid/content/ComponentName;',
         'retrieveServiceLocked': f'({INTENT}{STRING}ZI{STRING * 3}IIIZZZZLandroid/app/ForegroundServiceDelegationOptions;ZZZ){LOOKUP}',
     },
+    SERVICE: {'getServiceUid': '()I', 'getHostProcess': f'(){PROC}', 'getIsolationHostProcess': f'(){PROC}'},
+    PROCESS_LIST: {'getUidRecordLOSP': f'(I){UID_HOST}', 'startProcessLocked': PROCESS_START,
+                   'handleProcessStartedLocked': PROCESS_STARTED},
+    BROADCAST_QUEUE: {'getActive': f'(){BR}', 'getActiveIndex': '()I'},
+    WM + 'Task;': {'isFocused': '()Z'},
+    ACTIVITY: {'getState': f'(){WM}ActivityRecord$State;', 'shouldBeVisibleUnchecked': '()Z'},
+    VISIBILITY_HELPER: {'setActivityVisibilityState': VISIBILITY_SET},
+    WP: {'hasVisibleActivities': '()Z', 'getCurrentProcState': '()I', 'getPid': '()I'},
+    'Landroid/app/BroadcastOptions;': {'getTemporaryAppAllowlistDuration': '()J'},
     WM + 'ActivityStarter;': {'executeRequest': f'({START_REQUEST})I'},
     PROVIDER: {'checkContentProviderPermission': f'(Landroid/content/pm/ProviderInfo;IIIZ{STRING}){STRING}'},
     POWER: {'systemReady': '()V', 'updatePowerStateLocked': '()V', 'updateWakeLockDisabledStatesLocked': '()V',
@@ -80,17 +169,34 @@ METHODS = {
 }
 
 FIELDS = {
-    AM + 'ActivityManagerService;': {'mContext': CONTEXT, 'mProcLock': AM + 'ActivityManagerGlobalLock;',
-                                   'mCachedAppOptimizer': OPTIMIZER},
-    WP: {'mUid': 'I'},
+    ACCOUNT_SESSION: {'mExpectActivityLaunch': 'Z'},
+    AM_CONSTANTS: {'BACKGROUND_SETTLE_TIME': 'J'},
+    WP: {'mUid': 'I', 'mInfo': APP},
+    ATMS: {'mGlobalLock': WM + 'WindowManagerGlobalLock;', 'mIntentFirewall': FIREWALL, 'mActiveUids': MIRROR},
+    STARTER: {'mService': ATMS},
+    SYNC_ENDPOINT: {'userId': 'I'},
+    SYNC_OP: {'target': SYNC_ENDPOINT, 'owningUid': 'I', 'owningPackage': STRING, 'reason': 'I', 'syncSource': 'I',
+              'isPeriodic': 'Z', 'sourcePeriodicId': 'I', 'retries': 'I', 'syncExemptionFlag': 'I', 'scheduleEjAsRegularJob': 'Z'},
     FREEZE_HANDLER: {'this$0': OPTIMIZER},
     STATE: {'uid': 'I', 'processName': STRING}, PROC: {'info': APP, 'mOptRecord': CACHED_RECORD},
     LOC + '$Registration;': {'this$0': LOC + ';'},
-    BR: {'callingUid': 'I', 'realCallingUid': 'I', 'intent': INTENT, 'callerPackage': STRING, 'callerApp': PROC},
+    BR: {'callingPid': 'I', 'callingUid': 'I', 'realCallingUid': 'I', 'intent': INTENT, 'callerPackage': STRING,
+         'userId': 'I', 'callerApp': PROC, 'interactive': 'Z', 'mBackgroundStartPrivileges': PRIVILEGES,
+         'options': 'Landroid/app/BroadcastOptions;', 'ordered': 'Z', 'sticky': 'Z',
+         'resultTo': 'Landroid/content/IIntentReceiver;', 'receivers': 'Ljava/util/List;'},
+    PRIVILEGES: {'NONE': PRIVILEGES},
+    PROCESS_LIST: {'mService': AMS},
+    HOSTING: {'mIsNativeService': 'Z'},
     AM + 'BroadcastFilter;': {'owningUid': 'I', 'packageName': STRING},
     LOOKUP: {'record': SERVICE},
-    SERVICE: {'appInfo': APP},
-    START_REQUEST: {'caller': THREAD, 'callingUid': 'I', 'realCallingUid': 'I', 'callingPackage': STRING,
+    SERVICES: {'mAm': AMS},
+    AMS: {'mContext': CONTEXT, 'mProcLock': AM + 'ActivityManagerGlobalLock;',
+          'mGlobalLock': AM + 'ActivityManagerGlobalLock;', 'mProcessList': AM + 'ProcessList;',
+          'mCachedAppOptimizer': OPTIMIZER, 'mDeviceIdleAllowlist': '[I', 'mConstants': AM_CONSTANTS},
+    PROC_SERVICE: {'isSdkSandbox': 'Z'},
+    SERVICE: {'appInfo': APP, 'userId': 'I', 'processName': STRING, 'serviceInfo': 'Landroid/content/pm/ServiceInfo;',
+              'inSharedIsolatedProcess': 'Z', 'mIsNativeIsolated': 'Z'},
+    START_REQUEST: {'caller': THREAD, 'callingUid': 'I', 'realCallingUid': 'I', 'realCallingPid': 'I', 'callingPackage': STRING,
                     'originatingPendingIntent': AM + 'PendingIntentRecord;',
                     'activityInfo': 'Landroid/content/pm/ActivityInfo;'},
     'Landroid/app/ActivityManager;': {'START_ABORTED': 'I'},
@@ -100,8 +206,58 @@ FIELDS = {
 }
 
 
+def verify_cold_bind(code, base, sig):
+    lookup = METHODS[SERVICES]['retrieveServiceLocked']
+    refs = instructions(code, SERVICES, 'bindServiceLocked', sig)
+    at = next(i for i, r in enumerate(refs) if r.get('method', {}).get('descriptor') == lookup)
+    record_at = next(i for i, r in enumerate(refs[at:], at) if r.get('field', {}).get('owner') == LOOKUP
+                     and r['field']['name'] == 'record')
+    branch, ret = refs[record_at - 2:record_at]
+    result_reg = refs[at + 1]['units'][0] >> 8
+    assert refs[at + 1]['opcode'] == '0c' and branch['opcode'] == '39' and branch['units'][0] >> 8 == result_reg
+    # A null lookup takes the existing return path, not the record-null permission-error path.
+    assert branch['offset'] + branch['units'][1] == refs[record_at]['offset'] and ret['opcode'] == '0f'
+    zero = ret['units'][0] >> 8
+    for r in reversed(refs[:at]):
+        if r['opcode'] == '02' and r['units'][0] >> 8 == zero:
+            zero = r['units'][1]  # move/from16 to the return register
+        elif r['opcode'] == '12' and (r['units'][0] >> 8) & 0xf == zero:
+            assert r['units'][0] >> 12 == 0, (base, 'bind failure returns zero')
+            break
+    else:
+        raise AssertionError((base, 'bind failure zero register'))
+    names = [r.get('method', {}).get('name') for r in refs]
+    assert record_at < names.index('retrieveAppBindingLocked') < names.index('addConnection') < names.index('bringUpServiceLocked'), base
+    refs = instructions(code, SERVICES, 'retrieveServiceLocked', lookup)
+    names = [r.get('method', {}).get('name') for r in refs]
+    assert names.index('checkService') < names.index('checkComponentPermission') < names.index('checkOpNoThrow'), base
+    refs = instructions(code, AMS, 'getUidProcessStateInnerLOSP', '(I)I')
+    assert any(r.get('method', {}).get('name') == 'isPendingTopUid' for r in refs), (base, 'pending activity protection')
+
+
+def verify_cold_start(code, base, provider_sig):
+    # startService returns null on the same lookup rejection used by the bind gate.
+    start_sig = METHODS[SERVICES]['startServiceLocked']
+    lookup = METHODS[SERVICES]['retrieveServiceLocked']
+    wrapper = lookup.replace('ZZZ)', 'ZZ)')
+    refs = instructions(code, SERVICES, 'retrieveServiceLocked', wrapper)
+    assert any(r.get('method', {}).get('descriptor') == lookup for r in refs), base
+    refs = instructions(code, SERVICES, 'startServiceLocked', start_sig)
+    at = next(i for i, r in enumerate(refs) if r.get('method', {}).get('descriptor') == wrapper)
+    record_at = next(i for i, r in enumerate(refs[at:], at) if r.get('field', {}).get('owner') == LOOKUP)
+    branch, ret = refs[record_at - 2:record_at]
+    assert branch['opcode'] == '39' and branch['offset'] + branch['units'][1] == refs[record_at]['offset'], base
+    assert ret['opcode'] == '11'  # native null return, before service state admission
+    refs = instructions(code, PROVIDER, 'getContentProviderImpl', provider_sig)
+    names = [r.get('method', {}).get('name') for r in refs]
+    assert names.index('forContentProvider') < names.index('startProcessLocked') < names.index('handleProcessContentProviderStart'), base
+    refs = instructions(code, AMS, 'startProcessLocked', START_PROCESS)
+    assert any(r.get('method', {}) == {'owner': PROCESS_LIST, 'name': 'startProcessLocked', 'descriptor': PROCESS_START}
+               for r in refs), base
+
+
 def verify(base):
-    targets = set(METHODS) | set(FIELDS)
+    targets = set(METHODS) | set(FIELDS) | {AM + 'ProcessList$2;'}
     classes, code = read_with_code(base / 'services.jar', targets)
     dex.TARGETS = targets
     classes.update(dex.read_archive(base / 'framework.jar'))
@@ -111,11 +267,41 @@ def verify(base):
             missing = set(members.items()) - actual
             if missing:
                 raise AssertionError(f'{base.name}: {owner} missing {sorted(missing)}')
+    assert classes[ACCOUNT]['superclass'] == ACCOUNT_STUB, base
+    account_calls = instructions(code, ACCOUNT_SESSION, 'bindToAuthenticator', f'({STRING})Z')
+    assert any(row.get('method') == {'owner': CONTEXT, 'name': 'bindServiceAsUser', 'descriptor': ACCOUNT_BIND}
+               for row in account_calls), base
     extra = 'II' if base.name == 'pixel-qpr2-20261113' else ''
     bindings = {m['descriptor'] for m in classes[SERVICES]['methods'] if m['name'] == 'bindServiceLocked'}
-    assert f'({THREAD}{IBINDER}{INTENT}{STRING}Landroid/app/IServiceConnection;J{STRING}ZI{STRING}{THREAD}{STRING}I{extra})I' in bindings
+    bind_sig = f'({THREAD}{IBINDER}{INTENT}{STRING}Landroid/app/IServiceConnection;J{STRING}ZI{STRING}{THREAD}{STRING}I{extra})I'
+    assert bind_sig in bindings
+    verify_cold_bind(code, base.name, bind_sig)
+    job = instructions(code, JOB_CONTEXT, 'executeRunnableJob', EXECUTE_JOB)
+    job_calls = [r.get('method', {}).get('name') for r in job]
+    bind_at = job_calls.index('bindServiceAsUser')
+    assert job_calls.index('getServiceComponent') < bind_at < job_calls.index('noteActive'), base
+    assert any(r['opcode'] == '17' and r['units'][1:] == [0x8105, 0] for r in job[bind_at-32:bind_at]), base
+    started = [r.get('method', {}).get('name') for r in instructions(code, PROCESS_LIST, 'handleProcessStartedLocked', PROCESS_STARTED)]
+    assert started.index('getHostingRecord') < started.index('setPid') < started.index('dispatchProcessStarted'), base
     providers = {m['descriptor'] for m in classes[PROVIDER]['methods'] if m['name'] == 'getContentProviderImpl'}
-    assert f'({THREAD}{STRING}{IBINDER}I{"I" if extra else ""}{STRING * 2}ZI){PROVIDER_HOLDER}' in providers
+    provider_sig = f'({THREAD}{STRING}{IBINDER}I{"I" if extra else ""}{STRING * 2}ZI){PROVIDER_HOLDER}'
+    assert provider_sig in providers
+    verify_cold_start(code, base.name, provider_sig)
+    process_controllers = {m['descriptor'] for m in classes[ATMS]['methods'] if m['name'] == 'getProcessController'}
+    assert f'({STRING}I){WP}' in process_controllers, base
+    cold = instructions(code, QUEUE_IMPL, 'scheduleReceiverColdLocked', BROADCAST_COLD)
+    cold_names = [r.get('method', {}).get('name') for r in cold]
+    skip_at, fork_at = cold_names.index('shouldSkipReceiver'), cold_names.index('startProcessLocked')
+    assert 'finishReceiverActiveLocked' in cold_names[skip_at + 1:fork_at], base
+    assert cold[skip_at + 1]['opcode'] == '0c' and cold[skip_at + 2]['opcode'] == '38', base
+    sync_names = [r.get('method', {}).get('name') for r in instructions(code, SYNC_HANDLER, 'startSyncH', f'({SYNC_OP})V')]
+    assert 'callJobFinished' in sync_names[sync_names.index('dispatchSyncOperation') + 1:], base
+    assert 'bindServiceAsUser' in [r.get('method', {}).get('name') for r in instructions(code, SYNC_MANAGER, 'sendOnUnsyncableAccount', SYNC_PROBE)], base
+    activity = instructions(code, STARTER, 'executeRequest', f'({START_REQUEST})I')
+    firewall_at = next(i for i, r in enumerate(activity) if r.get('method', {}).get('descriptor') == FIREWALL_ACTIVITY
+                       and r['method']['owner'] == FIREWALL)
+    assert activity[firewall_at + 1]['opcode'] == '0a', base
+    assert any(r.get('method', {}).get('name') == 'sendResult' for r in activity[firewall_at+1:]), base
     skip = {m['descriptor'] for m in classes[AM + 'BroadcastSkipPolicy;']['methods'] if m['name'] == 'shouldSkipMessage'}
     assert f'({BR}{AM}BroadcastFilter;Z){STRING}' in skip
     refs = instructions(code, POWER, 'setWakeLockDisabledStateLocked', f'({WAKE_LOCK})Z')
@@ -129,9 +315,87 @@ def verify(base):
     refs = instructions(code, OPTIMIZER, 'freezeAppAsyncLSP', f'({PROC})V')
     assert any(call.get('owner') == OPTIMIZER and call['name'] == 'updateEarliestFreezableTime' and call['descriptor'] == f'({PROC}J)J'
                for ref in refs if (call := ref.get('method'))), (base.name, 'ordinary freeze scheduling')
-    refs = instructions(code, OPTIMIZER, 'freezeAppAsyncLSP', f'({PROC}J)V')
-    assert any(call.get('owner') == OPTIMIZER and call['name'] == 'freezeAppAsyncInternalLSP'
-               for ref in refs if (call := ref.get('method'))), (base.name, 'strict freeze scheduling')
+    refs = instructions(code, AMS_LOCAL, 'setDeviceIdleAllowlist', '([I[I)V')
+    lock, store = (next(i for i, ref in enumerate(refs) if ref.get('field', {}).get('owner') == AMS
+                        and ref['field']['name'] == name and ref['opcode'] == op)
+                   for name, op in (('mProcLock', '54'), ('mDeviceIdleAllowlist', '5b')))
+    lock_reg = (refs[lock]['units'][0] >> 8) & 0xf
+    assert any(ref['opcode'] == '1d' and ref['units'][0] >> 8 == lock_reg for ref in refs[lock+1:store]), (
+        base.name, 'permanent allowlist write under process lock')
+
+    temporary = f'({PROC}IJ)V'
+    refs = instructions(code, OPTIMIZER, 'unfreezeTemporarily', temporary)
+    calls = [call['name'] for ref in refs if (call := ref.get('method')) and call['owner'] == OPTIMIZER]
+    assert calls.index('updateEarliestFreezableTime') < calls.index('unfreezeAppLSP') < calls.index('freezeAppAsyncLSP'), (
+        base.name, 'native temporary thaw and requeue')
+    refs = instructions(code, AM + 'BroadcastQueueImpl;', 'dispatchReceivers',
+                        f'({AM}BroadcastProcessQueue;{BR}I{INTENT})Z')
+    calls = [call['name'] for ref in refs if (call := ref.get('method'))]
+    assert calls.index('unfreezeTemporarily') < calls.index('scheduleRegisteredReceiver') < calls.index('scheduleReceiver'), (
+        base.name, 'native broadcast delivery thaw before receiver callbacks')
+    adjuster = AM + 'psc/OomAdjuster;'
+    for source, source_sig, dest, dest_sig in (
+        ('applyResultsLSP', f'({STATE}ZJJIZ)Z', 'updateAppFreezeStateLSP', f'({STATE}IZII)V'),
+        ('updateAppFreezeStateLSP', f'({STATE}IZII)V', 'getFreezePolicy', f'({STATE})Z'),
+    ):
+        refs = instructions(code, adjuster, source, source_sig)
+        assert any(call['owner'] == adjuster and call['name'] == dest and call['descriptor'] == dest_sig
+                   for ref in refs if (call := ref.get('method'))), (base.name, 'OOM freeze protection refresh', source)
+    for owner, name, sig, thaw, thaw_sig in (
+        (AMS_LOCAL, 'addPendingTopUid', f'(II{THREAD})V', 'unfreezeProcess', '(II)V'),
+        (AM + 'ActivityManagerService$OomAdjusterCallback;', 'onProcessFreezabilityChanged',
+         f'({STATE}ZIZII)V', 'unfreezeAppLSP', f'({PROC}I)V'),
+    ):
+        refs = instructions(code, owner, name, sig)
+        assert any(call['owner'] == OPTIMIZER and call['name'] == thaw and call['descriptor'] == thaw_sig
+                   for ref in refs if (call := ref.get('method'))), (base.name, 'native activity/OOM recovery', name)
+    refs = instructions(code, adjuster, 'getFreezePolicy', f'({STATE})Z')
+    assert any(r['opcode'] == 'd5' and r['units'][1] == 0x180 for r in refs), (base.name, 'native CPU capability mask')
+    refs = instructions(code, adjuster, 'getCpuTimeReasons', f'({STATE}IZ)I')
+    assert {'hasForegroundServices', 'hasExecutingServices', 'isReceivingBroadcast', 'isCurAllowListed'} <= {
+        r.get('method', {}).get('name') for r in refs}, (base.name, 'native active work protection')
+    refs = instructions(code, AMS, 'doStopUidLocked', f'(I{UID_HOST})V')
+    assert any(r['opcode'] == '14' and r['units'][1:] == [2, 0x8000] for r in refs), (base.name, 'UID idle event')
+    for owner, source, descriptor, dest in (
+        (AMS, 'idleUidsLocked', '()V', 'doStopUidLocked'),
+        (AMS, 'doStopUidLocked', f'(I{UID_HOST})V', 'enqueueUidChangeLocked'),
+        (adjuster, 'updateUidsLSP', f'({AM}psc/ActiveUidsInternal;J)V', 'setIdle'),
+        (OOM_CALLBACK, 'onUidUpdated', f'({UID}I)V', 'enqueueUidChangeLocked'),
+        (OOM_CALLBACK, 'onProcessFreezabilityChanged', f'({STATE}ZIZII)V', 'freezeAppAsyncLSP'),
+    ):
+        refs = instructions(code, owner, source, descriptor)
+        assert any(r.get('method', {}).get('name') == dest for r in refs), (base.name, 'UID idle freeze path', source, dest)
+    local_start = instructions(code, AMS_LOCAL, 'startProcess', f'({STRING}{APP}ZZ{STRING}Landroid/content/ComponentName;ZI{STRING})V')
+    lock = next(i for i, ref in enumerate(local_start) if ref.get('field', {}).get('name') == 'mGlobalLock')
+    call = next(i for i, ref in enumerate(local_start) if ref.get('method', {}).get('descriptor') == START_PROCESS)
+    assert any(ref['opcode'] == '1d' for ref in local_start[lock+1:call]), (base.name, 'process start lock')
+    for owner, name, signature, dest, target in (
+        (USER_CONTROLLER, 'broadcastBootCompletedIntent', BOOT_COMPLETED, USER_CONTROLLER[:-1] + '$Injector;', 'broadcastIntent'),
+        (AMS, 'startProcessLocked', START_PROCESS, AM + 'ProcessList;', 'startProcessLocked'),
+        (AM + 'ProcessList$2;', 'handleUnsolicitedMessage', '(Ljava/io/DataInputStream;I)Z', EXIT_TRACKER, 'scheduleNoteLmkdProcKilled'),
+    ):
+        refs = instructions(code, owner, name, signature)
+        assert any(call['owner'] == dest and call['name'] == target
+                   for ref in refs if (call := ref.get('method'))), (base.name, 'autostart', owner, name)
+    queue = AM + 'BroadcastQueueImpl;'
+    skip = AM + 'BroadcastSkipPolicy;'
+    route = f'({AM}BroadcastProcessQueue;{BR}I{INTENT}){STRING}'
+    receiver = f'({BR}Ljava/lang/Object;){STRING}'
+    checked = f'({BR}Ljava/lang/Object;Z){STRING}'
+    for owner, name, signature, dest, target, target_sig in (
+        (queue, 'shouldSkipReceiver', route, skip, 'shouldSkipMessage', receiver),
+        (skip, 'shouldSkipMessage', receiver, skip, 'shouldSkipMessage', checked),
+        (skip, 'shouldSkipMessage', checked, skip, 'shouldSkipMessage', METHODS[skip]['shouldSkipMessage']),
+    ):
+        refs = instructions(code, owner, name, signature)
+        assert any(call['owner'] == dest and call['name'] == target and call['descriptor'] == target_sig
+                   for ref in refs if (call := ref.get('method'))), (base.name, 'boot delivery', owner, name)
+    cold = instructions(code, queue, 'scheduleReceiverColdLocked', f'({AM}BroadcastProcessQueue;)Z')
+    calls = [call['name'] for ref in cold if (call := ref.get('method'))]
+    assert calls.index('shouldSkipReceiver') < calls.index('startProcessLocked'), (base.name, 'boot gate before cold start')
+    visibility = instructions(code, VISIBILITY_HELPER, 'setActivityVisibilityState', VISIBILITY_SET)
+    calls = [r['method']['name'] for r in visibility if r.get('method', {}).get('owner') == ACTIVITY]
+    assert 'makeInvisible' in calls[calls.index('shouldBeVisibleUnchecked') + 1:], base.name
     for owner, name, sig in ((FREEZE_HANDLER, 'freezeProcess', f'({PROC})V'),
                              (OPTIMIZER, 'unfreezeAppInternalLSP', f'({PROC}IZ)Z')):
         refs = instructions(code, owner, name, sig)

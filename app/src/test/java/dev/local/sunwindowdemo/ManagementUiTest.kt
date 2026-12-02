@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -20,10 +21,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
-import dev.local.sunwindowdemo.core.ui.SettingsPage
-import dev.local.sunwindowdemo.features.background.BackgroundAppActions
-import dev.local.sunwindowdemo.features.background.BackgroundList
-import dev.local.sunwindowdemo.features.background.BackgroundAppScreen
+import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
 import dev.local.sunwindowdemo.features.background.BackgroundPolicy
 import dev.local.sunwindowdemo.features.background.BackgroundStore
 import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchScreen
@@ -64,77 +62,103 @@ class ManagementUiTest {
         compose.onNodeWithText("启用原厂防误触").assertIsDisplayed()
     }
 
-    @Test fun backgroundListKeepsQuickModeAndAppDetailsSeparate() {
+    @Test fun backgroundListDetailsAndAdvancedKeepSeparateControls() {
         val context = compose.activity
-        val packages = Shadows.shadowOf(context.packageManager)
         val pkg = "test.background.example"
-        val apps = listOf(LaunchableApp("com.tencent.mobileqq", "QQ"), LaunchableApp(pkg, "后台测试应用"))
-        apps.forEachIndexed { index, app ->
-            packages.installPackage(PackageInfo().apply {
-                packageName = app.packageName
-                applicationInfo = ApplicationInfo().apply { packageName = app.packageName; uid = 12000 + index }
+        val worker = "$pkg:worker"
+        val retainedOnly = "$pkg:retained"
+        BackgroundStore.protectProcess(context, pkg, retainedOnly, pkg, true)
+        Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
+            packageName = pkg
+            applicationInfo = ApplicationInfo().apply {
+                packageName = pkg; uid = 12000; processName = pkg; nonLocalizedLabel = "后台测试应用"
+            }
+            services = arrayOf(ServiceInfo().apply {
+                packageName = pkg; name = "$pkg.WorkerService"; processName = worker
             })
-        }
-        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.SYSTEM)
-        BackgroundStore.mode(context, apps.first().packageName, BackgroundPolicy.Mode.DEFAULT)
-        var details by mutableStateOf<String?>(null)
-        compose.setContent {
-            ComplementsTheme(dynamic = false) {
-                val selected = details
-                if (selected == null) BackgroundList(apps, true, 0.dp) { details = it }
-                else SettingsPage("后台测试应用", actions = { BackgroundAppActions(selected) }) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                        BackgroundAppScreen(selected)
-                    }
+        })
+        val controller = WindowController(context)
+        var selected by mutableStateOf<String?>(null)
+        var page by mutableStateOf(Page.Background)
+        try {
+            compose.setContent {
+                ComplementsTheme(dynamic = false) {
+                    ModuleApp(controller, page, { page = it }, { page = Page.Background }, appPackage = selected,
+                        openBackgroundApp = { selected = it; page = Page.BackgroundApp },
+                        openBackgroundAdvanced = { page = Page.BackgroundAdvanced })
                 }
             }
-        }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("后台测试应用").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("后台测试应用的后台模式").performClick()
-        compose.onNodeWithText("严格").performClick()
-        compose.runOnIdle {
-            assertNull(details)
-            assertEquals(BackgroundPolicy.Mode.STRICT, BackgroundStore.settings(context).rule(pkg).mode())
-        }
-        compose.onNodeWithText("后台测试应用").performClick()
-        compose.runOnIdle { assertEquals(pkg, details) }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("进程操作").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("保活优先级").assertDoesNotExist()
-        compose.onNodeWithText("恢复默认").assertIsDisplayed()
-        compose.onNodeWithText("全部放行").assertDoesNotExist()
-        compose.onNodeWithContentDescription("批量设置进程").performClick()
-        compose.onNodeWithText("全部冻结").assertIsDisplayed()
-        compose.onNodeWithText("全部放行").performClick()
-        compose.runOnIdle {
-            assertEquals(BackgroundPolicy.Action.ALLOW, BackgroundStore.settings(context).rule(pkg).batch())
-        }
-        compose.onNodeWithText(pkg).performClick()
-        compose.onNodeWithText("低内存时裁切").assertDoesNotExist()
-        compose.onNode(hasText("冻结") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-        compose.runOnIdle {
-            val rule = BackgroundStore.settings(context).rule(pkg)
-            assertEquals("${rule.actions()}", BackgroundPolicy.Action.FREEZE, BackgroundPolicy.action(rule, pkg, pkg, pkg))
-            assertEquals(BackgroundPolicy.Action.ALLOW, rule.batch())
-        }
-        compose.onNodeWithText("恢复默认").performClick()
-        compose.runOnIdle {
-            val rule = BackgroundStore.settings(context).rule(pkg)
-            assertEquals(BackgroundPolicy.Mode.STRICT, rule.mode())
-            assertNull(rule.batch())
-            assertTrue(rule.actions().isEmpty())
-        }
-        compose.onNodeWithText("不进缓存").assertIsOff().performClick().assertIsOn()
-        compose.runOnIdle {
-            val rule = BackgroundStore.settings(context).rule(pkg)
-            assertEquals(BackgroundPolicy.Action.ALLOW, BackgroundPolicy.action(rule, pkg, pkg, pkg))
-        }
-        val child = "$pkg:worker"
-        compose.runOnIdle { BackgroundStore.process(context, pkg, child, BackgroundPolicy.Action.FREEZE) }
-        compose.onNodeWithText(child).performScrollTo().performClick()
-        compose.onNodeWithText("低内存时裁切").assertIsDisplayed()
-            .performSemanticsAction(SemanticsActions.OnClick)
-        compose.runOnIdle {
-            assertEquals(BackgroundPolicy.Action.RECLAIM, BackgroundStore.settings(context).rule(pkg).actions()[child])
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("后台测试应用").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("后台运行").assertDoesNotExist()
+            compose.onNodeWithText("第三方应用").assertDoesNotExist()
+            compose.onNodeWithText("应用列表").assertDoesNotExist()
+            compose.onNodeWithContentDescription("后台管理选项").assertDoesNotExist()
+            compose.onNodeWithContentDescription("搜索应用").assertIsDisplayed()
+            compose.onNodeWithText("启用后台管理").assertIsOff().performClick().assertIsOn()
+            compose.onNodeWithText("启用自启动").assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle {
+                val settings = BackgroundStore.settings(context)
+                assertTrue(settings.enabled())
+                assertTrue(settings.autostartEnabled())
+            }
+            compose.onNodeWithText("启用后台管理").performClick().assertIsOff()
+            compose.onNodeWithText("启用自启动").assertIsOn().performClick().assertIsOff()
+            compose.onNodeWithText("后台测试应用").performClick()
+            compose.runOnIdle { assertEquals(pkg, selected) }
+            compose.onNodeWithText("自启动").assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle { assertTrue(BackgroundStore.settings(context).rule(pkg).autostart()) }
+            compose.onNodeWithText("后台运行").performClick()
+            compose.onNodeWithText("限制后台运行").performClick()
+            compose.onNodeWithText("保持运行").assertIsOff().performClick().assertIsOn()
+            compose.runOnIdle { assertTrue(BackgroundStore.settings(context).rule(pkg).keepActive()) }
+            compose.onNodeWithText("进程操作").assertDoesNotExist()
+            compose.onNodeWithText("高级设置").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("进程操作").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("后台运行").assertDoesNotExist()
+            compose.onNodeWithText("自启动").assertDoesNotExist()
+            compose.onNodeWithText("保持运行").assertDoesNotExist()
+            compose.onNodeWithText("降低主进程回收优先级").assertDoesNotExist()
+            compose.onNodeWithText("降低进程回收优先级").assertDoesNotExist()
+            compose.onNodeWithText(retainedOnly).assertExists()
+            compose.onNodeWithText(worker).assertExists()
+            compose.onNodeWithContentDescription("搜索进程").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput(" WoRkEr ")
+            compose.onNodeWithText(pkg).assertDoesNotExist()
+            compose.onNodeWithText(retainedOnly).assertDoesNotExist()
+            compose.onNodeWithText(worker).assertExists()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.onNodeWithText(pkg).assertExists()
+            compose.onNodeWithText("恢复默认").assertDoesNotExist()
+            compose.onNodeWithContentDescription("批量设置进程").performClick()
+            compose.onNodeWithText("全部冻结").assertExists()
+            compose.onNodeWithText("恢复默认").assertExists()
+            compose.onNodeWithText("全部放行").performClick()
+            val workerRow = compose.onNodeWithText(worker)
+            val retainProcess = compose.onNodeWithText("降低进程回收优先级")
+            workerRow.performScrollTo().performClick()
+            retainProcess.assertIsOff().performClick()
+            workerRow.performScrollTo().performClick()
+            retainProcess.assertIsOn()
+            compose.onNodeWithText("低内存时裁切").assertDoesNotExist()
+            compose.onNode(hasText("冻结") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+            compose.runOnIdle {
+                val rule = BackgroundStore.settings(context).rule(pkg)
+                assertEquals(BackgroundPolicy.Action.FREEZE, BackgroundPolicy.action(rule, pkg, worker, pkg))
+                assertEquals(BackgroundPolicy.Action.ALLOW, rule.batch())
+                assertEquals(setOf(retainedOnly, worker), rule.retainedProcesses())
+            }
+            compose.onNodeWithContentDescription("批量设置进程").performClick()
+            compose.onNodeWithText("恢复默认").performClick()
+            compose.runOnIdle {
+                val rule = BackgroundStore.settings(context).rule(pkg)
+                assertEquals(BackgroundPolicy.Mode.DENY, rule.mode())
+                assertTrue(rule.autostart())
+                assertNull(rule.batch())
+                assertTrue(rule.actions().isEmpty())
+                assertEquals(setOf(retainedOnly, worker), rule.retainedProcesses())
+            }
+        } finally {
+            controller.close()
         }
     }
 
@@ -145,9 +169,10 @@ class ManagementUiTest {
             packageName = pkg
             applicationInfo = ApplicationInfo().apply { packageName = pkg; uid = 12005 }
         })
+        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.DENY)
         compose.setContent {
             ComplementsTheme(dynamic = false) {
-                Column { BackgroundAppScreen(pkg) }
+                Column { BackgroundAdvancedScreen(pkg) }
             }
         }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("后台播放保护").fetchSemanticsNodes().isNotEmpty() }

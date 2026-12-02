@@ -8,7 +8,7 @@ enum class Page(val title: String) {
     Harassment("骚扰拦截"),
     SuggestionApps("链接与分享口令"),
     BackgroundWakeLocks("后台唤醒锁限制"),
-    Background("墓碑"), BackgroundApp("进程设置"),
+    Background("后台管理"), BackgroundApp("后台管理"), BackgroundAdvanced("高级设置"),
     GameHandle("小白条位置"),
     SystemControls("状态栏与控制中心"),
 }

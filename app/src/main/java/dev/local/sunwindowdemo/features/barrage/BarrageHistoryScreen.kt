@@ -51,7 +51,7 @@ fun BarrageHistoryScreen(apps: List<LaunchableApp>, bottomInset: Dp = 0.dp) {
                     if (time > 0) append(" · ").append(DateFormat.getDateTimeInstance().format(Date(time)))
                     if (text.isNotBlank()) append(" · ").append(text)
                 }
-                SettingRow(title, subtitle, leading = { BarrageAppIcon(app) })
+                SettingRow(title, subtitle, leading = { AppListIcon(app) })
             }
             if (history.isNotEmpty()) {
                 item {

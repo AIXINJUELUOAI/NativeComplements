@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.database.ContentObserver;
 import dev.local.sunwindowdemo.features.shade.ShadeStore;
 import io.github.libxposed.api.XposedInterface;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
@@ -115,9 +116,7 @@ public final class MediaVolumeModule {
                                 Object listeners = listenerInfo.invoke(control);
                                 View.OnClickListener original = listeners == null ? null
                                         : (View.OnClickListener)clickListener.get(listeners);
-                                control.setOnClickListener(v -> {
-                                    if (!mixer.toggleExpanded() && original != null) original.onClick(v);
-                                });
+                                bindVolumeControl(control, original, mixer::toggleExpanded);
                             } catch (ReflectiveOperationException | RuntimeException error) {
                                 Log.w(TAG, "Volume control binding unavailable", error);
                             }
@@ -129,6 +128,18 @@ public final class MediaVolumeModule {
             }
             return result;
         });
+    }
+
+    static void bindVolumeControl(View control, View.OnClickListener original, BooleanSupplier toggleMixer) {
+        control.setOnClickListener(v -> {
+            if (!toggleMixer.getAsBoolean() && original != null) original.onClick(v);
+        });
+        if (original != null && !control.hasOnLongClickListeners()) {
+            control.setOnLongClickListener(v -> {
+                original.onClick(v);
+                return true; // Consumed: releasing the press must not also toggle the mixer.
+            });
+        }
     }
 
     private MediaPlayers getPlayers(Context context) throws ReflectiveOperationException {

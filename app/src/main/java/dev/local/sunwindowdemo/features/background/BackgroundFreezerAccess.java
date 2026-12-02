@@ -166,7 +166,7 @@ final class BackgroundFreezerAccess {
         catch (IOException | ReflectiveOperationException failure) { logOnce("CLEANUP_" + failure.getClass().getSimpleName()); }
     }
 
-    /** Revert existing V2 operations that no longer match the rules. */
+    /** Release owned V2 freezes when a protection applies or the rule returns to native execution. */
     void reconcile() {
         Object manager = host.manager();
         if (manager == null || owned.isEmpty()) return;

@@ -1,10 +1,7 @@
 package dev.local.sunwindowdemo.features.gamemode
 
 import android.content.SharedPreferences
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.os.Bundle
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
@@ -21,7 +18,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -104,7 +100,7 @@ fun GameQuickScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp 
                     SelectedGrid(quickApps, { pkg -> apps.firstOrNull { it.packageName == pkg }?.label ?: pkg },
                         onRemove = { GameModeStore.quickApp(context, it, false) },
                         onMove = { id, direction -> GameModeStore.moveQuickApp(context, id, direction) }) { pkg ->
-                        GameIcon(apps.firstOrNull { it.packageName == pkg } ?: LaunchableApp(pkg, pkg))
+                        AppListIcon(apps.firstOrNull { it.packageName == pkg } ?: LaunchableApp(pkg, pkg))
                     }
                 }) { app -> AppChoice(app, false, { GameModeStore.quickApp(context, app.packageName, it) }, quickApps.size < GameModeStore.APP_LIMIT) }
         } else {
@@ -131,7 +127,7 @@ private fun availableApps(apps: List<LaunchableApp>) = apps.filter { it.packageN
 @Composable
 private fun AppChoice(app: LaunchableApp, checked: Boolean, onSelect: (Boolean) -> Unit, enabled: Boolean = true) {
     SettingRow(app.label, app.packageName, onClick = if (enabled) ({ onSelect(!checked) }) else null,
-        leading = { GameIcon(app) }, trailing = { Switch(checked, onSelect, enabled = enabled, modifier = Modifier.semantics { contentDescription = app.label }) })
+        leading = { AppListIcon(app) }, trailing = { Switch(checked, onSelect, enabled = enabled, modifier = Modifier.semantics { contentDescription = app.label }) })
 }
 
 @Composable
@@ -193,17 +189,4 @@ private fun QuickIcon(id: String) {
         else -> return Glyph("apps")
     }
     Icon(painterResource(resource), null, Modifier.size(42.dp), tint = MaterialTheme.colorScheme.onSurface)
-}
-
-@Composable
-private fun GameIcon(app: LaunchableApp) {
-    val bitmap = remember(app.packageName, app.icon) {
-        app.icon?.let { drawable ->
-            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also {
-                val old = android.graphics.Rect(drawable.bounds); drawable.setBounds(0, 0, 96, 96)
-                drawable.draw(Canvas(it)); drawable.bounds = old
-            }.asImageBitmap()
-        }
-    }
-    if (bitmap == null) Glyph("apps") else Image(bitmap, null, Modifier.size(42.dp))
 }

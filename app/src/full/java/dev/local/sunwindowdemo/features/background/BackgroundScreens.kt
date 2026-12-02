@@ -6,26 +6,30 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.core.ui.AppListIcon
 import dev.local.sunwindowdemo.core.ui.GroupTitle
 import dev.local.sunwindowdemo.core.ui.Hint
-import dev.local.sunwindowdemo.core.ui.IconToggleRow
+import dev.local.sunwindowdemo.core.ui.LocalAppQuery
 import dev.local.sunwindowdemo.core.ui.SettingRow
 import dev.local.sunwindowdemo.core.ui.SettingsGroup
 import dev.local.sunwindowdemo.core.ui.SliderRow
@@ -104,9 +108,6 @@ fun BackgroundWakeLockScreen(apps: List<LaunchableApp>, loaded: Boolean, bottom:
 fun BackgroundAppActions(pkg: String) {
     val context = LocalContext.current
     var shown by remember(pkg) { mutableStateOf(false) }
-    TextButton(onClick = { BackgroundStore.batch(context, pkg, null) }) {
-        Text("恢复默认")
-    }
     Box {
         IconButton(onClick = { shown = true }) {
             Icon(Icons.Default.MoreVert, "批量设置进程")
@@ -119,6 +120,10 @@ fun BackgroundAppActions(pkg: String) {
             DropdownMenuItem(text = { Text("全部冻结") }, onClick = {
                 shown = false
                 BackgroundStore.batch(context, pkg, Action.FREEZE)
+            })
+            DropdownMenuItem(text = { Text("恢复默认") }, onClick = {
+                shown = false
+                BackgroundStore.batch(context, pkg, null)
             })
         }
     }
@@ -147,39 +152,40 @@ fun BackgroundList(apps: List<LaunchableApp>, loaded: Boolean, bottom: Dp, openA
     val context = LocalContext.current
     val settings = backgroundSettings { BackgroundStore.settings(it) }
     val eligible by appCatalog(apps, manageable = true)
-    AppListPicker(eligible.orEmpty(), "第三方应用", bottom, loaded = loaded && eligible != null,
+    AppListPicker(eligible.orEmpty(), title = null, bottomInset = bottom, loaded = loaded && eligible != null,
         modifier = Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp), header = {
-        SettingsGroup {
-            ToggleRow("启用墓碑", value = settings.enabled()) {
-                BackgroundStore.enabled(context, it)
+            SettingsGroup {
+                ToggleRow("启用后台管理", value = settings.enabled()) { BackgroundStore.enabled(context, it) }
+                ToggleRow("启用自启动", value = settings.autostartEnabled()) { BackgroundStore.autostartEnabled(context, it) }
             }
         }
-    }) { app ->
-        val mode = settings.rule(app.packageName).mode()
+    ) { app ->
         SettingsGroup {
-            SettingRow(app.label, leading = { AppListIcon(app) }, onClick = { openApp(app.packageName) }, trailing = {
-                var choosing by remember { mutableStateOf(false) }
-                Box {
-                    TextButton(onClick = { choosing = true }) {
-                        Text(modeLabel(mode))
-                        Icon(Icons.Default.ArrowDropDown, "${app.label}的后台模式")
-                    }
-                    DropdownMenu(choosing, onDismissRequest = { choosing = false }) {
-                        Mode.entries.forEach { value ->
-                            DropdownMenuItem(text = { Text(modeLabel(value)) }, onClick = {
-                                BackgroundStore.mode(context, app.packageName, value)
-                                choosing = false
-                            })
-                        }
-                    }
-                }
-            })
+            SettingRow(app.label, onClick = { openApp(app.packageName) }, leading = { AppListIcon(app) })
         }
     }
 }
 
 @Composable
-fun BackgroundAppScreen(pkg: String?) {
+fun BackgroundAppScreen(pkg: String?, openAdvanced: (String) -> Unit) {
+    val context = LocalContext.current
+    if (pkg == null) return
+    val settings = backgroundSettings { BackgroundStore.settings(it) }
+    val rule = settings.rule(pkg)
+    SettingsGroup {
+        ToggleRow("自启动", value = rule.autostart()) { BackgroundStore.autostart(context, pkg, it) }
+        choiceRow("后台运行", modeLabel(rule.mode()), Mode.entries, ::modeLabel) {
+            BackgroundStore.mode(context, pkg, it)
+        }
+        ToggleRow("保持运行", value = rule.keepActive()) {
+            BackgroundStore.keepActive(context, pkg, it)
+        }
+        SettingRow("高级设置", onClick = { openAdvanced(pkg) })
+    }
+}
+
+@Composable
+fun BackgroundAdvancedScreen(pkg: String?) {
     val context = LocalContext.current
     if (pkg == null) return
     val rule = backgroundSettings { BackgroundStore.settings(it) }.rule(pkg)
@@ -216,54 +222,64 @@ fun BackgroundAppScreen(pkg: String?) {
         Hint("未找到可配置的应用进程。")
         return
     }
-    SettingsGroup {
-        ToggleRow("后台保护", value = rule.protectBackground()) {
-            BackgroundStore.protectBackground(context, pkg, it)
-        }
-        ToggleRow("保持运行", value = rule.keepActive()) {
-            BackgroundStore.keepActive(context, pkg, it)
-        }
-        if (rule.mode() == Mode.STRICT && BackgroundPolicy.supportsPlaybackOverride(pkg)) {
+    if (rule.mode() == Mode.DENY && BackgroundPolicy.supportsPlaybackOverride(pkg)) {
+        SettingsGroup {
             ToggleRow("后台播放保护", value = rule.playbackProtected()) {
                 BackgroundStore.protectPlayback(context, pkg, it)
             }
         }
     }
     GroupTitle("进程操作")
-    SettingsGroup {
-        val names = listOf(main) + (declared + observed + rule.actions().keys).toSortedSet().filter { it != main }
-        for (name in names) {
-            val choices = listOf(null, Action.ALLOW, Action.FREEZE) +
-                if (name == main) emptyList() else listOf(Action.RECLAIM, Action.TRIM)
-            choiceRow(name, actionLabel(BackgroundPolicy.action(rule, pkg, name, main)), choices, ::actionLabel) {
-                BackgroundStore.process(context, pkg, name, it)
-            }
+    val query = LocalAppQuery.current.trim()
+    val others = (declared + observed + rule.actions().keys + rule.retainedProcesses()).toSortedSet()
+    others.remove(main)
+    val names = (listOf(main) + others).filter { it.contains(query, ignoreCase = true) }
+    if (names.isEmpty()) Hint("没有匹配的进程")
+    else SettingsGroup {
+        val choices = listOf(null, Action.ALLOW, Action.FREEZE)
+        for (name in names) key(name) {
+            val retained = rule.protectsProcess(name, main)
+            choiceRow(name, actionLabel(BackgroundPolicy.action(rule, pkg, name, main)), choices, ::actionLabel,
+                extra = { dismiss ->
+                    DropdownMenuItem(
+                        text = { Text("降低进程回收优先级") },
+                        leadingIcon = { Checkbox(retained, onCheckedChange = null) },
+                        modifier = Modifier.semantics {
+                            role = Role.Checkbox
+                            toggleableState = ToggleableState(retained)
+                        },
+                        onClick = {
+                            dismiss()
+                            BackgroundStore.protectProcess(context, pkg, name, main, !retained)
+                        },
+                    )
+                }
+            ) { BackgroundStore.process(context, pkg, name, it) }
         }
     }
 }
 
 @Composable
 private fun <T> choiceRow(title: String, current: String, choices: List<T>, label: (T) -> String,
-                          save: (T) -> Unit) {
+                          extra: @Composable (dismiss: () -> Unit) -> Unit = {}, save: (T) -> Unit) {
     var shown by remember { mutableStateOf(false) }
     Box {
         SettingRow(title, current, onClick = { shown = true })
         DropdownMenu(shown, onDismissRequest = { shown = false }) {
             choices.forEach { choice -> DropdownMenuItem(text = { Text(label(choice)) }, onClick = { shown = false; save(choice) }) }
+            extra { shown = false }
         }
     }
 }
 
 private fun modeLabel(mode: Mode) = when (mode) {
-    Mode.SYSTEM -> "系统"
-    Mode.DEFAULT -> "默认"
-    Mode.STRICT -> "严格"
+    Mode.SMART -> "智能后台"
+    Mode.ALLOW -> "允许后台运行"
+    Mode.DENY -> "限制后台运行"
 }
 
 private fun actionLabel(action: Action?) = when (action) {
     null -> "跟随应用设置"
     Action.ALLOW -> "放行"
     Action.FREEZE -> "冻结"
-    Action.RECLAIM -> "低内存时裁切"
-    Action.TRIM -> "结束（裁切）"
 }

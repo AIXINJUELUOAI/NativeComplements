@@ -11,6 +11,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -23,7 +24,10 @@ public final class BackgroundStore {
     private static final String ENABLED = "enabled";
     private static final String PROTECT_PLAYBACK = "protect_playback";
     private static final String KEEP_ACTIVE = "keep_active";
-    private static final String PROTECT_BACKGROUND = "protect_background";
+    private static final String PROTECT_BACKGROUND = "protect_background"; // legacy default process only
+    private static final String RETAINED_PROCESSES = "retained_processes";
+    private static final String AUTOSTART_ENABLED = "autostart_enabled";
+    private static final String AUTOSTART = "autostart";
     private static final String WAKE_LOCKS = "background_wake_locks";
     private static final String WAKE_LOCKS_ENABLED = "background_wake_locks_enabled";
     public static final WakeLockRule DEFAULT_WAKE_LOCK_RULE = new WakeLockRule(30, 15, 60);
@@ -50,6 +54,7 @@ public final class BackgroundStore {
         SharedPreferences prefs = prefs(context);
         Bundle bundle = new Bundle();
         bundle.putBoolean(ENABLED, prefs.getBoolean(ENABLED, false));
+        bundle.putBoolean(AUTOSTART_ENABLED, prefs.getBoolean(AUTOSTART_ENABLED, false));
         bundle.putString(RULES, prefs.getString(RULES, "{}"));
         bundle.putString(WAKE_LOCKS, prefs.getString(WAKE_LOCKS, "{}"));
         bundle.putBoolean(WAKE_LOCKS_ENABLED, prefs.getBoolean(WAKE_LOCKS_ENABLED, true));
@@ -118,35 +123,51 @@ public final class BackgroundStore {
     public static Settings settings(Context context) { return settings(read(context)); }
 
     static Settings settings(Bundle bundle) {
-        if (bundle == null) return new Settings(false, Map.of());
+        if (bundle == null) return new Settings(false, false, Map.of());
         Map<String, AppRule> rules = new HashMap<>();
         JSONObject json = object(bundle.getString(RULES));
         for (Iterator<String> i = json.keys(); i.hasNext();) {
             String pkg = i.next();
             JSONObject row = json.optJSONObject(pkg);
             if (row == null) continue;
-            Mode mode = value(Mode.class, row.optString("mode"), Mode.STRICT);
+            Mode mode = storedMode(row.optString("mode"));
+            if (mode == null) mode = Mode.SMART;
             Action batch = value(Action.class, row.optString("batch"), null);
-            if (!canBatch(batch)) batch = null;
             Map<String, Action> actions = new HashMap<>();
             JSONObject processes = row.optJSONObject("processes");
             if (processes != null) for (Iterator<String> names = processes.keys(); names.hasNext();) {
                 String name = names.next();
-                Action action = value(Action.class, processes.optString(name), null);
+                String stored = processes.optString(name);
+                // Old low-memory rules already froze the process; retire only the killing step.
+                // The old immediate kill rule has no safe equivalent, so it follows the app mode.
+                Action action = "RECLAIM".equals(stored) && name.startsWith(pkg + ":")
+                    ? Action.FREEZE : value(Action.class, stored, null);
                 if (action != null) actions.put(name, action);
             }
             boolean protectPlayback = !supportsPlaybackOverride(pkg) || row.optBoolean(PROTECT_PLAYBACK, defaultPlaybackProtection(pkg));
-            rules.put(pkg, new AppRule(mode, batch, actions, protectPlayback, row.optBoolean(KEEP_ACTIVE), row.optBoolean(PROTECT_BACKGROUND)));
+            JSONArray retained = row.optJSONArray(RETAINED_PROCESSES);
+            rules.put(pkg, new AppRule(mode, batch, actions, protectPlayback, row.optBoolean(KEEP_ACTIVE),
+                retained == null && row.optBoolean(PROTECT_BACKGROUND), Boolean.TRUE.equals(row.opt(AUTOSTART)),
+                retainedProcesses(retained)));
         }
-        return new Settings(bundle.getBoolean(ENABLED), rules);
+        return new Settings(bundle.getBoolean(ENABLED), bundle.getBoolean(AUTOSTART_ENABLED), rules);
     }
 
     public static void enabled(Context context, boolean value) {
         save(context, prefs(context).edit().putBoolean(ENABLED, value));
     }
 
+    public static void autostartEnabled(Context context, boolean value) {
+        save(context, prefs(context).edit().putBoolean(AUTOSTART_ENABLED, value));
+    }
+
     public static synchronized void mode(Context context, String pkg, Mode mode) {
         change(context, pkg, row -> row.put("mode", mode.name()));
+    }
+
+    public static synchronized void autostart(Context context, String pkg, boolean enabled) {
+        // This controls admission only; enabling it never schedules a process start.
+        change(context, pkg, row -> row.put(AUTOSTART, enabled));
     }
 
     public static synchronized void protectPlayback(Context context, String pkg, boolean enabled) {
@@ -158,12 +179,32 @@ public final class BackgroundStore {
         change(context, pkg, row -> row.put(KEEP_ACTIVE, enabled));
     }
 
-    public static synchronized void protectBackground(Context context, String pkg, boolean enabled) {
-        change(context, pkg, row -> row.put(PROTECT_BACKGROUND, enabled));
+    public static synchronized void protectProcess(Context context, String pkg, String name, String main, boolean enabled) {
+        if (!validProcessName(name) || !validProcessName(main)) return;
+        change(context, pkg, row -> {
+            JSONArray saved = row.optJSONArray(RETAINED_PROCESSES);
+            Set<String> names = retainedProcesses(saved);
+            // First edit materializes the legacy main-only flag using the actual manifest default process.
+            if (saved == null && row.optBoolean(PROTECT_BACKGROUND)) names.add(main);
+            if (enabled) names.add(name); else names.remove(name);
+            // Empty is an explicit override; do not fall back to the legacy flag after clearing.
+            row.put(RETAINED_PROCESSES, new JSONArray(names));
+        });
+    }
+
+    private static Set<String> retainedProcesses(JSONArray saved) {
+        Set<String> names = new TreeSet<>();
+        if (saved != null) for (int i = 0; i < saved.length(); i++) {
+            if (saved.opt(i) instanceof String name && validProcessName(name)) names.add(name);
+        }
+        return names;
+    }
+
+    private static boolean validProcessName(String name) {
+        return name != null && name.length() <= 255 && name.matches("[a-zA-Z0-9_.:]+");
     }
 
     public static synchronized void batch(Context context, String pkg, Action action) {
-        if (!canBatch(action)) throw new IllegalArgumentException("batch action");
         change(context, pkg, row -> {
             if (action == null) row.remove("batch"); else row.put("batch", action.name());
             if (action == Action.FREEZE) row.put(KEEP_ACTIVE, false);

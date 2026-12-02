@@ -13,6 +13,17 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=35)
 public class ShareWindowTest {
+    @Test public void shareSheetExceptionOnlyMatchesSendAndSendMultiple(){
+        for(String action:new String[]{Intent.ACTION_SEND,Intent.ACTION_SEND_MULTIPLE}){
+            Intent chooser=Intent.createChooser(new Intent(action).setType("application/vnd.android.package-archive"),null);
+            assertTrue(ShareWindow.shareChooserIntent(chooser));
+            assertFalse(ShareWindow.eligibleIntent(chooser,true));
+            chooser.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            assertFalse(ShareWindow.shareChooserIntent(chooser));
+        }
+        assertFalse(ShareWindow.shareChooserIntent(Intent.createChooser(new Intent(Intent.ACTION_VIEW),null)));
+        assertFalse(ShareWindow.shareChooserIntent(new Intent(Intent.ACTION_CHOOSER).putExtra(Intent.EXTRA_INTENT,"not an intent")));
+    }
     @Test public void ordinaryCrossAppIntentsAreEligibleButSystemInteractionsAreNot(){
         assertTrue(ShareWindow.eligibleIntent(new Intent(Intent.ACTION_SEND),false));
         assertTrue(ShareWindow.eligibleIntent(new Intent(Intent.ACTION_SEND_MULTIPLE),false));

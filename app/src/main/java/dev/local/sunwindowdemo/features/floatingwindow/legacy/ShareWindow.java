@@ -45,6 +45,16 @@ final class ShareWindow {
             ||ActivityOptions.class.getDeclaredMethod("getLaunchRootTask").invoke(options)!=null
             ||ActivityOptions.class.getDeclaredMethod("getLaunchTaskFragmentToken").invoke(options)!=null);
     }
+    /** Only a real share sheet, not a chooser wrapping a picker, installer, or VIEW. */
+    static boolean shareChooserIntent(Intent intent){
+        if(intent==null||!Intent.ACTION_CHOOSER.equals(intent.getAction()))return false;
+        int separateTask=Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_MULTIPLE_TASK|Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+            |Intent.FLAG_ACTIVITY_CLEAR_TASK|Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_TASK_ON_HOME
+            |Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT|Intent.FLAG_ACTIVITY_REORDER_TO_FRONT|Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED;
+        if((intent.getFlags()&separateTask)!=0)return false;
+        Intent shared=intent.getParcelableExtra(Intent.EXTRA_INTENT,Intent.class);
+        return shared!=null&&(Intent.ACTION_SEND.equals(shared.getAction())||Intent.ACTION_SEND_MULTIPLE.equals(shared.getAction()));
+    }
     static boolean installerIntent(Intent intent){
         if(intent==null)return false;
         String action=intent.getAction();

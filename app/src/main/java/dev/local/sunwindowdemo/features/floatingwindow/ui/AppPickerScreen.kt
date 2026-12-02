@@ -4,9 +4,6 @@ import android.content.pm.ApplicationInfo
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,7 +11,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -52,7 +48,7 @@ fun AppPickerScreen(controller: WindowController, bottomInset: Dp = 0.dp, window
             Row(Modifier.fillMaxWidth().clickable {
                 save(if (checked) excluded - app.packageName else excluded + app.packageName)
             }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                AppIcon(app)
+                AppListIcon(app)
                 Column(Modifier.weight(1f)) {
                     Text(app.label, style = MaterialTheme.typography.titleMedium)
                     Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -62,17 +58,4 @@ fun AppPickerScreen(controller: WindowController, bottomInset: Dp = 0.dp, window
             }
         }
     }
-}
-
-@Composable
-private fun AppIcon(app: LaunchableApp?) {
-    val bitmap = remember(app?.packageName, app?.icon) {
-        app?.icon?.let { drawable ->
-            Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also {
-                val old = android.graphics.Rect(drawable.bounds)
-                drawable.setBounds(0, 0, 96, 96); drawable.draw(Canvas(it)); drawable.bounds = old
-            }.asImageBitmap()
-        }
-    }
-    if (bitmap == null) Glyph("apps") else Image(bitmap, null, Modifier.size(42.dp))
 }

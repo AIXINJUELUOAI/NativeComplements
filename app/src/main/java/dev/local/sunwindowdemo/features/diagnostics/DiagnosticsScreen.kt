@@ -10,11 +10,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.core.RootCommand
+import dev.local.sunwindowdemo.features.background.BackgroundLaunchLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -68,13 +70,18 @@ fun DiagnosticsScreen(bottomInset: Dp = 0.dp) {
     var state by remember { mutableStateOf(Bundle()) }
     var busy by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(false) }
+    var hasLaunches by remember { mutableStateOf(false) }
     var confirmStart by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     val active = state.getBoolean("starting") || state.getBoolean("recording") || state.getBoolean("stopping")
+    var launchesOnly by rememberSaveable { mutableStateOf(true) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri == null) busy = false else scope.launch {
             message = try {
-                withContext(Dispatchers.IO) { DiagnosticsStore.export(application, uri) }
+                val only = launchesOnly
+                withContext(Dispatchers.IO) {
+                    if (only) DiagnosticsStore.exportLaunches(application, uri) else DiagnosticsStore.export(application, uri)
+                }
                 "已导出 ZIP，分享前请检查隐私信息。"
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) {
@@ -85,8 +92,12 @@ fun DiagnosticsScreen(bottomInset: Dp = 0.dp) {
     LaunchedEffect(application) {
         withContext(Dispatchers.IO) { DiagnosticsStore.connect(application) }
         while (true) {
-            state = withContext(Dispatchers.IO) { DiagnosticsStore.state() }
-            loaded = state.getBoolean("loaded")
+            val (current, launchEvents) = withContext(Dispatchers.IO) {
+                DiagnosticsStore.state() to BackgroundLaunchLog.hasEvents(application)
+            }
+            state = current
+            loaded = current.getBoolean("loaded")
+            hasLaunches = launchEvents
             delay(500)
         }
     }
@@ -141,9 +152,16 @@ fun DiagnosticsScreen(bottomInset: Dp = 0.dp) {
         }) { Text("停止") }
         OutlinedButton(enabled = loaded && !busy && !active && state.getBoolean("canExport"), onClick = {
             busy = true
+            launchesOnly = false
             try { export.launch("native-complements-diagnostics.zip") }
             catch (_: Exception) { busy = false; message = "无法打开文件选择器，请稍后重试。" }
         }) { Text("导出 ZIP") }
+        OutlinedButton(enabled = loaded && !busy && hasLaunches, onClick = {
+            busy = true
+            launchesOnly = true
+            try { export.launch("native-complements-launches.zip") }
+            catch (_: Exception) { busy = false; message = "无法打开文件选择器，请稍后重试。" }
+        }) { Text("导出启动事件") }
         OutlinedButton(enabled = loaded && !busy && !active, onClick = {
             busy = true
             scope.launch {

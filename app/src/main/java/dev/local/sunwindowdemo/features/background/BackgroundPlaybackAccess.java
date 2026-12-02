@@ -31,14 +31,14 @@ final class BackgroundPlaybackAccess {
     private static final int MAX_DUMP_BYTES = 256 * 1024;
     private static final int DUMP_TIMEOUT_MS = 900;
     private static final Pattern TRACK_ROW = Pattern.compile(
-        "^\\s*(?:[A-Za-z][\\w+-]*\\s+)?(\\d+)\\s+(yes|no)\\s+(\\d+)/\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)"
+        "^\\s*(?:F\\d+\\s+S\\s+|[A-Za-z][\\w+-]*\\s+)?(\\d+)\\s+(yes|no)\\s+(\\d+)/\\s*(\\d+)\\s+(\\d+)\\s+(\\d+)"
         + "\\s+.*?\\s+(?:true|false)\\s+([0-9A-Fa-f]{8})\\s+\\d+\\s+\\d+\\s+.*$");
 
     record Owner(int uid, int pid, int session) {}
     record Track(Owner owner, int id, int port) {}
     record Sample(boolean active, boolean mixer, String frames) {}
     private record Player(Owner owner, int interfaceId) {}
-    private record Group(Set<Player> players, long foregroundChange) {}
+    private record Group(Set<Player> players, long reviewChange) {}
     private record Review(Map<Track, String> idleFrames, boolean confirmed) {}
 
     private final BackgroundHost host;
@@ -93,6 +93,7 @@ final class BackgroundPlaybackAccess {
                     }
                 } catch (ReflectiveOperationException | RuntimeException failure) {
                     host.playbackReady(false);
+                    refresh();
                     host.unavailable("PLAYBACK", failure);
                     return;
                 }
@@ -125,7 +126,10 @@ final class BackgroundPlaybackAccess {
         Map<Integer, Group> next = new HashMap<>();
         if (serviceLookup != null) playing.forEach((uid, players) -> {
             if (host.canReviewPlayback(uid) && players.stream().allMatch(p -> p.owner.pid > 1 && p.owner.session > 0)) {
-                next.put(uid, new Group(Set.copyOf(players), host.foregroundChange(uid)));
+                Group group = new Group(Set.copyOf(players), host.playbackReviewChange(uid));
+                // A player set that changes away and back must not accept an earlier in-flight sample.
+                Group previous = candidates.get(uid);
+                next.put(uid, group.equals(previous) ? previous : group);
             }
         });
         if (!candidates.equals(next)) {
@@ -138,24 +142,26 @@ final class BackgroundPlaybackAccess {
 
     private void publish() {
         Set<Integer> protectedUids = new HashSet<>(playing.keySet());
-        reviews.forEach((uid, review) -> { if (review.confirmed) protectedUids.remove(uid); });
+        reviews.forEach((uid, review) -> {
+            if (review.confirmed && currentReview(uid, candidates.get(uid))) protectedUids.remove(uid);
+        });
         host.playback(Set.copyOf(protectedUids));
     }
 
-    private Map<Integer, Group> pending() {
-        Map<Integer, Group> pending = new HashMap<>(candidates);
-        reviews.forEach((uid, review) -> { if (review.confirmed) pending.remove(uid); });
-        return pending;
+    private boolean currentReview(int uid, Group group) {
+        return group != null && group == candidates.get(uid) && host.canReviewPlayback(uid)
+            && group.reviewChange == host.playbackReviewChange(uid);
     }
 
     private void schedule(long delay) {
         host.worker.removeCallbacks(probe);
-        if (!inFlight && !pending().isEmpty()) host.worker.postDelayed(probe, delay);
+        if (!inFlight && !candidates.isEmpty()) host.worker.postDelayed(probe, delay);
     }
 
     private void probe() {
-        Map<Integer, Group> pending = pending();
-        if (inFlight || pending.isEmpty()) return;
+        // Recheck confirmed players too: the same player can resume without changing identity.
+        Map<Integer, Group> sampled = candidates;
+        if (inFlight || sampled.isEmpty()) return;
         inFlight = true;
         probeWorker.execute(() -> {
             Map<Track, Sample> tracks;
@@ -164,22 +170,21 @@ final class BackgroundPlaybackAccess {
                 host.worker.post(() -> {
                     if (!probeFailureReported) host.unavailable("PLAYBACK_PROBE", failure);
                     probeFailureReported = true;
-                    finish(pending, Map.of());
+                    finish(sampled, Map.of());
                 });
                 return;
             }
-            host.worker.post(() -> finish(pending, tracks));
+            host.worker.post(() -> finish(sampled, tracks));
         });
     }
 
-    private void finish(Map<Integer, Group> pending, Map<Track, Sample> tracks) {
+    private void finish(Map<Integer, Group> sampled, Map<Track, Sample> tracks) {
         inFlight = false;
         boolean confirm = false;
-        for (var entry : pending.entrySet()) {
+        for (var entry : sampled.entrySet()) {
             int uid = entry.getKey();
             Group group = entry.getValue();
-            if (!group.equals(candidates.get(uid)) || !host.canReviewPlayback(uid)
-                    || group.foregroundChange != host.foregroundChange(uid)) continue;
+            if (!currentReview(uid, group)) continue;
             Set<Owner> owners = new HashSet<>();
             group.players.forEach(player -> owners.add(player.owner));
             Map<Track, String> idle = inactiveFrames(owners, tracks);
@@ -194,7 +199,7 @@ final class BackgroundPlaybackAccess {
             confirm |= !confirmed;
         }
         publish();
-        boolean newCandidate = pending().entrySet().stream().anyMatch(e -> !e.getValue().equals(pending.get(e.getKey())));
+        boolean newCandidate = candidates.entrySet().stream().anyMatch(e -> e.getValue() != sampled.get(e.getKey()));
         schedule(newCandidate ? FIRST_SAMPLE_MS : confirm ? CONFIRM_MS : RECHECK_MS);
     }
 

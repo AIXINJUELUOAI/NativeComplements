@@ -2,19 +2,30 @@ package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.BuildConfig;
 import java.util.Map;
+import java.util.Set;
 
 public final class BackgroundPolicy {
-    public enum Mode { SYSTEM, DEFAULT, STRICT }
-    public enum Action { ALLOW, FREEZE, RECLAIM, TRIM }
+    public enum Mode { SMART, ALLOW, DENY }
+    public enum Action { ALLOW, FREEZE }
     public record AppRule(Mode mode, Action batch, Map<String, Action> actions,
-                          boolean protectPlayback, boolean keepActive, boolean protectBackground) {
-        public AppRule { actions = Map.copyOf(actions); }
+                          boolean protectPlayback, boolean keepActive, boolean legacyProtectMain,
+                          boolean autostart, Set<String> retainedProcesses) {
+        public AppRule {
+            actions = Map.copyOf(actions);
+            retainedProcesses = Set.copyOf(retainedProcesses);
+        }
 
-        public boolean playbackProtected() { return mode != Mode.STRICT || protectPlayback; }
+        public boolean protectsProcess(String process, String main) {
+            return retainedProcesses.contains(process) || legacyProtectMain && process.equals(main);
+        }
+
+        public boolean playbackProtected() { return mode != Mode.DENY || protectPlayback; }
     }
 
-    public record Settings(boolean enabled, Map<String, AppRule> rules) {
+    public record Settings(boolean enabled, boolean autostartEnabled, Map<String, AppRule> rules) {
         public Settings { rules = Map.copyOf(rules); }
+
+        boolean managesAutostart() { return enabled && autostartEnabled; }
 
         public AppRule rule(String pkg) {
             return rules.getOrDefault(pkg, defaultPlaybackProtection(pkg) ? STANDARD : DOUYIN_TEST);
@@ -24,10 +35,19 @@ public final class BackgroundPolicy {
     private static final String QQ = "com.tencent.mobileqq";
     private static final String WECHAT = "com.tencent.mm";
     private static final String DOUYIN = "com.ss.android.ugc.aweme";
-    private static final AppRule STANDARD = new AppRule(Mode.STRICT, null, Map.of(), true, false, false);
-    private static final AppRule DOUYIN_TEST = new AppRule(Mode.STRICT, null, Map.of(), false, false, false);
+    private static final AppRule STANDARD = new AppRule(Mode.SMART, null, Map.of(), true, false, false, false, Set.of());
+    private static final AppRule DOUYIN_TEST = new AppRule(Mode.SMART, null, Map.of(), false, false, false, false, Set.of());
 
     private BackgroundPolicy() {}
+
+    public static Mode storedMode(String name) {
+        return switch (name) {
+            case "SMART", "DEFAULT", "STRICT" -> Mode.SMART;
+            case "ALLOW", "SYSTEM" -> Mode.ALLOW;
+            case "DENY" -> Mode.DENY;
+            default -> null;
+        };
+    }
 
     public static boolean supportsPlaybackOverride(String pkg) { return DOUYIN.equals(pkg); }
 
@@ -38,25 +58,32 @@ public final class BackgroundPolicy {
             || process.equals(QQ.equals(pkg) ? QQ + ":MSF" : WECHAT + ":push"));
     }
 
-    static boolean canBatch(Action action) { return action == null || action == Action.ALLOW || action == Action.FREEZE; }
-
     static boolean keepRunning(AppRule rule, String pkg, String process, String main) {
         return rule.keepActive() && (process.equals(main) || messageProcess(pkg, process, main));
     }
 
-    /** Remain cached/freezable and killable; only improve the opted-in main process's cached rank. */
+    /** Remain cached/freezable and killable; only improve the selected process's cached rank. */
     static int backgroundAdj(AppRule rule, String process, String main, int nativeAdj) {
-        return rule.protectBackground() && process.equals(main) && nativeAdj >= 900 && nativeAdj <= 999
+        return rule.protectsProcess(process, main) && nativeAdj >= 900 && nativeAdj <= 999
             ? 900 : nativeAdj;
     }
 
+    static boolean inheritsSmart(AppRule rule, String process) {
+        return rule.mode() == Mode.SMART && rule.batch() == null && !rule.actions().containsKey(process);
+    }
+
     public static Action action(AppRule rule, String pkg, String process, String main) {
+        return action(rule, pkg, process, main, false);
+    }
+
+    static Action action(AppRule rule, String pkg, String process, String main, boolean idleExempt) {
         if (keepRunning(rule, pkg, process, main)) return Action.ALLOW;
         Action override = rule.actions().get(process);
-        if (override != null && (canBatch(override) || !process.equals(main))) return override;
-        if (rule.batch() != null && canBatch(rule.batch())) return rule.batch();
-        if (rule.mode() == Mode.STRICT) return Action.FREEZE;
-        if (rule.mode() == Mode.SYSTEM) return null;
-        return process.equals(main) || messageProcess(pkg, process, main) ? Action.ALLOW : Action.FREEZE;
+        if (override != null) return override;
+        if (rule.batch() != null) return rule.batch();
+        if (rule.mode() == Mode.ALLOW) return null;
+        // ponytail: keep the narrow message exception until equivalent network wake is verified on-device.
+        return rule.mode() == Mode.SMART && (idleExempt || messageProcess(pkg, process, main))
+            ? Action.ALLOW : Action.FREEZE;
     }
 }

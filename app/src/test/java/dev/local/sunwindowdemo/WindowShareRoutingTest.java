@@ -4,6 +4,7 @@ import android.app.ActivityOptions;
 import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Binder;
@@ -33,6 +34,7 @@ public class WindowShareRoutingTest {
     public static final class Task {
         public int mTaskId=42,mUserId;
         Object display=new Object();
+        Activity top;
         public Rect mLastNonFullscreenBounds=new Rect(10,20,610,1020);
         public ComponentName realActivity=new ComponentName("example.destination","example.destination.Main");
         int mode=5,modeReads,modeWrites,boundsWrites,compatVisits;
@@ -42,21 +44,36 @@ public class WindowShareRoutingTest {
         public boolean isVisibleRequested(){return visible;}
         public Object getDisplayContent(){return display;}
         public int getActivityType(){return 1;}
-        public Object topRunningActivity(){return null;}
+        public Activity topRunningActivity(){return top;}
+        public boolean isAttached(){return true;}
+        public boolean isLeafTask(){return true;}
         public Intent getBaseIntent(){return new Intent();}
         public void setWindowingMode(int value){modeWrites++;mode=value;}
         public void setBounds(Rect value){boundsWrites++;bounds=new Rect(value);mLastNonFullscreenBounds=new Rect(0,0,1200,2133);}
         public void forAllActivities(Consumer<Object> consumer){compatVisits++;}
     }
+    private static final ComponentName CHOOSER=new ComponentName("test.system.resolver","test.system.resolver.Chooser");
+    public static final class Supervisor {public ComponentName getSystemChooserActivity(){return CHOOSER;}}
+    public static final class Display {public int mDisplayId;}
+    public static final class Policy {public int mCurrentUserId;}
+    public static final class Wms {public final Policy mPolicy=new Policy();}
     public static final class Activity {
-        public String packageName="example.destination";
+        public String packageName="example.destination",launchedFromPackage="example.source";
+        public int launchedFromUid=10042,launchMode;
+        public boolean finishing;
+        public ComponentName mActivityComponent=CHOOSER;
+        public final Supervisor mTaskSupervisor=new Supervisor();
+        public final ActivityInfo info=new ActivityInfo();
         public Intent intent=new Intent(Intent.ACTION_SEND);
-        final Object task;
+        final Task task;
         int uid=10042;
         boolean resolver;
-        Activity(Object task){this.task=task;}
-        public Object getTask(){return task;}
+        Activity(Object task){this.task=(Task)task;}
+        public Task getTask(){return task;}
         public int getUid(){return uid;}
+        public Object getDisplayContent(){return task==null?null:task.display;}
+        public boolean attachedToProcess(){return true;}
+        public boolean inFreeformWindowingMode(){return task!=null&&task.mode==5;}
         public boolean isResolverOrDelegateActivity(){return resolver;}
     }
     public static final class Starter {
@@ -68,6 +85,7 @@ public class WindowShareRoutingTest {
         int lookups;
         Root(Task target){this.target=target;}
         public Object anyTaskForId(int id,int mode){lookups++;assertEquals(target.mTaskId,id);assertEquals(0,mode);return target;}
+        public Object getDefaultDisplay(){return target.display;}
     }
     private final Object lock=new Object();
     private final List<String> logs=new ArrayList<>();
@@ -179,6 +197,35 @@ public class WindowShareRoutingTest {
         assertNotSame(history,target.mLastNonFullscreenBounds);
         assertTrue(logs.toString(),logs.stream().anyMatch(line->line.startsWith("SHARE_WINDOW_NATIVE_FALLBACK")));
         assertFalse(logs.toString(),logs.stream().anyMatch(line->line.startsWith("SHARE_WINDOW_FALLBACK_FAILED")));
+    }
+    @Test public void systemShareSheetKeepsNativeSourceTaskSelectionButUnverifiedRequestsDoNot()throws Exception{
+        Task task=new Task();task.display=new Display();
+        Activity source=new Activity(task),request=new Activity(null);task.top=source;source.packageName="example.source";
+        request.resolver=true;request.packageName=CHOOSER.getPackageName();request.uid=10109;
+        Intent send=new Intent(Intent.ACTION_SEND).setDataAndType(Uri.parse("content://example/share/1"),"image/png")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser=Intent.createChooser(send,null);request.intent=chooser;
+        WindowEngine.Session owner=own(task);owner.uid=source.uid;owner.lease=new Binder();
+        set(engine,"active",owner);set(engine,"uiLease",owner.lease);set(engine,"uiReady",true);
+        set(engine,"root",new Root(task));set(engine,"wms",new Wms());
+        set(access,"lookup",Root.class.getDeclaredMethod("anyTaskForId",int.class,int.class));
+
+        assertNull(engine.prepareInstaller(request,source,null,source.uid));
+        assertSame(chooser,request.intent);assertSame(send,chooser.getParcelableExtra(Intent.EXTRA_INTENT,Intent.class));
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION,chooser.getFlags());assertUntouched(task);
+
+        request.mActivityComponent=ComponentName.createRelative("example.fake",".Chooser");
+        assertTrue(engine.prepareInstaller(request,source,null,source.uid).nativeFullscreen());
+        request.mActivityComponent=CHOOSER;
+        assertTrue(engine.prepareInstaller(request,source,null,source.uid+1).nativeFullscreen());
+        ((Display)task.display).mDisplayId=1;
+        assertTrue(engine.prepareInstaller(request,source,null,source.uid).nativeFullscreen());
+        ((Display)task.display).mDisplayId=0;
+        ActivityOptions explicit=ActivityOptions.makeBasic().setLaunchBounds(new Rect(0,0,100,200));
+        assertTrue(engine.prepareInstaller(request,source,explicit,source.uid).nativeFullscreen());
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        assertTrue(engine.prepareInstaller(request,source,null,source.uid).nativeFullscreen());
+        assertUntouched(task);
     }
     @Test public void resolverRoutesNativeFullscreenWithCopiedOptionsAndUnchangedIntent()throws Exception{
         Task source=new Task();own(source);Activity caller=new Activity(source),request=new Activity(null);request.resolver=true;

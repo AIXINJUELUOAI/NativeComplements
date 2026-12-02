@@ -7,7 +7,6 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.os.Process;
 
 public final class BackgroundProvider extends ContentProvider {
@@ -20,6 +19,20 @@ public final class BackgroundProvider extends ContentProvider {
             if (uid != Process.SYSTEM_UID) throw new SecurityException("background process reporter");
             if (extras != null) BackgroundStore.recordProcess(context, arg, extras.getString("name"));
             return Bundle.EMPTY;
+        }
+        if (BackgroundLaunchLog.REPORT.equals(method)) {
+            if (uid != Process.SYSTEM_UID) throw new SecurityException("background launch reporter");
+            if (extras != null) throw new IllegalArgumentException("launch extras");
+            Bundle ack = new Bundle();
+            ack.putBoolean("saved", BackgroundLaunchLog.append(context, arg));
+            return ack;
+        }
+        if (BackgroundLaunchLog.READ.equals(method)) {
+            if (uid != context.getApplicationInfo().uid) throw new SecurityException("background launch reader");
+            if (arg != null || extras != null) throw new IllegalArgumentException("launch read arguments");
+            Bundle snapshot = new Bundle();
+            snapshot.putString(BackgroundLaunchLog.EVENTS, BackgroundLaunchLog.snapshot(context));
+            return snapshot;
         }
         if (uid != Process.SYSTEM_UID && uid != context.getApplicationInfo().uid) {
             throw new SecurityException("background settings reader");

@@ -119,6 +119,25 @@ public class SettingsBackupTest {
         assertEquals("[\"优惠\"]",prefs("sms_blocking").getString("sim1_keywords",""));assertFalse(prefs("corner").getBoolean("enabled",true));
     }
 
+    @Test public void backgroundBackupsAcceptLegacyActionsAndNewBootPolicy() throws Exception {
+        var snapshot = SettingsBackup.parse(value("background_management", "rules", JSONObject.quote("""
+            {"example.app":{"mode":"DEFAULT","autostart":true,"retained_processes":["example.app:one"],"processes":{"example.app:one":"RECLAIM","example.app:two":"TRIM"}},
+             "example.other":{"mode":"DENY","restrict_boot":true}}
+            """)));
+        SettingsBackup.restore(context, snapshot);
+        var rules = new JSONObject(prefs("background_management").getString("rules", "{}"));
+        assertTrue(rules.getJSONObject("example.app").getBoolean("autostart"));
+        assertEquals("example.app:one", rules.getJSONObject("example.app").getJSONArray("retained_processes").getString(0));
+        assertTrue(rules.getJSONObject("example.other").getBoolean("restrict_boot"));
+        SettingsBackup.restore(context, SettingsBackup.parse(value("background_management", "autostart_enabled", "true")));
+        assertTrue(prefs("background_management").getBoolean("autostart_enabled", false));
+        byte[] exported = SettingsBackup.export(context);
+        assertTrue(SettingsBackup.parse(exported).settingCount() > 0);
+        assertEquals("RECLAIM", rules.getJSONObject("example.app").getJSONObject("processes").getString("example.app:one"));
+        assertThrows(IllegalArgumentException.class, () -> SettingsBackup.parse(value("background_management", "rules",
+            JSONObject.quote("{\"example.app\":{\"restrict_boot\":\"true\"}}"))));
+    }
+
     @Test public void fingerprintGridSlidersAndOutdoorSettingsRoundTrip()throws Exception{
         String values="{\"hide_udfps_background\":false,\"hide_udfps_foreground\":true,\"udfps_size\":135,"
                 +"\"qs_brightness_visibility\":1,\"qs_brightness_bottom\":1,\"qs_adaptive_brightness_shortcut\":1,\"qs_media_slider\":1,"
@@ -164,7 +183,7 @@ public class SettingsBackupTest {
     }
 
     @Test public void structuredRulesOrderedListsLegacyNumbersAndMigrationRoundTrip(){
-        String rules="{\"example.one\":{\"mode\":\"STRICT\",\"batch\":\"FREEZE\",\"processes\":{\"example.one:worker\":\"TRIM\"},\"keep_active\":true,\"protect_background\":true}}";
+        String rules="{\"example.one\":{\"mode\":\"STRICT\",\"batch\":\"FREEZE\",\"processes\":{\"example.one:worker\":\"TRIM\"},\"keep_active\":true,\"protect_background\":true,\"restrict_background_bind\":true}}";
         String locks="{\"example.one\":{\"delay\":30,\"budget\":15,\"period\":60},\"example.two\":false}";
         prefs("background_management").edit().putString("rules",rules).putString("background_wake_locks",locks).commit();
         prefs("motion_access").edit().putInt("default_mode",1).putString("rules","{\"example.one\":2}").commit();
