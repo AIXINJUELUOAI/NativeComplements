@@ -57,8 +57,8 @@ fun ComplementsTheme(dark: Boolean = isSystemInDarkTheme(), dynamic: Boolean = t
         val window = (current as? Activity)?.window
         if (window != null && !transparentWindow) {
             // Insets and transition gaps must use the same dynamic surface as the pages.
-            window.setBackgroundDrawable(ColorDrawable(colors.surface.toArgb()))
-            val darkIcons = colors.surface.luminance() > .5f
+            window.setBackgroundDrawable(ColorDrawable(colors.surfaceContainer.toArgb()))
+            val darkIcons = colors.surfaceContainer.luminance() > .5f
             WindowCompat.getInsetsController(window, view).apply {
                 isAppearanceLightStatusBars = darkIcons
                 isAppearanceLightNavigationBars = darkIcons

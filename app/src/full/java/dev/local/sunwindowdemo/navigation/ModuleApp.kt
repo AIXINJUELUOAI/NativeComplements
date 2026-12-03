@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.local.sunwindowdemo.navigation
 
 import androidx.compose.foundation.layout.*
@@ -112,10 +114,11 @@ fun ModuleApp(
                 IconButton(onClick = { appListMenu = true }) {
                     Icon(Icons.Default.MoreVert, contentDescription = "应用列表选项")
                 }
-                DropdownMenu(appListMenu, onDismissRequest = { appListMenu = false }) {
-                    DropdownMenuItem(text = { Text("显示系统应用") },
+                SettingsMenu(appListMenu, onDismissRequest = { appListMenu = false }) {
+                    DropdownMenuItem(checked = showSystemApps, shapes = MenuDefaults.itemShapes(),
+                        colors = MenuDefaults.selectableItemColors(), text = { Text("显示系统应用") },
                         leadingIcon = { Checkbox(showSystemApps, onCheckedChange = null) },
-                        onClick = { showSystemApps = !showSystemApps; appListMenu = false })
+                        onCheckedChange = { showSystemApps = it; appListMenu = false })
                 }
             }
             if (searchable && !searchOpen) IconButton(onClick = { searching = true }) {
@@ -242,9 +245,10 @@ private fun MotionActions() {
     var expanded by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { expanded = true }) { Icon(Icons.Default.MoreVert, contentDescription = "批量设置") }
-        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+        SettingsMenu(expanded, onDismissRequest = { expanded = false }) {
             listOf("全部允许使用", "全部前 7 秒限制", "全部始终限制").forEachIndexed { mode, label ->
-                DropdownMenuItem(text = { Text(label) }, onClick = { MotionStore.all(context, mode); expanded = false })
+                DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text(label) }, onClick = { MotionStore.all(context, mode); expanded = false })
             }
         }
     }
@@ -262,9 +266,11 @@ private fun IconLayerActions(onBatch: () -> Unit) {
     }) { Icon(Icons.Default.Refresh, contentDescription = "刷新图标") }
     Box {
         IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "更多") }
-        DropdownMenu(menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text("批量设置") }, onClick = { menu = false; onBatch() })
-            DropdownMenuItem(text = { Text("移除图标库") }, onClick = { menu = false; remove = true })
+        SettingsMenu(menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("批量设置") }, onClick = { menu = false; onBatch() })
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("移除图标库") }, onClick = { menu = false; remove = true })
         }
     }
     if (remove) AlertDialog(

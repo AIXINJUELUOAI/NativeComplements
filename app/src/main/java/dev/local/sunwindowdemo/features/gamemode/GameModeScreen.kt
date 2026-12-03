@@ -143,7 +143,7 @@ private fun SelectedGrid(ids: List<String>, label: (String) -> String, onRemove:
         items(ids, key = { it }) { id ->
             val name = label(id)
             val index = ids.indexOf(id)
-            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceBright,
                 modifier = Modifier.height(96.dp).padding(2.dp).zIndex(if (dragged == id) 1f else 0f)
                     .graphicsLayer { translationX = if (dragged == id) distance.x else 0f; translationY = if (dragged == id) distance.y else 0f; alpha = if (dragged == id) .7f else 1f }
                     .semantics {

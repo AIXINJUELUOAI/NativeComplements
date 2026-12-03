@@ -11,8 +11,8 @@ android {
         applicationId = "dev.nativecomplements.module"
         minSdk = 34
         targetSdk = 37
-        versionCode = 369
-        versionName = "0.13.20"
+        versionCode = 371
+        versionName = "0.13.22"
     }
     flavorDimensions += "product"
     productFlavors {
@@ -67,8 +67,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.11.0")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    // Expressive APIs are public in this pinned preview; 1.4 stable hides them.
-    implementation("androidx.compose.material3:material3:1.5.0-alpha01")
+    // Pin the first release with Expressive menus; keep the existing Compose BOM.
+    implementation("androidx.compose.material3:material3:1.5.0-alpha09")
     implementation("androidx.compose.material:material-icons-core:1.7.8")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     testImplementation("junit:junit:4.13.2")

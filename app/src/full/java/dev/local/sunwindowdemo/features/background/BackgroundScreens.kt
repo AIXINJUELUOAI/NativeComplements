@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.local.sunwindowdemo.features.background
 
 import android.content.SharedPreferences
@@ -8,7 +10,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -25,6 +27,7 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.local.sunwindowdemo.core.ui.SettingsMenu
 import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.core.ui.AppListIcon
 import dev.local.sunwindowdemo.core.ui.GroupTitle
@@ -112,16 +115,19 @@ fun BackgroundAppActions(pkg: String) {
         IconButton(onClick = { shown = true }) {
             Icon(Icons.Default.MoreVert, "批量设置进程")
         }
-        DropdownMenu(shown, onDismissRequest = { shown = false }) {
-            DropdownMenuItem(text = { Text("全部放行") }, onClick = {
+        SettingsMenu(shown, onDismissRequest = { shown = false }) {
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("全部放行") }, onClick = {
                 shown = false
                 BackgroundStore.batch(context, pkg, Action.ALLOW)
             })
-            DropdownMenuItem(text = { Text("全部冻结") }, onClick = {
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("全部冻结") }, onClick = {
                 shown = false
                 BackgroundStore.batch(context, pkg, Action.FREEZE)
             })
-            DropdownMenuItem(text = { Text("恢复默认") }, onClick = {
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("恢复默认") }, onClick = {
                 shown = false
                 BackgroundStore.batch(context, pkg, null)
             })
@@ -174,7 +180,7 @@ fun BackgroundAppScreen(pkg: String?, openAdvanced: (String) -> Unit) {
     val rule = settings.rule(pkg)
     SettingsGroup {
         ToggleRow("自启动", value = rule.autostart()) { BackgroundStore.autostart(context, pkg, it) }
-        choiceRow("后台运行", modeLabel(rule.mode()), Mode.entries, ::modeLabel) {
+        choiceRow("后台运行", rule.mode(), Mode.entries, ::modeLabel) {
             BackgroundStore.mode(context, pkg, it)
         }
         ToggleRow("保持运行", value = rule.keepActive()) {
@@ -239,18 +245,20 @@ fun BackgroundAdvancedScreen(pkg: String?) {
         val choices = listOf(null, Action.ALLOW, Action.FREEZE)
         for (name in names) key(name) {
             val retained = rule.protectsProcess(name, main)
-            choiceRow(name, actionLabel(BackgroundPolicy.action(rule, pkg, name, main)), choices, ::actionLabel,
+            choiceRow(name, rule.actions()[name], choices, ::actionLabel,
+                currentLabel = actionLabel(BackgroundPolicy.action(rule, pkg, name, main)),
                 extra = { dismiss ->
-                    DropdownMenuItem(
+                    DropdownMenuItem(checked = retained, shapes = MenuDefaults.itemShapes(),
+                        colors = MenuDefaults.selectableItemColors(),
                         text = { Text("降低进程回收优先级") },
                         leadingIcon = { Checkbox(retained, onCheckedChange = null) },
                         modifier = Modifier.semantics {
                             role = Role.Checkbox
                             toggleableState = ToggleableState(retained)
                         },
-                        onClick = {
+                        onCheckedChange = { checked ->
                             dismiss()
-                            BackgroundStore.protectProcess(context, pkg, name, main, !retained)
+                            BackgroundStore.protectProcess(context, pkg, name, main, checked)
                         },
                     )
                 }
@@ -260,13 +268,15 @@ fun BackgroundAdvancedScreen(pkg: String?) {
 }
 
 @Composable
-private fun <T> choiceRow(title: String, current: String, choices: List<T>, label: (T) -> String,
+private fun <T> choiceRow(title: String, current: T, choices: List<T>, label: (T) -> String,
+                          currentLabel: String = label(current),
                           extra: @Composable (dismiss: () -> Unit) -> Unit = {}, save: (T) -> Unit) {
     var shown by remember { mutableStateOf(false) }
     Box {
-        SettingRow(title, current, onClick = { shown = true })
-        DropdownMenu(shown, onDismissRequest = { shown = false }) {
-            choices.forEach { choice -> DropdownMenuItem(text = { Text(label(choice)) }, onClick = { shown = false; save(choice) }) }
+        SettingRow(title, currentLabel, onClick = { shown = true })
+        SettingsMenu(shown, onDismissRequest = { shown = false }) {
+            choices.forEach { choice -> DropdownMenuItem(selected = choice == current, shapes = MenuDefaults.itemShapes(),
+                colors = MenuDefaults.selectableItemColors(), text = { Text(label(choice)) }, onClick = { shown = false; save(choice) }) }
             extra { shown = false }
         }
     }

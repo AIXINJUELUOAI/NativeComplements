@@ -44,7 +44,7 @@ fun AppPickerScreen(controller: WindowController, bottomInset: Dp = 0.dp, window
     dev.local.sunwindowdemo.features.gamemode.AppListPicker(catalog, "已选择 ${excluded.size} 个应用", bottomInset,
         modifier = Modifier.widthIn(max = 680.dp), loaded = controller.catalogLoaded && (!(windowExclusions && showSystemApps) || systemApps != null)) { app ->
         val checked = app.packageName in excluded
-        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceBright) {
             Row(Modifier.fillMaxWidth().clickable {
                 save(if (checked) excluded - app.packageName else excluded + app.packageName)
             }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {

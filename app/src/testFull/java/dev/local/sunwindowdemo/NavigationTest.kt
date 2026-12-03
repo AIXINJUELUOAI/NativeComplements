@@ -125,11 +125,11 @@ class NavigationTest {
 
     @Test fun landscapeShadeHasIndependentSettingsAndNativeNavigation() {
         val (homeScenario, home) = launch(intent())
-        compose.onNodeWithText("外观与控制").performScrollTo().performClick()
+        compose.onNodeWithText("桌面与显示").performScrollTo().performClick()
         val shadeIntent = nextPage(home, Page.Shade)
         homeScenario.moveToState(Lifecycle.State.CREATED)
-        val (_, shade) = launch(shadeIntent)
-        compose.onNodeWithTag("page-title-外观与控制").assertIsDisplayed()
+        val (shadeScenario, shade) = launch(shadeIntent)
+        compose.onNodeWithTag("page-title-桌面与显示").assertIsDisplayed()
         compose.onNodeWithText("桌面").assertIsDisplayed()
         compose.onNodeWithText("双击桌面锁屏").assertExists()
         compose.onNodeWithText("抽屉莫奈图标").assertExists()
@@ -142,11 +142,20 @@ class NavigationTest {
         compose.onNodeWithText("导航栏").assertDoesNotExist()
         compose.onNodeWithText("通知与控制中心").assertDoesNotExist()
         compose.onNodeWithText("状态栏").assertDoesNotExist()
-        compose.onNodeWithText("状态栏与控制中心").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("横屏双栏").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle { assertTrue(shade.isFinishing) }
+        shadeScenario.close()
+        homeScenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithText("状态栏与控制中心").performScrollTo().performClick()
+        val controlsIntent = nextPage(home, Page.SystemControls)
+        homeScenario.moveToState(Lifecycle.State.CREATED)
+        val (_, controls) = launch(controlsIntent)
+        compose.onNodeWithTag("page-title-状态栏与控制中心").assertIsDisplayed()
         compose.onNodeWithText("横屏双栏").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("图标垂直位置").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("返回").performClick()
-        compose.runOnIdle { assertTrue(shade.isFinishing) }
+        compose.runOnIdle { assertTrue(controls.isFinishing) }
     }
 
     @Test fun developerToolsStayHiddenUntilSevenVersionTaps() {
@@ -189,8 +198,8 @@ class NavigationTest {
         compose.runOnIdle { org.junit.Assert.assertFalse(dev.local.sunwindowdemo.features.shade.ShadeStore.desktopDoubleTapSleep(context)) }
     }
 
-    @Test fun shadeHasOneSignalDisplaySwitchAndPersistsIt() {
-        launch(intent(Page.Shade))
+    @Test fun controlsHaveOneSignalDisplaySwitchAndPersistIt() {
+        launch(intent(Page.SystemControls))
         compose.onNodeWithText("信号显示调整").performScrollTo().assertIsDisplayed().performClick()
         compose.runOnIdle {
             org.junit.Assert.assertTrue(dev.local.sunwindowdemo.features.shade.ShadeStore.read(
@@ -331,15 +340,15 @@ class NavigationTest {
         assertEquals(original, recreated.requestedOrientation)
     }
 
-    @Test fun navbarImmersiveIsOnlyUnderAppearanceAndControl() {
+    @Test fun navbarImmersiveIsOnlyUnderDesktopDisplay() {
         val (homeScenario, home) = launch(intent())
         compose.onNodeWithText("导航栏适配").assertDoesNotExist()
         compose.onNodeWithText("小白条沉浸").assertDoesNotExist()
-        compose.onNodeWithText("外观与控制").performScrollTo().performClick()
+        compose.onNodeWithText("桌面与显示").performScrollTo().performClick()
         val shadeIntent = nextPage(home, Page.Shade)
         homeScenario.moveToState(Lifecycle.State.CREATED)
         val (_, shade) = launch(shadeIntent)
-        compose.onNodeWithTag("page-title-外观与控制").assertIsDisplayed()
+        compose.onNodeWithTag("page-title-桌面与显示").assertIsDisplayed()
         compose.onNodeWithText("小白条沉浸").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("逐应用设置").assertDoesNotExist()
         compose.onNodeWithContentDescription("返回").performClick()
@@ -399,7 +408,7 @@ class NavigationTest {
             val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             assertFalse(bars.isAppearanceLightNavigationBars)
             assertFalse(activity.window.isNavigationBarContrastEnforced)
-            assertEquals(dynamicDarkColorScheme(activity).surface.toArgb(),
+            assertEquals(dynamicDarkColorScheme(activity).surfaceContainer.toArgb(),
                 (activity.window.decorView.background as ColorDrawable).color)
         }
     }

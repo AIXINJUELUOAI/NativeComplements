@@ -66,7 +66,7 @@ private fun BarrageColorRow(value: Int, onChange: (Int) -> Unit) {
         "青色" to 0xFF80DEEA,"绿色" to 0xFFA5D6A7,"蓝色" to 0xFF90CAF9,"粉色" to 0xFFF48FB1)
     val shape=CircleShape
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).selectableGroup()
-        .background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal=16.dp,vertical=14.dp),
+        .background(MaterialTheme.colorScheme.surfaceBright).padding(horizontal=16.dp,vertical=14.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         Text("文字颜色", style=MaterialTheme.typography.titleMedium)
         colors.chunked(4).forEach { row ->

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.local.sunwindowdemo.home
 
 import android.content.pm.ApplicationInfo
@@ -10,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import dev.local.sunwindowdemo.core.ui.SettingsMenu
 import dev.local.sunwindowdemo.core.LauncherTargets
 import dev.local.sunwindowdemo.core.RootCommand
 import kotlinx.coroutines.Dispatchers
@@ -61,15 +64,18 @@ fun HostRestartActions(systemUiOnly: Boolean = false) {
         IconButton(enabled = !busy, onClick = { expanded = true }) {
             Icon(Icons.Default.MoreVert, contentDescription = "重启菜单")
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(text = { Text("重启桌面") },
+        SettingsMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(checked = launcher, shapes = MenuDefaults.itemShapes(),
+                colors = MenuDefaults.selectableItemColors(), text = { Text("重启桌面") },
                 leadingIcon = { Checkbox(launcher, onCheckedChange = null) },
-                onClick = { launcher = !launcher })
-            DropdownMenuItem(text = { Text("重启 SystemUI") },
+                onCheckedChange = { launcher = it })
+            DropdownMenuItem(checked = systemUi, shapes = MenuDefaults.itemShapes(),
+                colors = MenuDefaults.selectableItemColors(), text = { Text("重启 SystemUI") },
                 leadingIcon = { Checkbox(systemUi, onCheckedChange = null) },
-                onClick = { systemUi = !systemUi })
+                onCheckedChange = { systemUi = it })
             HorizontalDivider()
-            DropdownMenuItem(text = { Text("执行所选") }, enabled = launcher || systemUi, onClick = {
+            DropdownMenuItem(shape = MenuDefaults.standaloneItemShape,
+                colors = MenuDefaults.selectableItemColors(), text = { Text("执行所选") }, enabled = launcher || systemUi, onClick = {
                 val targets = buildList {
                     if (launcher) add("桌面" to true)
                     if (systemUi) add("SystemUI" to false)

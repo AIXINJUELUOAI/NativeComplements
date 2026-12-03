@@ -66,7 +66,7 @@ internal fun GameHandlePositionSettings(config: Bundle, model: GameHandleGeometr
             ToggleRow("在右侧呼出", value = right) {
                 GameModeStore.handleSide(context, landscape, if (it) GameModeStore.SIDE_RIGHT else GameModeStore.SIDE_LEFT)
             }
-            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp)) {
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceBright).padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("上下位置", style = MaterialTheme.typography.titleMedium)
                     Text("${(displayed * 100).roundToInt()}%", color = MaterialTheme.colorScheme.primary)

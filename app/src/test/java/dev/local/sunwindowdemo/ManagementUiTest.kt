@@ -136,6 +136,7 @@ class ManagementUiTest {
             val workerRow = compose.onNodeWithText(worker)
             val retainProcess = compose.onNodeWithText("降低进程回收优先级")
             workerRow.performScrollTo().performClick()
+            compose.onNodeWithText("跟随应用设置").assertIsSelected()
             retainProcess.assertIsOff().performClick()
             workerRow.performScrollTo().performClick()
             retainProcess.assertIsOn()

@@ -105,7 +105,7 @@ fun DiagnosticsScreen(controller: WindowController) {
         SettingRow("打开待恢复任务", onClick = controller::reopen)
     }
     GroupTitle("诊断信息")
-    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceBright) {
         SelectionContainer { Text(runtime.report + "\n\n入口状态：" + runtime.lastTouch,
             Modifier.fillMaxWidth().padding(20.dp), style = MaterialTheme.typography.bodySmall) }
     }

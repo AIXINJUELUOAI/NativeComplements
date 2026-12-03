@@ -43,7 +43,7 @@ fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 fun SettingRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? = null,
                leading: (@Composable () -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .background(MaterialTheme.colorScheme.surfaceBright)
         .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
         .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -59,7 +59,7 @@ fun SettingRow(title: String, subtitle: String? = null, onClick: (() -> Unit)? =
 @Composable
 fun ToggleRow(title: String, subtitle: String? = null, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .background(MaterialTheme.colorScheme.surfaceBright)
         .toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = onChange)
         .padding(horizontal = 16.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -76,7 +76,7 @@ fun ToggleRow(title: String, subtitle: String? = null, value: Boolean, enabled: 
 fun IconToggleRow(title: String, subtitle: String? = null, value: Boolean, onChange: (Boolean) -> Unit,
                   leading: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+        .background(MaterialTheme.colorScheme.surfaceBright)
         .toggleable(value, role = Role.Switch, onValueChange = onChange)
         .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -93,7 +93,7 @@ fun IconToggleRow(title: String, subtitle: String? = null, value: Boolean, onCha
 fun IconSliderRow(title: String, subtitle: String? = null, value: Int, range: IntRange, unit: String,
                   onCommit: (Int) -> Unit, leading: @Composable () -> Unit) {
     var pending by remember(value) { mutableFloatStateOf(value.toFloat()) }
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceBright)
         .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         leading()
@@ -117,7 +117,7 @@ fun IconSliderRow(title: String, subtitle: String? = null, value: Int, range: In
 fun SplitSwitchRow(title: String, subtitle: String? = null, value: Boolean, onToggle: (Boolean) -> Unit,
                    onDetails: () -> Unit, leading: (@Composable () -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-        .background(MaterialTheme.colorScheme.surfaceContainerLow), verticalAlignment = Alignment.CenterVertically) {
+        .background(MaterialTheme.colorScheme.surfaceBright), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).clickable(role = Role.Button, onClick = onDetails)
             .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -142,7 +142,7 @@ fun SplitSwitchRow(title: String, subtitle: String? = null, value: Boolean, onTo
 fun SliderRow(title: String, subtitle: String? = null, value: Int, range: IntRange, unit: String,
               steps: Int = 0, valueLabel: (Int) -> String = { "$it$unit" }, onCommit: (Int) -> Unit) {
     var pending by remember(value) { mutableFloatStateOf(value.toFloat()) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceBright)
         .padding(horizontal = 16.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)

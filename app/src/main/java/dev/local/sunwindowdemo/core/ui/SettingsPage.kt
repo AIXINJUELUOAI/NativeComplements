@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 
 /** Scroll viewports reach the navigation bar; their final items consume the bottom inset. */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SettingsPage(
     title: String,
@@ -28,13 +28,16 @@ fun SettingsPage(
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val barActions: @Composable RowScope.() -> Unit = { actions() }
     val navigation: @Composable () -> Unit = {
-        if (onBack != null) IconButton(onClick = onBack) {
+        if (onBack != null) FilledTonalIconButton(onClick = onBack,
+            shapes = IconButtonDefaults.shapes(),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = MaterialTheme.colorScheme.surfaceBright, contentColor = MaterialTheme.colorScheme.onSurface)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
         }
     }
     Scaffold(
         modifier = if (useLargeTitle) Modifier.nestedScroll(scroll.nestedScrollConnection) else Modifier,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             .union(WindowInsets.ime.only(WindowInsetsSides.Bottom)),
         topBar = {
@@ -42,13 +45,17 @@ fun SettingsPage(
                 title = { Text(title, Modifier.testTag("page-title-$title")) }, actions = barActions, scrollBehavior = scroll,
                 navigationIcon = navigation,
                 windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) else TopAppBar(
                 title = titleContent ?: { Text(title, Modifier.testTag("page-title-$title"), maxLines = 1) },
                 navigationIcon = navigation,
                 actions = barActions,
                 windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer),
             )
         },
     ) { insets ->

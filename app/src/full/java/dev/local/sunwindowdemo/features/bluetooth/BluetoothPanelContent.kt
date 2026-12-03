@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.local.sunwindowdemo.features.bluetooth
 
 import android.bluetooth.BluetoothDevice
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.local.sunwindowdemo.core.ui.SettingsMenu
 import dev.local.sunwindowdemo.OverlayComposition
 import dev.local.sunwindowdemo.R
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
@@ -299,9 +302,10 @@ private fun StrengthMenu(
             Text(selected?.title ?: "—", style = MaterialTheme.typography.titleMedium)
             Icon(Icons.Default.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(20.dp))
         }
-        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+        SettingsMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             row.device().model().strengths().forEach { strength ->
-                DropdownMenuItem(text = { Text(strength.title) }, trailingIcon = {
+                DropdownMenuItem(selected = strength == selected, shapes = MenuDefaults.itemShapes(),
+                    colors = MenuDefaults.selectableItemColors(), text = { Text(strength.title) }, trailingIcon = {
                     if (strength == selected) Icon(Icons.Default.Check, null)
                 }, onClick = {
                     expanded = false
