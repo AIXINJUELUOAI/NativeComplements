@@ -147,6 +147,7 @@ public final class LauncherMinusOne {
             LauncherWidgetPicker.install(module, loader, app, note);
             installTransparentStartingView(module, loader, stock != null, note);
             installTopShadowHandoff(module, loader, stock, note);
+            if (stock == null) MinusOneGestures.install(module, loader, app, note);
             note.accept("MINUS_ONE_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             ready.set(false);
@@ -203,7 +204,7 @@ public final class LauncherMinusOne {
         }
     }
 
-    private static boolean isOurOverlay(ActivityInfo target) {
+    static boolean isOurOverlay(ActivityInfo target) {
         return target != null && PACKAGE.equals(target.packageName) && ACTIVITY.equals(target.name);
     }
 
