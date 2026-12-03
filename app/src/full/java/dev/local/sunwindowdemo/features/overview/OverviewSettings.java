@@ -9,16 +9,32 @@ import android.os.Binder;
 import android.os.Bundle;
 import dev.local.sunwindowdemo.core.LauncherTargets;
 
-/** Dock search choice for the verified Pixel Launcher. */
+/** Overview taskbar, overview button fade and dock search choices for the verified Pixel Launcher. */
 public final class OverviewSettings extends ContentProvider {
     public enum SearchMode { DEFAULT, ABOVE, HIDDEN }
 
     private static final Uri URI = Uri.parse("content://dev.nativecomplements.module.overview");
     private static final String READ = "read";
+    private static final String TASKBAR = "taskbar";
+    private static final String ACTIONS_FADE = "actions_fade";
     private static final String DOCK_SEARCH = "dock_search";
 
     private static android.content.SharedPreferences preferences(Context context) {
         return context.createDeviceProtectedStorageContext().getSharedPreferences("overview", Context.MODE_PRIVATE);
+    }
+
+    public static boolean taskbarEnabled(Context context) { return preferences(context).getBoolean(TASKBAR, false); }
+
+    public static void setTaskbarEnabled(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean(TASKBAR, enabled).apply();
+    }
+
+    public static boolean actionsFadeEnabled(Context context) {
+        return preferences(context).getBoolean(ACTIONS_FADE, false);
+    }
+
+    public static void setActionsFadeEnabled(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean(ACTIONS_FADE, enabled).apply();
     }
 
     public static SearchMode dockSearchMode(Context context) {
@@ -42,6 +58,16 @@ public final class OverviewSettings extends ContentProvider {
         }
     }
 
+    static boolean taskbar(Context launcher) {
+        var answer = read(launcher);
+        return answer != null && answer.getBoolean(TASKBAR);
+    }
+
+    static boolean actionsFade(Context launcher) {
+        var answer = read(launcher);
+        return answer != null && answer.getBoolean(ACTIONS_FADE);
+    }
+
     static SearchMode dockSearch(Context launcher) {
         var answer = read(launcher);
         return answer == null ? SearchMode.DEFAULT : decode(answer.getString(DOCK_SEARCH));
@@ -56,6 +82,8 @@ public final class OverviewSettings extends ContentProvider {
         }
         if (!READ.equals(method)) throw new UnsupportedOperationException(method);
         var result = new Bundle();
+        result.putBoolean(TASKBAR, taskbarEnabled(getContext()));
+        result.putBoolean(ACTIONS_FADE, actionsFadeEnabled(getContext()));
         result.putString(DOCK_SEARCH, dockSearchMode(getContext()).name());
         return result;
     }

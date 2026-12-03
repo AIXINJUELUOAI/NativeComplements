@@ -146,6 +146,7 @@ fun ModuleApp(
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
+                dev.local.sunwindowdemo.features.overview.OverviewToggles()
                 dev.local.sunwindowdemo.features.overview.DockSearchChoices()
             }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
             Page.SystemControls -> ShadeScreen(bottomInset, section = ShadeSection.Controls)
