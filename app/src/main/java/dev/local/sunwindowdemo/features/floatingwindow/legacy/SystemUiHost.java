@@ -228,8 +228,11 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     boolean contactSettingsReady(){return settingsReady;}
     int contactPackages(){return contacts==null?0:contacts.cachedPackages();}
     boolean contactSwitchAllowed(){return contactSwitchConfigured()&&contactSwitchBlockMask()==0;}
-    boolean contactSwitchInteractive(){return contactSwitchAllowed()&&!keyboard&&!screenshotVisible&&!systemFocus
-        &&panel==null&&fan==null&&openWait==null;}
+    boolean contactSwitchInteractive(){
+        Rect bounds=getSystemService(WindowManager.class).getCurrentWindowMetrics().getBounds();
+        return contactSwitchAllowed()&&(!keyboard||bounds.width()>bounds.height())&&!screenshotVisible&&!systemFocus
+            &&panel==null&&fan==null&&openWait==null;
+    }
     Rect contactInputBounds(int task,String token){return contacts==null?new Rect():contacts.inputBounds(task,token);}
     void dispatchContactTouch(MotionEvent event){if(contacts!=null)contacts.dispatchTouch(event);}
     private void hideControls(){if(contacts!=null)contacts.hide();if(controls!=null)controls.hide();if(miniControls!=null)miniControls.hide();}

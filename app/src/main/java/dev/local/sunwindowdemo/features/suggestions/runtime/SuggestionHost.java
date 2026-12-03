@@ -333,7 +333,7 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()|WindowInsets.Type.displayCutout());
         int columns=Math.max(1,(metrics.getBounds().width()-bars.left-bars.right-dp(30))/(touch+dp(10)));
         LinearLayout line=row.getChildCount()==0?null:(LinearLayout)row.getChildAt(row.getChildCount()-1);
-        if(line==null||line.getChildCount()>=columns){line=new LinearLayout(windowContext);row.addView(line);}
+        if(line==null||line.getChildCount()>=columns){line=new LinearLayout(windowContext);line.setClipChildren(false);line.setClipToPadding(false);row.addView(line);}
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(touch,touch);p.setMargins(dp(5),dp(5),dp(5),dp(5));line.addView(button,p);return button;
     }
     /** The app icon itself occupies the functional button's visible diameter, without a second circle. */
@@ -344,6 +344,10 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     }
     boolean rotationSuggestion(Runnable click,Runnable restore){
         if(click==null){rotationClick=null;rotationRestore=null;render();return false;}
+        // A configured lockscreen suppression is a handled proposal, not a host failure.
+        if(!closed&&wm!=null&&enabled("rotate")&&locked()){
+            rotationClick=null;rotationRestore=null;removeView();return true;
+        }
         String refusal=SuggestionRules.rotationRefusal(rotationRestoring,closed,wm!=null,enabled("rotate"),systemOverlay,chooser);
         if(refusal==null&&locked())refusal="锁屏或息屏";
         if(refusal!=null){RotationDiagnostics.update("host",refusal);return false;}
@@ -375,9 +379,9 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         if(bluetoothUntil>now())main.postDelayed(expire,bluetoothUntil-now());
         if(awakeUntil>now())main.postDelayed(expire,awakeUntil-now());
         if(headsetVolumeUntil>now())main.postDelayed(expire,headsetVolumeUntil-now());
-        removeView();if(locked()){awakeUntil=0;releaseAwake();return;}
+        removeView();if(locked()){rotationClick=null;rotationRestore=null;awakeUntil=0;releaseAwake();return;}
         if(!settings.getBoolean("enabled")||systemOverlay)return;
-        LinearLayout row=new LinearLayout(windowContext);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(settings.getBoolean("right")?Gravity.RIGHT:Gravity.LEFT);row.setPadding(dp(3),dp(3),dp(3),dp(3));
+        LinearLayout row=new LinearLayout(windowContext);row.setOrientation(LinearLayout.VERTICAL);row.setGravity(settings.getBoolean("right")?Gravity.RIGHT:Gravity.LEFT);row.setClipChildren(false);row.setClipToPadding(false);row.setPadding(dp(9),dp(9),dp(9),dp(9));
         if(chooser&&mapText!=null){
             row.setOrientation(LinearLayout.VERTICAL);row.setBackground(background());
             for(String pkg:maps){
@@ -458,8 +462,8 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         p.gravity=Gravity.BOTTOM|(settings.getBoolean("right")?Gravity.RIGHT:Gravity.LEFT);p.setFitInsetsTypes(0);p.windowAnimations=0;p.setTitle("NativeComplements-suggestions");SystemUiHost.trust(p);
         WindowMetrics metrics=wm.getCurrentWindowMetrics();android.graphics.Rect bounds=metrics.getBounds();
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()|WindowInsets.Type.displayCutout());
-        p.x=(settings.getBoolean("right")?bars.right:bars.left)+dp(12);
-        p.y=Math.max(bars.bottom,imeTop==Integer.MAX_VALUE?0:Math.max(0,bounds.bottom-imeTop))+dp(12);
+        p.x=(settings.getBoolean("right")?bars.right:bars.left)+dp(6);
+        p.y=Math.max(bars.bottom,imeTop==Integer.MAX_VALUE?0:Math.max(0,bounds.bottom-imeTop))+dp(6);
         try{view=row;wm.addView(row,p);if(rotationClick!=null)RotationDiagnostics.update("window","模块旋转按钮窗口已添加");}
         catch(RuntimeException e){view=null;RotationDiagnostics.update("window","窗口添加失败: "+e.getClass().getSimpleName());status("OVERLAY_UNAVAILABLE");}
     }

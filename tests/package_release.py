@@ -57,11 +57,15 @@ def main():
     assert mapping.exists(), "R8 mapping missing"
     mapping_text = mapping.read_text(encoding="utf-8")
     assert "# compiler: R8" in mapping_text, "R8 mapping missing"
+    assert "dev.local.sunwindowdemo.features.bluetooth.BluetoothCenter -> " in mapping_text, "Bluetooth host missing after R8"
+    assert not any(line.startswith(("dev.local.sunwindowdemo.features.recognition.", "com.paddle.ocr."))
+                   for line in mapping_text.splitlines()), "Removed OCR or recognition code in R8 mapping"
     check_r8(apk)
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         assert archive.testzip() is None, "APK CRC failure"
         assert "assets/navbar/templates.json" not in names, "Removed navigation templates asset in APK"
+        assert not any("onnxruntime" in name or "opencv" in name for name in names), "Removed OCR libraries in APK"
         check_scopes(archive.read("META-INF/xposed/scope.list").decode("utf-8"))
         assert "staticScope=true" in archive.read("META-INF/xposed/module.prop").decode().splitlines()
         entries = archive.read("META-INF/xposed/java_init.list").decode().splitlines()
@@ -107,6 +111,7 @@ def main():
     manifest = run(aapt2, "dump", "xmltree", apk, "--file", "AndroidManifest.xml")
     assert "WindowAccessibilityService" not in manifest and "android.accessibilityservice.AccessibilityService" not in manifest
     assert package + ".ltpo" not in manifest, "Retired LTPO configuration provider in manifest"
+    assert package + ".recognition" not in manifest and "features.recognition." not in manifest
     recording_service = next((block for block in re.split(r'(?m)^\s*E:', manifest)
                               if block.lstrip().startswith('service') and 'DiagnosticsRecordingService' in block), '')
     assert recording_service and re.search(r'exported[^\n]*=false', recording_service), "Recording service must stay private"
@@ -129,6 +134,7 @@ def main():
     assert "android.permission.AMBIENT_WALLPAPER" not in manifest
     assert "android.permission.SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE" not in manifest
     resources = run(aapt2, "dump", "resources", apk)
+    assert "ic_screen_recognition" not in resources and "RecognitionTheme" not in resources
     assert "xml/alive_wallpaper" not in resources and "xml/alive_ambient_wallpaper" not in resources and "drawable/ic_alive" not in resources, "Removed Alive resource in APK"
     assert "xml/window_accessibility_service" not in resources
     assert "WindowShortcutActivity" not in manifest and "android.app.shortcuts" not in manifest, "Retired shortcut must remain absent"

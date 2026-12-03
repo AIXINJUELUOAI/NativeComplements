@@ -162,12 +162,52 @@ final class BackgroundBindAccess {
             throw failure;
         }
         host.launchEvent("READY");
+        try { access.installServiceStopDiagnostics(module, loader); }
+        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("SERVICE_STOP_DIAGNOSTICS", failure); }
         try { access.installStartService(module, loader); }
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_START_SERVICE", failure); }
         try { access.installSyncScopes(module, loader); }
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_SYNC", failure); }
         try { access.installAccountDiagnostics(module, loader); }
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_ACCOUNT_DIAGNOSTICS", failure); }
+    }
+
+    private void installServiceStopDiagnostics(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> service = target(loader, "am.ServiceRecord");
+        Method stop = method(bind.getDeclaringClass(), "bringDownServiceLocked", void.class, service, boolean.class, int.class);
+        Method bound = method(service, "hasAutoCreateConnections", boolean.class);
+        AtomicInteger samples = new AtomicInteger(32);
+        hook(module, stop, chain -> {
+            try {
+                Object record = chain.getArg(0);
+                ApplicationInfo target = (ApplicationInfo) targetApp.get(record);
+                Object app = serviceHost.invoke(record);
+                if (host.enabled() && target != null && host.rule(target) != null && app != null
+                        && (Boolean) bound.invoke(record) && BackgroundBootAccess.takeBootSample(samples)) {
+                    int owner = target.uid, process = (Integer) pid.invoke(app), caller = Binder.getCallingUid();
+                    boolean force = (Boolean) chain.getArg(1);
+                    int reason = (Integer) chain.getArg(2);
+                    String route = serviceStopRoute(Thread.currentThread().getStackTrace());
+                    host.worker.post(() -> host.launchEvent("BOUND_SERVICE_STOP uid=" + owner + " pid=" + process
+                        + " callerUid=" + caller + " force=" + force + " reason=" + reason + " route=" + route));
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) { /* Observe only; keep native teardown. */ }
+            return chain.proceed();
+        });
+        host.launchEvent("SERVICE_STOP_DIAGNOSTICS_READY");
+    }
+
+    static String serviceStopRoute(StackTraceElement[] stack) {
+        for (StackTraceElement frame : stack) {
+            if (!frame.getClassName().equals("com.android.server.am.ActiveServices")) continue;
+            String method = frame.getMethodName();
+            if (method.equals("killServicesLocked")) return "process_death";
+            if (method.equals("stopInBackgroundLocked")) return "uid_idle";
+            if (method.equals("stopServiceTokenLocked")) return "stop_self";
+            if (method.equals("stopServiceLocked")) return "stop_service";
+            if (method.equals("bringDownDisabledPackageServicesLocked")) return "package_stop";
+        }
+        return "other";
     }
 
     private void installAccountDiagnostics(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {

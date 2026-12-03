@@ -7,6 +7,7 @@ ic_flashlight_off and ic_statusbar_airplanemode (ic_qs_flashlight.xml, ic_qs_air
 Source: https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/packages/SystemUI/res/drawable/
 Theme/state tint is applied by the native ImageView; the fixed white disc and black glyph styling are module UI code.
 The Bluetooth headset volume suggestion combines the `headphones`, `bluetooth`, and `arrow_downward` vectors from the same revision. Scaling, placement, and conditional display of the arrow are module adaptations.
+The Bluetooth panels use the unfilled 24px Material Symbols Rounded `earbud_left`, `earbud_right`, `earbud_case`, and `earbuds_2` from the same pinned revision under Apache-2.0. The Android vectors preserve the upstream paths. The separate ic_bluetooth_headphones.xml preserves the headphones SVG path supplied by the user.
 
 Geometry.java adapts the mini-window scale constants, 9:16 canvas ratio and opposite-orientation scale factor from WindowResizingAlgorithm.java, Copyright (C) 2023-2024 The Nameless-AOSP Project, SPDX-License-Identifier: Apache-2.0.
 
@@ -68,3 +69,8 @@ Earlier versions used HyperOS OS4.0.0.19 rule-table data (dataVersion 260904) an
 0.12.2-sms-test1: SMS blocking reuses the blocked-number path that ships with the platform telephony stack (frameworks/opt/telephony): InboundSmsHandler.processMessagePart deletes the raw row permanently and skips the SMS_DELIVER broadcast when BlockChecker reports a non-zero status, so this module supplies a decision only and never writes the Telephony provider or ships decompiled platform code. AOSP is licensed under Apache-2.0. The per-SIM rules, storage, UID-checked provider, Compose screen and tests are new adapter code in this repository and follow the structure of the existing features/callblocking feature. Implementation was produced by WorkBuddy (coding agent) under the maintainer's instruction; see the commit message for the full change list.
 
 SMS record-body viewing adapts [PR #6](https://github.com/AIXINJUELUOAI/NativeComplements/pull/6) by lijiansen7, source commit `dce11450e9b9e0850ec89ee9a051a2aa32b61039`. Changes preserve the current native-deletion confirmation and multipart decision boundaries, bound assembled excerpts before storage, avoid splitting surrogate pairs and mark truncated text in selectable details.
+
+Earbud compatibility is independently implemented from published protocol facts and model IDs.
+OPPO wire format and retail model IDs: https://github.com/spizganed/QuickBuds/tree/3f8e25c1fc953fd3683fa88a00d6a5ba7d28bf08
+vivo command versions and model reports: https://github.com/Zhaoyi-ya/TWS-Pods-PC/blob/3350f424c1ab69c4bc6cff92dd7b603fb0025db2/vivo/PROTOCOL.md
+vivo frame and noise-control payload formats: https://github.com/champlus/vivo-tws-mac/blob/efc70d2eaedce2fc1aeb48122cf7f6157d22051c/docs/PROTOCOL.md

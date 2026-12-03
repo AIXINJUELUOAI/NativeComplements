@@ -14,6 +14,9 @@ public final class ShadeStore {
     public static final String SYSTEM_UI = "com.android.systemui";
     public static final Uri CALL_REFRESH_URI = Uri.parse("content://" + AUTHORITY + "/floating-call-refresh");
     public static final String CALL_REFRESH_READ = "floatingCallRefresh";
+    public static final Uri BLUETOOTH_URI = Uri.parse("content://" + AUTHORITY + "/bluetooth");
+    public static final String BLUETOOTH_CENTER = "bluetooth_center";
+    public static final String BLUETOOTH_POPUP = "bluetooth_headset_popup";
     private static final String CALL_REFRESH_KEY = "floating_call_refresh";
     private ShadeStore() {}
 
@@ -39,7 +42,18 @@ public final class ShadeStore {
         result.putBoolean("hideUdfpsBackground", hideUdfpsBackground(context));
         result.putBoolean("hideUdfpsForeground", hideUdfpsForeground(context));
         result.putInt("udfpsSize", udfpsSize(context));
+        result.putBoolean(BLUETOOTH_CENTER, bluetoothOption(context, BLUETOOTH_CENTER));
+        result.putBoolean(BLUETOOTH_POPUP, bluetoothOption(context, BLUETOOTH_POPUP));
         return result;
+    }
+
+    public static boolean bluetoothOption(Context context, String key) {
+        return preferences(context).getBoolean(key, false);
+    }
+
+    public static void setBluetoothOption(Context context, String key, boolean enabled) {
+        preferences(context).edit().putBoolean(key, enabled).apply();
+        context.getContentResolver().notifyChange(BLUETOOTH_URI, null);
     }
 
     public static boolean appVolumePercentage(Context context) {

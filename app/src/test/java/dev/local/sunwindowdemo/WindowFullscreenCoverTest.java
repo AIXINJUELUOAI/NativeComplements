@@ -391,6 +391,31 @@ public class WindowFullscreenCoverTest {
             assertTrue(bar.hidden);assertSame(tx,bar.lastTransaction);
         }
     }
+    @Test public void landscapeImeKeepsContactReservationAndSurface()throws Throwable{
+        set(engine,"active",session);session.restoring=false;session.parent=task;session.task=task;
+        session.displayW=2670;session.displayH=1200;
+        session.normalPlacement=new Geometry.Placement(1200,2133,.5f,160,50);
+        session.defaultScale=.5f;session.contactsProgress=1;session.contactShown=true;session.frame="normal";
+        session.contactWidth=192;session.contactHeight=1067;
+        session.contactsSurface=Shadow.newInstanceOf(SurfaceControl.class);
+        var expected=engine.normalForIme(session);
+        float offset=session.contactsHandleOffset;
+        // A portrait IME suppression may still be set when rotating with the keyboard open.
+        // The landscape path must not query portrait insets or lose the companion geometry.
+        session.contactsIme=true;
+        assertEquals(expected,engine.normalForIme(session));
+        assertEquals(offset,session.contactsHandleOffset,0);
+        assertFalse(session.contactsIme);
+        try(var tx=new SurfaceControl.Transaction()){
+            call("contactSurface",new Class<?>[]{WindowEngine.Session.class,SurfaceControl.Transaction.class,RectF.class,float.class,float.class},
+                session,tx,new RectF(160,50,760,1117),1f,30f);
+            assertFalse(((SurfaceShadow)Shadow.extract(session.contactsSurface)).hidden);
+            session.prioritySuspended=true;
+            call("contactSurface",new Class<?>[]{WindowEngine.Session.class,SurfaceControl.Transaction.class,RectF.class,float.class,float.class},
+                session,tx,new RectF(160,50,760,1117),1f,30f);
+            assertTrue(((SurfaceShadow)Shadow.extract(session.contactsSurface)).hidden);
+        }
+    }
     @Test public void existingFiveSecondDeadlineDoesNotSilentlyRevealAnUnreadyTask()throws Throwable{
         TaskCover value=cover();long began=SystemClock.elapsedRealtime();
         assertThrows(IllegalStateException.class,()->value.step(false,true,began+5000));

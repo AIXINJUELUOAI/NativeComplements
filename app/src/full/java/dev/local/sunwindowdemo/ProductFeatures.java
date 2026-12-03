@@ -34,6 +34,7 @@ final class ProductFeatures {
         dev.local.sunwindowdemo.features.shade.LockscreenFingerprintLayers.install(module,loader,note);
         RotationSuggestion.install(module,loader,note);
         dev.local.sunwindowdemo.features.shade.NativeQsGridHost.install(module,loader,note);
+        dev.local.sunwindowdemo.features.bluetooth.BluetoothCenter.install(module,loader,note);
     }
     static void installNotifications(XposedModule module,ClassLoader loader,Consumer<String> note){
         installSuggestionNotifications(module,loader,note);
@@ -47,6 +48,7 @@ final class ProductFeatures {
         catch(RuntimeException unavailable){note.accept("STATUS_BAR_CONNECT_FAILED "+unavailable.getClass().getSimpleName());}
         dev.local.sunwindowdemo.features.shade.SignalDisplay.connect(app);
         dev.local.sunwindowdemo.features.shade.NativeQsSliders.connect(app);
+        dev.local.sunwindowdemo.features.bluetooth.BluetoothCenter.connect(app);
         DesktopSleepHost.connect(app,note);
         LockscreenDoubleTap.connect(app,note);
         RotationSuggestion.connect(app);

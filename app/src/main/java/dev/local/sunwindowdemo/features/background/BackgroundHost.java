@@ -88,6 +88,8 @@ public final class BackgroundHost {
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH", failure); }
         host.installConnection(module, loader);
         BackgroundProcessAccess.install(module, loader, host, log);
+        try { BackgroundProviderAccess.install(module, loader, host); }
+        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
         BackgroundGpsAccess.install(module, loader, host, log);
     }
 

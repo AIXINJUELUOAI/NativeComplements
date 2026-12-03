@@ -24,6 +24,8 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(ShadeStore.read(context).getBoolean("enabled")) }
     var appVolume by remember { mutableStateOf(ShadeStore.read(context).getBoolean("appVolume")) }
+    var bluetoothCenter by remember { mutableStateOf(ShadeStore.bluetoothOption(context, ShadeStore.BLUETOOTH_CENTER)) }
+    var bluetoothPopup by remember { mutableStateOf(ShadeStore.bluetoothOption(context, ShadeStore.BLUETOOTH_POPUP)) }
     var volumePercentage by remember { mutableStateOf(ShadeStore.appVolumePercentage(context)) }
     var drawerMonet by remember { mutableStateOf(ShadeStore.drawerMonet(context)) }
     var coverMonet by remember { mutableStateOf(ShadeStore.coverMonet(context)) }
@@ -47,6 +49,8 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
             enabled = ShadeStore.read(context).getBoolean("enabled")
             appVolume = ShadeStore.read(context).getBoolean("appVolume")
             volumePercentage = ShadeStore.appVolumePercentage(context)
+            bluetoothCenter = ShadeStore.bluetoothOption(context, ShadeStore.BLUETOOTH_CENTER)
+            bluetoothPopup = ShadeStore.bluetoothOption(context, ShadeStore.BLUETOOTH_POPUP)
             drawerMonet = ShadeStore.drawerMonet(context)
             coverMonet = ShadeStore.coverMonet(context)
             desktopDoubleTapSleep = ShadeStore.desktopDoubleTapSleep(context)
@@ -141,6 +145,15 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
             GroupTitle("控制中心")
             SettingsGroup {
                 ToggleRow("横屏双栏", value = enabled) { ShadeStore.setEnabled(context, it) }
+                if (android.os.Build.VERSION.SDK_INT == 37 &&
+                    android.os.Process.myUserHandle() == android.os.UserHandle.getUserHandleForUid(android.os.Process.SYSTEM_UID)) {
+                    ToggleRow("蓝牙设备中心", value = bluetoothCenter) {
+                        ShadeStore.setBluetoothOption(context, ShadeStore.BLUETOOTH_CENTER, it)
+                    }
+                    ToggleRow("耳机连接弹窗", value = bluetoothPopup) {
+                        ShadeStore.setBluetoothOption(context, ShadeStore.BLUETOOTH_POPUP, it)
+                    }
+                }
             }
             if (pixelOs) {
                 QsSliderSettings()

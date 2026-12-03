@@ -90,6 +90,26 @@ public class RotationSuggestionTest {
         try{data.writeInterfaceToken(LauncherRotationSuggestion.CHANNEL);data.setDataPosition(0);return (Boolean)method.invoke(proposal,code,data,null,0);}
         finally{data.recycle();}
     }
+    @Test public void lockedProposalIsConsumedWithoutNativeRestoreOrStaleClick()throws Exception {
+        Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
+        SuggestionHost host=new SuggestionHost(activity);
+        Bundle settings=new Bundle();settings.putBoolean("enabled",true);settings.putBoolean("rotate",true);
+        AtomicInteger clicks=new AtomicInteger(),restores=new AtomicInteger();
+        var keyguard=org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.KeyguardManager.class));
+        try {
+            set(host,"settings",settings);set(host,"wm",activity.getSystemService(WindowManager.class));
+            set(host,"systemOverlay",true);
+            keyguard.setKeyguardLocked(true);
+            assertTrue(host.rotationSuggestion(clicks::incrementAndGet,restores::incrementAndGet));
+            assertNull(get(host,"view"));assertNull(get(host,"rotationClick"));
+            assertNull(get(host,"rotationRestore"));
+            keyguard.setKeyguardLocked(false);
+            Method rotate=SuggestionHost.class.getDeclaredMethod("rotateScreen");rotate.setAccessible(true);rotate.invoke(host);
+            assertEquals(0,clicks.get());assertEquals(0,restores.get());
+            keyguard.setKeyguardLocked(true);settings.putBoolean("rotate",false);
+            assertFalse(host.rotationSuggestion(clicks::incrementAndGet,restores::incrementAndGet));
+        } finally { keyguard.setKeyguardLocked(false);host.close();activity.finish(); }
+    }
     @Test public void onlyTakeOverWhenEnabledAndDrawableAndUseNativeClickOnce()throws Exception {
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
         SuggestionHost host=new SuggestionHost(activity);

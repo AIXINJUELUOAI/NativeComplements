@@ -2503,7 +2503,9 @@ final class WindowEngine {
         Geometry.Placement normal=s.normalPlacement;
         if(normal==null)return null;
         boolean imeVisible=false;
-        if(s.displayW<=s.displayH||s.contactsProgress>0){
+        // Only the portrait row competes with the keyboard for vertical space.
+        // Keep the landscape rail's reservation, surface and input lease unchanged.
+        if(s.displayW<=s.displayH){
             Object display=a.call(s.task,"getDisplayContent");Rect bounds=(Rect)a.call(display,"getBounds");
             Object state=a.call(a.call(display,"getInsetsStateController"),"getRawInsetsState");
             Insets ime=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,android.view.WindowInsets.Type.ime(),false);
