@@ -57,6 +57,7 @@ final class ProductFeatures {
         dev.local.sunwindowdemo.features.minusone.LauncherMinusOne.install(module,loader,note);
         LauncherRotationSuggestion.install(module,loader,note);
         DesktopDoubleTap.install(module,loader,note);
+        dev.local.sunwindowdemo.features.overviewactions.OverviewActionsLauncher.install(module,loader,note);
     }
     static void connectLauncher(Context context){LauncherRotationSuggestion.connect(context);DesktopDoubleTap.connect(context);}
     static HostExtras hostExtras(Context context){return new FullHostExtras(context);}
