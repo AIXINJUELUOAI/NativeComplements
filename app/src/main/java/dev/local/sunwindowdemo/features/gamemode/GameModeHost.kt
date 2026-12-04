@@ -158,6 +158,8 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
     private var panelAnimator: android.animation.ValueAnimator? = null
     private var collapsing = false
     private var overlayLayout: WindowManager.LayoutParams? = null
+    private val handleSwipe = GameHandleSwipe()
+    @Volatile private var handleSwipeArea: GameHandleSwipe.Area? = null
     private var restingX = 0
     private var panelOffset = 0f
     private var geometry = ""
@@ -197,8 +199,11 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         }
     }
     fun environment(pkg: String?, fullscreen: Boolean, blocked: Boolean, actualForeground: String? = null) {
-        foreground = pkg.orEmpty(); this.fullscreen = fullscreen; this.blocked = blocked
-        this.actualForeground = actualForeground.orEmpty()
+        val nextForeground = pkg.orEmpty()
+        val nextActual = actualForeground.orEmpty()
+        if (foreground != nextForeground || this.actualForeground != nextActual) handleSwipeArea = null
+        foreground = nextForeground; this.fullscreen = fullscreen; this.blocked = blocked
+        this.actualForeground = nextActual
         apply()
     }
     private fun gaming() = GameModePolicy.gaming(config.getBoolean("enabled"),
@@ -215,7 +220,38 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         val key = model.toString()
         if (geometry != key) { hide(); geometry = key }
         if (!expanded && model.bounds(right(), GameModeStore.handlePosition(config, model.landscape)).isEmpty) { hide(); return }
-        if (overlay == null) show()
+        if (overlay == null) show() else updateHandleSwipeArea(model)
+    }
+
+    fun handleSwipeInput(event: MotionEvent, claim: Runnable): Int {
+        val area = handleSwipeArea
+        val result = handleSwipe.event(event, area)
+        if (result != GameHandleSwipe.CLAIM) return result
+        if (handleSwipeArea !== area) {
+            handleSwipe.claimFailed()
+            return GameHandleSwipe.OBSERVE
+        }
+        try {
+            claim.run()
+        } catch (failed: RuntimeException) {
+            handleSwipe.claimFailed()
+            android.util.Log.w("NativeComplements", "GAMEMODE_SWIPE_CLAIM_FAILED", failed)
+            return GameHandleSwipe.OBSERVE
+        }
+        main.post { if (handleSwipeArea === area) toggle() }
+        return GameHandleSwipe.CONSUME
+    }
+
+    private fun updateHandleSwipeArea(model: GameHandleGeometry) {
+        val layout = overlayLayout
+        val next = if (layout != null && !expanded && foreground == actualForeground) {
+            val right = (layout.gravity and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+            val left = if (right) model.width - layout.x - layout.width else layout.x
+            val handle = Rect(left, layout.y, left + layout.width, layout.y + layout.height)
+            val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+            GameHandleSwipe.Area(handle, model.swipeBounds(handle), right, slop, maxOf(slop, dp(18).toFloat()))
+        } else null
+        if (next != handleSwipeArea) handleSwipeArea = next
     }
     /** Only release a previous test version's journal; never acquire a new brightness hold. */
     private fun restoreLegacyBrightness() {
@@ -273,6 +309,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         if (expanded) layout.flags = layout.flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         try {
             wm.addView(root, layout); overlay = root; overlayLayout = layout
+            if (!expanded) updateHandleSwipeArea(GameHandleGeometry.read(context))
             if (animate) {
                 panelAnimator = gamePanelSlide(root, right(), true, distance,
                     position = { offset -> movePanel(root, offset) }) {
@@ -330,6 +367,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         runCatching { wm.updateViewLayout(root, layout) }.onFailure { hide() }
     }
     private fun removeOverlay() {
+        handleSwipeArea = null
         panelAnimator?.cancel(); panelAnimator = null; collapsing = false
         overlay?.let {
             it.findViewWithTag<GameQuickView>("game-quick-page")?.suspendControls()

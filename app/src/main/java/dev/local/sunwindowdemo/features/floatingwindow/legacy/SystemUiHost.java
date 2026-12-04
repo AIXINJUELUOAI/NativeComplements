@@ -108,6 +108,10 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private int publishedWidth,publishedHeight;
     private final CornerGesture cornerGesture=new CornerGesture();
     private volatile CornerGesture.Area cornerArea;
+    CornerGesture.Area cornerBarArea(){
+        CornerGesture.Area area=cornerArea;
+        return area!=null&&area.width()>area.height()?area:null;
+    }
     private long cornerUiDown;
     boolean cornerInput(MotionEvent event,Runnable pilfer){
         CornerGesture.Area area=cornerArea;
@@ -117,6 +121,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         if(stage==CornerGesture.PASS)return false;
         if(stage==CornerGesture.CLAIM){
             try{pilfer.run();}catch(RuntimeException failed){cornerGesture.abandon();main.post(this::hideFan);throw failed;}
+            if(area!=null&&area.width()>area.height())Wire.cornerBarClaim(event.getDeviceId(),event.getDownTime());
         }
         if(stage!=CornerGesture.TRACK){
             boolean isRight=cornerGesture.right();float x=event.getX(),y=event.getY();long down=event.getDownTime();
@@ -250,6 +255,9 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     boolean rotationSuggestion(Runnable click,Runnable restore){return extras!=null&&extras.rotationSuggestion(click,restore);}
     void publishRotationSettings(){if(extras!=null)extras.publishRotationSettings();}
     boolean blocksEdgeTouch(float x,float y){return extras!=null&&extras.blocksEdgeTouch(x,y);}
+    int gameHandleInput(MotionEvent event,Runnable claim){
+        return extras==null?GameHandleSwipe.PASS:extras.gameHandleInput(event,claim);
+    }
     private volatile boolean backendReady;
     private volatile String backendState="";
     // ponytail: one SystemUI process, bounded strings only across product ClassLoaders; never a control channel.

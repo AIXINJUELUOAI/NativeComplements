@@ -2,6 +2,7 @@ package dev.local.sunwindowdemo;
 
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
+import android.view.MotionEvent;
 
 /** Product-owned companions. The window product has no optional host dependencies. */
 interface HostExtras extends AutoCloseable {
@@ -14,6 +15,7 @@ interface HostExtras extends AutoCloseable {
     boolean rotationSuggestion(Runnable click, Runnable restore);
     void publishRotationSettings();
     boolean blocksEdgeTouch(float x, float y);
+    default int gameHandleInput(MotionEvent event,Runnable claim){return GameHandleSwipe.PASS;}
     void environment(String foreground, boolean fullscreen, boolean systemFocus, String overlayTitle, boolean keyboard,
                      boolean screenshotVisible, boolean panelShown, boolean openWaitShown, int imeTop, String actualForeground);
     void edgeEnvironment(boolean systemOverlay, boolean keyboard);

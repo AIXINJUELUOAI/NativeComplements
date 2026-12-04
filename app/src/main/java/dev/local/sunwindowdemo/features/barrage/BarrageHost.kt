@@ -187,9 +187,14 @@ class BarrageHost(private val context: Context): AutoCloseable {
             val p=WindowManager.LayoutParams(width,lane,SystemUiHost.OVERLAY_TYPE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,PixelFormat.TRANSLUCENT)
             p.gravity=Gravity.TOP or Gravity.LEFT;p.x=0
-            val spacing = lane+(4*density).toInt()
-            val rows = ((metrics.bounds.height()-(12*density).toInt())/spacing).coerceAtLeast(1)
-            p.y=(12*density).toInt()+BarrageState.row(laneIndex,rows)*spacing
+            val safe = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
+            val topBars = metrics.windowInsets.getInsets(WindowInsets.Type.statusBars()).top
+            val top = maxOf((36*density).toInt(), maxOf(safe.top, topBars) + (12*density).toInt())
+            val occupied = playing.values.map {
+                val layout = it.view.layoutParams as WindowManager.LayoutParams
+                layout.y until layout.y + layout.height
+            }
+            p.y = BarrageState.trackTop(top, metrics.bounds.height() - safe.bottom, lane, (4*density).toInt(), occupied)
             p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             p.setFitInsetsTypes(0);p.title="NativeComplements-barrage-$laneIndex";p.windowAnimations=0;SystemUiHost.trust(p)
             added = lyrics

@@ -334,6 +334,8 @@ public final class SunWindowModule extends XposedModule {
             engine.preflightReady();
             // WMS.main runs before AudioService: observe AAudio gains from player birth, not a guessed late baseline.
             handles.addAll(WindowAudio.install(this,p.getClassLoader(),this::note));
+            if(!dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.standalone())
+                engine.cornerBars.install(this,p.getClassLoader(),handles,this::note);
             note("HOOKS_READY count="+handles.size()+" version="+BuildConfig.VERSION_NAME+"; system scopes only");
         } catch (Throwable e) {
             if(audioBridge!=null)audioBridge.close();

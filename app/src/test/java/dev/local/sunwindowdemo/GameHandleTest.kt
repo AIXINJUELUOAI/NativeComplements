@@ -2,6 +2,7 @@ package dev.local.sunwindowdemo
 
 import android.graphics.Rect
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
@@ -116,5 +117,39 @@ class GameHandleTest {
         touch(handle, MotionEvent.ACTION_MOVE, start + dp(30), 30f)
         touch(handle, MotionEvent.ACTION_UP, start, 30f)
         assertEquals(0, opens)
+    }
+
+    @Test fun extendedAreaObservesNativeInputAndClaimsOnlyAnInwardSwipe() {
+        val swipe = GameHandleSwipe()
+        for (right in listOf(false, true)) {
+            val left = if (right) 372 else 0
+            val start = left + 14f
+            val inward = if (right) -22f else 22f
+            val area = GameHandleSwipe.Area(Rect(left, 100, left + 28, 188),
+                Rect(left, 76, left + 28, 212), right, 8f, 18f)
+            fun event(action: Int, x: Float = start, y: Float = 84f, time: Long = 10,
+                live: GameHandleSwipe.Area? = area): Int {
+                val finger = MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_FINGER }
+                val position = MotionEvent.PointerCoords().apply { this.x = x; this.y = y }
+                val motion = MotionEvent.obtain(0, time, action, 1, arrayOf(finger), arrayOf(position),
+                    0, 0, 1f, 1f, 2, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+                return try { swipe.event(motion, live) } finally { motion.recycle() }
+            }
+            assertEquals(GameHandleSwipe.PASS, event(MotionEvent.ACTION_DOWN, y = 75f))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_UP))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_MOVE, y = 110f))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_MOVE, x = start + inward))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN, y = 209f))
+            assertEquals(GameHandleSwipe.CLAIM, event(MotionEvent.ACTION_MOVE, start + inward, 209f))
+            assertEquals(GameHandleSwipe.CONSUME, event(MotionEvent.ACTION_UP, live = null))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN, y = 110f))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_MOVE, start + inward, 110f))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_MOVE, x = start + inward, time = 1000))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_DOWN))
+            assertEquals(GameHandleSwipe.OBSERVE, event(MotionEvent.ACTION_MOVE, x = start + inward, live = null))
+        }
     }
 }

@@ -15,6 +15,7 @@ import android.os.Process
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.WindowManager
+import dev.local.sunwindowdemo.features.barrage.BarrageState
 import dev.local.sunwindowdemo.features.barrage.BarrageStore
 import dev.local.sunwindowdemo.features.gamemode.GameModeStore
 import org.junit.After
@@ -195,7 +196,7 @@ class BarrageHostTest {
         assertTrue(entries().isEmpty())
     }
 
-    @Test fun cutoutAndSystemBarInsetsDoNotShiftOrShortenBarrageInEitherOrientation() {
+    @Test fun tracksAvoidTheTopCutoutWhileKeepingTheFullHorizontalTravel() {
         host.close()
         val real = context.getSystemService(WindowManager::class.java)
         var bounds = android.graphics.Rect(0, 0, 1200, 2670)
@@ -217,11 +218,20 @@ class BarrageHostTest {
             post(notification("不避让挖孔", index.toLong()))
             val p = view(entries().getValue(0)).layoutParams as WindowManager.LayoutParams
             assertEquals(size.first, p.width); assertEquals(0, p.x)
-            assertEquals((12 * context.resources.displayMetrics.density).toInt(), p.y)
+            assertTrue(p.y >= 90 + (12 * context.resources.displayMetrics.density).toInt())
+            assertTrue(p.y + p.height <= size.second - 80)
             assertEquals(WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS, p.layoutInDisplayCutoutMode)
             assertEquals(0, p.fitInsetsTypes)
             finish(0)
         }
+    }
+
+    @Test fun freshBarrageTracksVaryInHeightWithoutTakingAnOccupiedSlot() {
+        val random = kotlin.random.Random(23)
+        val occupied = listOf(70 until 100)
+        val sampled = List(20) { BarrageState.trackTop(36, 280, 30, 4, occupied, random) }
+        assertTrue(sampled.toSet().size > 1)
+        assertTrue(sampled.all { it >= 36 && it + 30 <= 280 && (it + 30 <= 70 || it >= 100) })
     }
 
     @Test fun fullscreenGameAndActualForegroundKeepTheirNativeNotifications() {
@@ -298,7 +308,7 @@ class BarrageHostTest {
         post(notification("测试4", 4))
         assertSame(first, entries().getValue(0))
         assertEquals(listOf("QQ：测试1", "QQ：测试2", "QQ：测试3"), texts())
-        val positions = entries().values.map { view(it).layoutParams as WindowManager.LayoutParams }
+        val positions = entries().values.map { view(it).layoutParams as WindowManager.LayoutParams }.sortedBy { it.y }
         assertTrue(positions[0].y + positions[0].height <= positions[1].y)
         assertTrue(positions[1].y + positions[1].height <= positions[2].y)
         val second = entries().getValue(1)

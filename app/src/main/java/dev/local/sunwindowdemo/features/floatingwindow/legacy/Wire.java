@@ -14,6 +14,7 @@ final class Wire {
     static final String CHANNEL = PKG + ".frames.v16";
     static final int MESSAGE = IBinder.FIRST_CALL_TRANSACTION;
     static final int PREPARE_BACK=MESSAGE+1,CANCEL_BACK=MESSAGE+2,FINISH_BACK=MESSAGE+3,PREPARE_SWIPE=MESSAGE+4;
+    static final int CORNER_BAR_CLAIM=MESSAGE+5;
     private static volatile IBinder endpoint;
     private static java.util.function.Consumer<Intent> listener;
     private static Intent pendingFrame;
@@ -125,11 +126,23 @@ final class Wire {
                 .putExtra("landscapeShareWindow",config.enabled()&&config.landscapeShareWindow())
                 .putExtra("endOnClose",config.endOnClose()).putExtra("keepEdgeAwake",config.enabled()&&config.keepEdgeAwake())
                 .putExtra("windowDim",config.windowDim()).putExtra("autoMinimizeOnOpen",config.autoMinimizeOnOpen());
+            SystemUiHost host=SystemUiHost.live;
+            CornerGesture.Area area=host==null?null:host.cornerBarArea();
+            if(area!=null)i.putExtra("cornerBarWidth",area.width()).putExtra("cornerBarHeight",area.height())
+                .putExtra("cornerBarHeat",area.heat());
         }
         Bundle b = new Bundle(); b.putBinder("lease", LEASE); if(listener!=null)b.putBinder("frameChannel",FRAMES); i.putExtras(b);
         context.sendBroadcast(i, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     static void send(Context c, String op) { send(c, op, PKG, -1, null, false); }
+    static void cornerBarClaim(int device,long down){
+        IBinder target=endpoint;if(target==null)return;
+        Parcel data=Parcel.obtain();
+        try{
+            data.writeInterfaceToken(CHANNEL);data.writeStrongBinder(LEASE);data.writeInt(device);data.writeLong(down);
+            target.transact(CORNER_BAR_CLAIM,data,null,IBinder.FLAG_ONEWAY);
+        }catch(RemoteException|RuntimeException ignored){}finally{data.recycle();}
+    }
     static void requestStatus(Context context,String requestId){
         if(requestId==null||requestId.isEmpty()||requestId.length()>128)throw new IllegalArgumentException("status request id");
         sendRequest(context,new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL)

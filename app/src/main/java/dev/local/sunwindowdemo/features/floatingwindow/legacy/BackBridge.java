@@ -118,10 +118,18 @@ public final class BackBridge extends XposedModule {
                     Object nativeHandler=owner.get(chain.getThisObject());
                     Object map=displays.get(nativeHandler);
                     Object display=map instanceof Map<?,?> handlers?handlers.get(Display.DEFAULT_DISPLAY):null;
-                    if(host!=null&&display!=null&&compat!=null&&monitor!=null&&pilfer!=null&&host.cornerInput(event,()->{
-                        try{pilfer.invoke(monitor.get(compat.get(display)));}
-                        catch(Exception error){throw new IllegalStateException("corner pilfer",error);}
-                    }))return unit;
+                    if(host!=null&&display!=null&&compat!=null&&monitor!=null&&pilfer!=null){
+                        Runnable takeInput=()->{
+                            try{pilfer.invoke(monitor.get(compat.get(display)));}
+                            catch(Exception error){throw new IllegalStateException("gesture pilfer",error);}
+                        };
+                        int game=host.gameHandleInput(event,()->{
+                            try{cancel.invoke(nativeHandler,event);}
+                            catch(Exception error){throw new IllegalStateException("cancel native Back",error);}
+                            takeInput.run();
+                        });
+                        if(game==GameHandleSwipe.CONSUME||game==GameHandleSwipe.PASS&&host.cornerInput(event,takeInput))return unit;
+                    }
                 }
             }catch(Throwable failure){
                 cornerReady=false;note("CORNER_INPUT_DISABLED "+failure.getClass().getSimpleName());

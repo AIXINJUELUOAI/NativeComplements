@@ -13,8 +13,7 @@ final class CornerGesture {
         if(action==0){
             if(display!=0||tracking&&id!=device)return PASS;
             tracking=false;claimed=false;passive=false;
-            if(!finger||pointers!=1||current==null||px<0||py<current.height-current.heat||py>=current.height
-                ||px>=current.width||px>=current.heat&&px<current.width-current.heat)return PASS;
+            if(!finger||pointers!=1||current==null||!startsInCorner(px,py,current.width,current.height,current.heat))return PASS;
             area=current;right=px>=current.width-current.heat;x=px;y=py;device=id;down=began;tracking=true;return BEGIN;
         }
         if(!tracking||display!=0||id!=device||began!=down)return PASS;
@@ -29,5 +28,9 @@ final class CornerGesture {
             return claimed?MOVE:TRACK;
         }
         return TRACK;
+    }
+    static boolean startsInCorner(float x,float y,int width,int height,int heat){
+        return Float.isFinite(x)&&Float.isFinite(y)&&x>=0&&x<width&&y>=height-heat&&y<height
+            &&(x<heat||x>=width-heat);
     }
 }

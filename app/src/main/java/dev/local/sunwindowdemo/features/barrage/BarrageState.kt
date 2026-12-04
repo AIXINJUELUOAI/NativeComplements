@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.barrage
 
+import kotlin.random.Random
+
 /** Value-only delivery ledger. Native notification sources, views and main-thread ownership stay in the host. */
 internal class BarrageState {
     data class Delivery(val sender: String, val text: String, val time: Long)
@@ -28,7 +30,15 @@ internal class BarrageState {
         // A lower limit only gates new admissions; existing lanes are never evicted.
         fun canPlay(pending: Int, playing: Int, limit: Int) = pending > 0 && (limit == 0 || playing < limit)
         fun lane(occupied: Set<Int>): Int = generateSequence(0) { it + 1 }.first { it !in occupied }
-        fun row(lane: Int, rows: Int) = lane % rows.coerceAtLeast(1)
+        fun trackTop(top: Int, bottom: Int, height: Int, gap: Int, occupied: List<IntRange>,
+            random: Random = Random.Default): Int {
+            val first = top.coerceAtMost((bottom - height).coerceAtLeast(0))
+            val last = (bottom - height).coerceAtLeast(first)
+            val tracks = (first..last step (height + gap).coerceAtLeast(1)).toList()
+            val preferred = tracks.take(5)
+            val free = tracks.filter { y -> occupied.none { y <= it.last && y + height > it.first } }
+            return free.filter { it in preferred }.ifEmpty { free }.ifEmpty { preferred }.random(random)
+        }
         fun canSave(saving: Boolean, saved: Boolean) = !saving && !saved
     }
 }

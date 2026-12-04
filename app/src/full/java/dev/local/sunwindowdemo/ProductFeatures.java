@@ -126,7 +126,7 @@ final class ProductFeatures {
         private final Context context;
         private SuggestionHost suggestions;
         private BarrageHost barrage;
-        private GameModeHost gameMode;
+        private volatile GameModeHost gameMode;
         private volatile dev.local.sunwindowdemo.features.edgetouch.EdgeTouchHost edgeTouch;
         FullHostExtras(Context context){this.context=context;}
         public void startCompanions(){
@@ -145,6 +145,10 @@ final class ProductFeatures {
         public boolean rotationSuggestion(Runnable click,Runnable restore){if(suggestions==null){RotationDiagnostics.update("host","建议宿主未初始化");return false;}return suggestions.rotationSuggestion(click,restore);}
         public void publishRotationSettings(){if(suggestions!=null)suggestions.publishRotationSettings();}
         public boolean blocksEdgeTouch(float x,float y){return edgeTouch!=null&&edgeTouch.blocks(x,y);}
+        public int gameHandleInput(android.view.MotionEvent event,Runnable claim){
+            GameModeHost game=gameMode;
+            return game==null?GameHandleSwipe.PASS:game.handleSwipeInput(event,claim);
+        }
         public void environment(String foreground,boolean fullscreen,boolean systemFocus,String title,boolean keyboard,boolean screenshotVisible,boolean panelShown,boolean openWaitShown,int imeTop,String actualForeground){
             boolean suspended=BarrageHost.shouldSuspend(systemFocus,title,keyboard,panelShown,openWaitShown);
             if(barrage!=null)barrage.environment(foreground,fullscreen,suspended,actualForeground);

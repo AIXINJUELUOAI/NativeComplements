@@ -38,6 +38,18 @@ internal data class GameHandleGeometry(
             .firstOrNull { target -> cutouts.none { Rect.intersects(target, it) } } ?: Rect()
     }
 
+    fun swipeBounds(handle: Rect): Rect {
+        if (handle.isEmpty) return Rect()
+        var top = maxOf(safe.top, handle.top - dp(SWIPE_EXTENSION_DP))
+        var bottom = minOf(safe.bottom, handle.bottom + dp(SWIPE_EXTENSION_DP))
+        for (cutout in cutouts) {
+            if (cutout.left >= handle.right || cutout.right <= handle.left) continue
+            if (cutout.bottom <= handle.top) top = maxOf(top, cutout.bottom)
+            if (cutout.top >= handle.bottom) bottom = minOf(bottom, cutout.top)
+        }
+        return Rect(handle.left, top, handle.right, bottom)
+    }
+
     /** Opposite-orientation preview only; runtime always reads that orientation's actual metrics. */
     fun rotated(): GameHandleGeometry {
         fun rotate(rect: Rect) = if (landscape) Rect(rect.top, width - rect.right, rect.bottom, width - rect.left)
@@ -48,6 +60,7 @@ internal data class GameHandleGeometry(
     companion object {
         const val TARGET_WIDTH_DP = 28
         const val TARGET_HEIGHT_DP = 88
+        private const val SWIPE_EXTENSION_DP = 24
         const val BAR_WIDTH_DP = 5
         const val BAR_HEIGHT_DP = 44
 

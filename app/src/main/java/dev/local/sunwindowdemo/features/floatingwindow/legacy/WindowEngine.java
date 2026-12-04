@@ -143,8 +143,16 @@ final class WindowEngine {
     private final AtomicFile historyFile=new AtomicFile(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.systemFile("sunwindow-hidden-tasks.json"));
 
     private final PathInterpolator modeCurve=new PathInterpolator(.2f,0,0,1);
+    final CornerBars cornerBars=new CornerBars();
     private final Binder controlChannel=new Binder(){
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags) throws RemoteException {
+            if(code==Wire.CORNER_BAR_CLAIM){
+                if(uiUid<0||Binder.getCallingUid()!=uiUid||handler==null)return false;
+                data.enforceInterface(Wire.CHANNEL);
+                IBinder lease=data.readStrongBinder();int device=data.readInt();long down=data.readLong();data.enforceNoDataAvail();
+                handler.post(()->{if(uiReady&&lease!=null&&lease==uiLease&&lease.isBinderAlive())cornerBars.confirm(device,down);});
+                return true;
+            }
             if(code==Wire.PREPARE_BACK||code==Wire.CANCEL_BACK||code==Wire.FINISH_BACK||code==Wire.PREPARE_SWIPE){
                 if(uiUid<0||Binder.getCallingUid()!=uiUid)return false;
                 data.enforceInterface(Wire.CHANNEL);
@@ -560,6 +568,8 @@ final class WindowEngine {
                                 ||keepEdgeAwake!=i.getBooleanExtra("keepEdgeAwake",false))revokeAudioContinuation();
                             uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
                             uiReady=i.getBooleanExtra("hostReady",false);
+                            cornerBars.update(i.getIntExtra("cornerBarWidth",0),i.getIntExtra("cornerBarHeight",0),
+                                uiReady&&uiLease!=null?i.getIntExtra("cornerBarHeat",0):0);
                             uiContactPackages=i.getIntExtra("contactPackages",0)&3;
                             landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
                             autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);

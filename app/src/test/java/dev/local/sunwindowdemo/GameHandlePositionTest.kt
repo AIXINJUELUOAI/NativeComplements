@@ -101,6 +101,14 @@ class GameHandlePositionTest {
         assertEquals(.73f, portrait.position(target.top.toFloat()), .002f)
     }
 
+    @Test fun swipeAreaExtendsAlongTheEdgeAndStopsAtSafeBoundsAndCutouts() {
+        val model = GameHandleGeometry(400, 900, 1f, Rect(0, 24, 400, 852), listOf(Rect(0, 73, 40, 90)))
+        assertEquals(Rect(0, 90, 28, 212), model.swipeBounds(Rect(0, 100, 28, 188)))
+        assertEquals(Rect(372, 76, 400, 212), model.swipeBounds(Rect(372, 100, 400, 188)))
+        assertEquals(Rect(372, 24, 400, 136), model.swipeBounds(model.bounds(true, 0f)))
+        assertEquals(Rect(0, 740, 28, 852), model.swipeBounds(model.bounds(false, 1f)))
+    }
+
     @Test fun runtimeParametersUseTheExactSameGeometryAsPreviewAndKeepLocalBackExclusion() {
         val host = GameModeHost(context, {}, {})
         try {
