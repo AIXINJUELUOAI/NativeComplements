@@ -14,7 +14,11 @@ final class DiagnosticsBuffer {
             "rotation_proposed", "rotation_shown", "rotation_cancelled", "rotation_clicked",
             "window_opened", "window_closed",
             "call_allowed", "call_blocked", "contacts_unavailable", "fan_shown",
-            "sms_allowed", "sms_blocked");
+            "sms_allowed", "sms_blocked",
+            "desktop_tap_received", "desktop_tap_channel", "desktop_tap_window", "desktop_tap_state",
+            "desktop_tap_overlay", "desktop_tap_motion", "desktop_tap_bounds", "desktop_tap_occupied",
+            "desktop_tap_recognized", "desktop_sleep_context", "desktop_sleep_home",
+            "desktop_sleep_sent", "desktop_sleep_failed");
     static final Set<String> EXCEPTIONS = Set.of("", "SecurityException", "IllegalStateException",
             "IllegalArgumentException", "NoSuchMethodException", "ClassNotFoundException",
             "UnsupportedOperationException", "RuntimeException", "OtherException");

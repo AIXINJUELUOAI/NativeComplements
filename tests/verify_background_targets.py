@@ -86,9 +86,16 @@ ACCOUNT_STUB = 'Landroid/accounts/IAccountManager$Stub;'
 ACCOUNT_BIND = f'({INTENT}Landroid/content/ServiceConnection;Landroid/content/Context$BindServiceFlags;Landroid/os/UserHandle;)Z'
 
 METHODS = {
-    ACCOUNT: {'onTransact': '(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z'},
-    ACCOUNT_SESSION: {'bindToAuthenticator': f'({STRING})Z'},
-    ACCOUNT_STUB: {'getDefaultTransactionName': f'(I){STRING}'},
+    ACCOUNT: {
+        'addAccount': f'(Landroid/accounts/IAccountManagerResponse;{STRING}{STRING}[{STRING}Z{BUNDLE})V',
+        'addAccountAsUser': f'(Landroid/accounts/IAccountManagerResponse;{STRING}{STRING}[{STRING}Z{BUNDLE}I)V',
+        'addAccountAndLogMetrics': f'(Landroid/accounts/IAccountManagerResponse;{STRING}{STRING}[{STRING}Z{BUNDLE}I)V',
+        'startAddAccountSession': f'(Landroid/accounts/IAccountManagerResponse;{STRING}{STRING}[{STRING}Z{BUNDLE})V',
+        'getAuthToken': f'(Landroid/accounts/IAccountManagerResponse;Landroid/accounts/Account;{STRING}ZZLandroid/os/Bundle;)V',
+        'hasFeatures': f'(Landroid/accounts/IAccountManagerResponse;Landroid/accounts/Account;[{STRING}I{STRING})V',
+        'getAccountsByFeatures': f'(Landroid/accounts/IAccountManagerResponse;{STRING}[{STRING}{STRING})V',
+    },
+    ACCOUNT_SESSION: {'bindToAuthenticator': f'({STRING})Z', 'bind': '()V', 'onError': f'(I{STRING})V'},
     'Landroid/app/ContextImpl;': {'bindServiceAsUser': ACCOUNT_BIND},
     AMS: {
         'systemReady': '(Ljava/lang/Runnable;Lcom/android/server/utils/TimingsTraceAndSlog;)V', 'updateOomAdjLocked': '(I)V',
@@ -268,9 +275,31 @@ def verify(base):
             if missing:
                 raise AssertionError(f'{base.name}: {owner} missing {sorted(missing)}')
     assert classes[ACCOUNT]['superclass'] == ACCOUNT_STUB, base
+    # Addition binds synchronously after recording the real Binder caller. Do not infer identity from Bundle.
+    for entry in ('addAccount', 'addAccountAsUser'):
+        refs = instructions(code, ACCOUNT, entry, METHODS[ACCOUNT][entry])
+        names = [r.get('method', {}).get('name') for r in refs]
+        assert names.index('getCallingUid') < names.index('addAccountAndLogMetrics'), (base, entry)
+    for entry in ('addAccountAndLogMetrics', 'startAddAccountSession'):
+        refs = instructions(code, ACCOUNT, entry, METHODS[ACCOUNT][entry])
+        names = [r.get('method', {}).get('name') for r in refs]
+        assert names.index('getCallingUid') < names.index('clearCallingIdentity') < names.index('bind') < names.index('restoreCallingIdentity'), (base, entry)
+
     account_calls = instructions(code, ACCOUNT_SESSION, 'bindToAuthenticator', f'({STRING})Z')
     assert any(row.get('method') == {'owner': CONTEXT, 'name': 'bindServiceAsUser', 'descriptor': ACCOUNT_BIND}
                for row in account_calls), base
+    # A denied bind must complete the native callback and close its Session.
+    refs = instructions(code, ACCOUNT_SESSION, 'bind', '()V')
+    at = next(i for i, row in enumerate(refs) if row.get('method', {}).get('name') == 'bindToAuthenticator')
+    error_at = next(i for i, row in enumerate(refs) if row.get('method', {}).get('name') == 'onError')
+    assert refs[at + 1]['opcode'] == '0a' and refs[at + 2]['opcode'] == '39', base
+    branch = refs[at + 2]
+    assert branch['offset'] + branch['units'][1] > refs[error_at]['offset'], base
+    error = instructions(code, ACCOUNT_SESSION, 'onError', f'(I{STRING})V')
+    names = [row.get('method', {}).get('name') for row in error]
+    assert names.index('getResponseAndClose') < names.index('onError'), base
+    close = instructions(code, ACCOUNT_SESSION, 'getResponseAndClose', '()Landroid/accounts/IAccountManagerResponse;')
+    assert any(row.get('method', {}).get('name') == 'close' for row in close), base
     extra = 'II' if base.name == 'pixel-qpr2-20261113' else ''
     bindings = {m['descriptor'] for m in classes[SERVICES]['methods'] if m['name'] == 'bindServiceLocked'}
     bind_sig = f'({THREAD}{IBINDER}{INTENT}{STRING}Landroid/app/IServiceConnection;J{STRING}ZI{STRING}{THREAD}{STRING}I{extra})I'

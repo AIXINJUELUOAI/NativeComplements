@@ -7,7 +7,7 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 
-/** Only the manager and verified SystemUI/Pixel launcher owners may read the one switch. */
+/** Read-only navigation settings for the manager, system IME policy and verified navigation owners. */
 public final class NavbarProvider extends ContentProvider {
     public static final Uri URI = Uri.parse("content://" + NavbarStore.AUTHORITY);
     @Override public boolean onCreate() { return true; }
@@ -15,12 +15,13 @@ public final class NavbarProvider extends ContentProvider {
     @Override public Bundle call(String method, String arg, Bundle extras) {
         if (!"system".equals(method)) throw new IllegalArgumentException("system read only");
         int uid = Binder.getCallingUid();
-        if (uid != getContext().getApplicationInfo().uid) {
-            boolean allowed = dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(getContext(), uid);
+        boolean allowed = uid == getContext().getApplicationInfo().uid || uid == android.os.Process.SYSTEM_UID;
+        if (!allowed) {
             try {
-                allowed |= uid == getContext().getPackageManager().getApplicationInfo("com.android.systemui", 0).uid;
+                allowed = uid == getContext().getPackageManager().getApplicationInfo("com.android.systemui", 0).uid;
             } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
-            if (!allowed) throw new SecurityException("immersive navbar reader");
+            if (!allowed && !dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(getContext(), uid))
+                throw new SecurityException("immersive navbar reader");
         }
         return NavbarStore.systemSnapshot(getContext());
     }

@@ -4,15 +4,9 @@ import android.content.pm.ApplicationInfo
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.LaunchableApp
@@ -44,18 +38,8 @@ fun AppPickerScreen(controller: WindowController, bottomInset: Dp = 0.dp, window
     dev.local.sunwindowdemo.features.gamemode.AppListPicker(catalog, "已选择 ${excluded.size} 个应用", bottomInset,
         modifier = Modifier.widthIn(max = 680.dp), loaded = controller.catalogLoaded && (!(windowExclusions && showSystemApps) || systemApps != null)) { app ->
         val checked = app.packageName in excluded
-        Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.surfaceBright) {
-            Row(Modifier.fillMaxWidth().clickable {
-                save(if (checked) excluded - app.packageName else excluded + app.packageName)
-            }.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                AppListIcon(app)
-                Column(Modifier.weight(1f)) {
-                    Text(app.label, style = MaterialTheme.typography.titleMedium)
-                    Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked, { save(if (checked) excluded - app.packageName else excluded + app.packageName) },
-                    modifier = Modifier.semantics { contentDescription = app.label })
-            }
-        }
+        IconToggleRow(app.label, app.packageName, checked, onChange = { enabled ->
+            save(if (enabled) excluded + app.packageName else excluded - app.packageName)
+        }, leading = { AppListIcon(app) })
     }
 }

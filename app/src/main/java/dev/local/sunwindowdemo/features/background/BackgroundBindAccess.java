@@ -9,7 +9,6 @@ import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.os.Parcel;
 import android.os.Process;
 import android.os.UserHandle;
 import io.github.libxposed.api.XposedModule;
@@ -60,7 +59,7 @@ final class BackgroundBindAccess {
     private record SyncRequest(SyncRoute route, int uid, String pkg) {}
     private final ThreadLocal<Bind> current = new ThreadLocal<>();
     private final ThreadLocal<SyncRequest> sync = new ThreadLocal<>();
-    private record AccountCall(String route, int uid, String result) {}
+    private record AccountCall(String route, int uid, boolean expectsUi) {}
     private record AccountBind(Intent intent, AccountCall call, boolean expectsUi) {}
     private final ThreadLocal<AccountCall> accountCall = new ThreadLocal<>();
     private final ThreadLocal<AccountBind> accountBind = new ThreadLocal<>();
@@ -168,7 +167,7 @@ final class BackgroundBindAccess {
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_START_SERVICE", failure); }
         try { access.installSyncScopes(module, loader); }
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_SYNC", failure); }
-        try { access.installAccountDiagnostics(module, loader); }
+        try { access.installAccountPolicy(module, loader); }
         catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_ACCOUNT_DIAGNOSTICS", failure); }
     }
 
@@ -210,72 +209,58 @@ final class BackgroundBindAccess {
         return "other";
     }
 
-    private void installAccountDiagnostics(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installAccountPolicy(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
         var manager = target(loader, "accounts.AccountManagerService");
         var session = target(loader, "accounts.AccountManagerService$Session");
         var expectedUi = field(session, "mExpectActivityLaunch", boolean.class);
-        var transact = method(manager, "onTransact", boolean.class, int.class, Parcel.class, Parcel.class, int.class);
-        var name = method(manager.getSuperclass(), "getDefaultTransactionName", String.class, int.class);
-        if (!java.lang.reflect.Modifier.isStatic(name.getModifiers())) throw new NoSuchMethodException("account transaction name");
+        var response = type(loader, "android.accounts.IAccountManagerResponse");
+        var account = type(loader, "android.accounts.Account");
+        Method token = method(manager, "getAuthToken", void.class, response, account, String.class, boolean.class, boolean.class, Bundle.class);
+        Method features = method(manager, "hasFeatures", void.class, response, account, String[].class, int.class, String.class);
+        Method accounts = method(manager, "getAccountsByFeatures", void.class, response, String.class, String[].class, String.class);
+        Method add = method(manager, "addAccount", void.class, response, String.class, String.class,
+            String[].class, boolean.class, Bundle.class);
+        Method addAsUser = method(manager, "addAccountAsUser", void.class, response, String.class, String.class,
+            String[].class, boolean.class, Bundle.class, int.class);
+        Method addSession = method(manager, "startAddAccountSession", void.class, response, String.class, String.class,
+            String[].class, boolean.class, Bundle.class);
         var contextBind = method(type(loader, "android.app.ContextImpl"), "bindServiceAsUser", boolean.class,
             Intent.class, ServiceConnection.class, Context.BindServiceFlags.class, UserHandle.class);
-        var transactionHook = hook(module, transact, chain -> {
-            AccountCall captured = null;
-            try {
-                int uid = Binder.getCallingUid();
-                if (host.coldPolicyReady() && Binder.getCallingPid() > 0) {
-                    String route = accountRoute((String) name.invoke(null, chain.getArg(0)));
-                    if (!"ACCOUNT_UNKNOWN".equals(route)) {
-                        String result = uid < 10000 ? "ALLOWED_ACCOUNT_PRIVILEGED"
-                            : host.foreground(uid) ? "ALLOWED_ACCOUNT_VISIBLE"
-                            : host.strictSignalsReady() ? "ALLOWED_ACCOUNT_NOT_VISIBLE" : "ALLOWED_UNKNOWN";
-                        captured = new AccountCall(route, uid, result);
-                    }
-                }
-            } catch (ReflectiveOperationException | RuntimeException ignored) { /* Diagnostic only. */ }
-            AccountCall previous = accountCall.get();
-            if (captured == null) accountCall.remove(); else accountCall.set(captured);
-            try { return chain.proceed(); }
-            finally { if (previous == null) accountCall.remove(); else accountCall.set(previous); }
-        });
+        var hooks = new java.util.ArrayList<io.github.libxposed.api.XposedInterface.HookHandle>();
         try {
-            hook(module, contextBind, chain -> {
+            for (Method entry : new Method[]{token, features, accounts, add, addAsUser, addSession}) {
+                hooks.add(hook(module, entry, chain -> {
+                    AccountCall previous = accountCall.get();
+                    int uid = previous == null ? Binder.getCallingUid() : previous.uid;
+                    boolean adding = entry == add || entry == addAsUser || entry == addSession;
+                    boolean interactive = adding ? (Boolean) chain.getArg(4)
+                        : entry == token && ((Boolean) chain.getArg(3) || (Boolean) chain.getArg(4));
+                    interactive |= previous != null && previous.expectsUi;
+                    String route = adding ? "ACCOUNT_ADD" : entry == token ? "ACCOUNT_TOKEN" : "ACCOUNT_FEATURES";
+                    // Capture Binder identity before the native entry clears it. Never trust Bundle caller fields.
+                    accountCall.set(new AccountCall(route, uid, interactive));
+                    try { return chain.proceed(); }
+                    finally { if (previous == null) accountCall.remove(); else accountCall.set(previous); }
+                }));
+            }
+            hooks.add(hook(module, contextBind, chain -> {
                 Object connection = chain.getArg(1);
                 if (!(chain.getArg(0) instanceof Intent intent) || !session.isInstance(connection)
-                        || !accountProbeTarget(intent.getAction(), intent.getComponent())) return chain.proceed();
+                        || !ACCOUNT_ACTION.equals(intent.getAction()) || intent.getComponent() == null) return chain.proceed();
                 AccountBind previous = accountBind.get();
                 try {
-                    accountBind.set(new AccountBind(intent, accountCall.get(), expectedUi.getBoolean(connection)));
+                    AccountCall call = accountCall.get();
+                    accountBind.set(new AccountBind(intent, call, expectedUi.getBoolean(connection)
+                        || call != null && call.expectsUi));
                 } catch (ReflectiveOperationException | RuntimeException ignored) { accountBind.remove(); }
                 try { return chain.proceed(); }
                 finally { if (previous == null) accountBind.remove(); else accountBind.set(previous); }
-            });
+            }));
         } catch (RuntimeException failure) {
-            transactionHook.unhook();
+            for (var handle : hooks) handle.unhook();
             throw failure;
         }
-        host.launchEvent("ACCOUNT_DIAGNOSTICS_READY");
-    }
-
-    static boolean accountProbeTarget(String action, ComponentName component) {
-        if (!ACCOUNT_ACTION.equals(action) || component == null) return false;
-        return switch (component.getPackageName()) {
-            case "com.taobao.idlefish" -> "com.taobao.idlefish.alive.PushAliveAccountService".equals(component.getClassName());
-            case "com.taobao.taobao" -> "com.taobao.alv.account.AuthService".equals(component.getClassName());
-            default -> false;
-        };
-    }
-
-    static String accountRoute(String transaction) {
-        if (transaction == null) return "ACCOUNT_UNKNOWN";
-        return switch (transaction) {
-            case "getAccountsByFeatures", "getAccountByTypeAndFeatures", "hasFeatures" -> "ACCOUNT_FEATURES";
-            case "getAuthToken" -> "ACCOUNT_TOKEN";
-            case "getAuthTokenLabel" -> "ACCOUNT_LABEL";
-            case "addAccount", "addAccountAsUser", "startAddAccountSession", "finishSessionAsUser",
-                "confirmCredentialsAsUser", "updateCredentials", "startUpdateCredentialsSession" -> "ACCOUNT_LOGIN";
-            default -> "ACCOUNT_OTHER";
-        };
+        host.launchEvent("ACCOUNT_POLICY_READY");
     }
 
     private void installSyncScopes(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
@@ -385,12 +370,10 @@ final class BackgroundBindAccess {
             String route = serviceRoute(bind.start, detail.permission, request.getAction());
             if ("ACCOUNT".equals(route) && !bind.start && bind.uid == Process.SYSTEM_UID && bind.pid == Process.myPid()
                     && "android".equals(bind.pkg) && component.equals(request.getComponent())
-                    && accountProbeTarget(request.getAction(), component)) {
-                try { recordAccount(request, target, component, name, cold); }
-                catch (RuntimeException ignored) { /* Never affect the native binding. */ }
-                return false; // Account calls here already bypass the ordinary system autostart gate.
+                    && ACCOUNT_ACTION.equals(request.getAction())) {
+                return accountRequest(request, target, component, name, cold);
             }
-            if (!cold) return false;
+            if (!cold && bind.uid == Process.SYSTEM_UID) return false;
             var operation = sync.get();
             if ("SYNC".equals(route) && operation != null) {
                 if (operation.route == SyncRoute.PROBE) route = "SYNC_PROBE";
@@ -399,26 +382,31 @@ final class BackgroundBindAccess {
             }
             String reason = bind.uid == Process.SYSTEM_UID
                 ? systemDecision(bind, request, component, route, detail, target, manager)
-                : detail.permission == null ? appDecision(bind, target, manager, list) : "ALLOWED_ROLE";
+                : detail.permission == null ? appDecision(bind, target, manager, list, cold) : "ALLOWED_ROLE";
             try {
                 host.recordLaunch(route, reason, bind.uid, target, component.flattenToShortString(), name, -1);
             } catch (RuntimeException ignored) { /* Diagnostic only. */ }
-            boolean denied = "BLOCKED_OFF".equals(reason) || "BLOCKED_COLD".equals(reason);
+            boolean denied = "BLOCKED_OFF".equals(reason) || "BLOCKED_COLD".equals(reason) || "BLOCKED_BACKGROUND".equals(reason);
             note(denied ? blocked : bind.uid == Process.SYSTEM_UID ? system : observed, bind.uid, target.uid,
                 bind.start ? "START_SERVICE" : "BIND", reason.toLowerCase(java.util.Locale.ROOT));
             return denied;
         }
     }
 
-    private void recordAccount(Intent request, ApplicationInfo target, ComponentName component, String process,
+    private boolean accountRequest(Intent request, ApplicationInfo target, ComponentName component, String process,
             boolean cold) {
         var scope = accountBind.get();
         if (scope != null && scope.intent != request) scope = null;
         if (scope != null) accountBind.remove(); // Join only the matching synchronous bind, once.
         var origin = scope == null ? null : scope.call;
-        host.recordLaunch(!cold ? "ACCOUNT_WARM" : origin == null ? "ACCOUNT_UNKNOWN" : origin.route,
-            scope != null && scope.expectsUi ? "ALLOWED_ACCOUNT_UI" : origin == null ? "ALLOWED_UNKNOWN" : origin.result,
-            origin == null ? -1 : origin.uid, target, component.flattenToShortString(), process, -1);
+        String reason = origin == null ? "ALLOWED_UNKNOWN"
+            : host.accountDecision(origin.uid, target, origin.route, scope.expectsUi);
+        try {
+            host.recordLaunch(origin == null ? !cold ? "ACCOUNT_WARM" : "ACCOUNT_UNKNOWN" : origin.route,
+                reason, origin == null ? -1 : origin.uid, target, component.flattenToShortString(), process, -1);
+        } catch (RuntimeException ignored) { /* Diagnostics never change the decision. */ }
+        // retrieveServiceLocked's null result follows native bind failure and Session.onError/close.
+        return "BLOCKED_OFF".equals(reason) || "BLOCKED_ACCOUNT_RATE".equals(reason);
     }
 
     private String systemDecision(Bind bind, Intent request, ComponentName component, String route,
@@ -439,7 +427,7 @@ final class BackgroundBindAccess {
         return "BLOCKED_OFF";
     }
 
-    private String appDecision(Bind bind, ApplicationInfo target, Object manager, Object list)
+    private String appDecision(Bind bind, ApplicationInfo target, Object manager, Object list, boolean cold)
             throws ReflectiveOperationException {
         if (!bind.ordinary || bind.caller == null || bind.pid <= 0 || bind.pkg == null
                 || bind.uid < 10000 || bind.uid >= 100000) return "ALLOWED_ROLE";
@@ -454,7 +442,7 @@ final class BackgroundBindAccess {
                 || !cached((Integer) callerState.invoke(caller)) || !cached((Integer) uidState.invoke(manager, bind.uid))
                 || (Boolean) idleAllowlisted.invoke(manager, target.uid, false)
                 || (Boolean) idleAllowlisted.invoke(manager, bind.uid, false)) return "ALLOWED_NATIVE";
-        if (host.blocksColdStart(source, target)) return "BLOCKED_COLD";
+        if (host.blocksColdStart(source, target)) return cold ? "BLOCKED_COLD" : "BLOCKED_BACKGROUND";
         return "ALLOWED_NATIVE";
     }
 

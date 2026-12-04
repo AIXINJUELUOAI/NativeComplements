@@ -15,6 +15,43 @@ import static org.junit.Assert.*;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk=36)
 public class SuggestionButtonSizeTest {
+    @Test public void keyboardTransitionsKeepSuggestionTouchWindowAboveComposer() throws Exception {
+        try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity activity = controller.get();
+            org.robolectric.Shadows.shadowOf(activity.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
+            org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.KeyguardManager.class)).setKeyguardLocked(false);
+            SuggestionHost host = new SuggestionHost(activity);
+            try {
+                var wm = activity.getSystemService(android.view.WindowManager.class);
+                org.robolectric.util.ReflectionHelpers.setField(host, "systemOverlay", false);
+                org.robolectric.util.ReflectionHelpers.setField(host, "windowContext", activity);
+                org.robolectric.util.ReflectionHelpers.setField(host, "wm", wm);
+                Bundle settings = new Bundle();
+                settings.putBoolean("enabled", true); settings.putBoolean("torch", true);
+                org.robolectric.util.ReflectionHelpers.setField(host, "settings", settings);
+                java.util.Set<String> lit = org.robolectric.util.ReflectionHelpers.getField(host, "litCameras");
+                lit.add("camera");
+                int bottom = wm.getCurrentWindowMetrics().getBounds().bottom;
+                int composer = Math.round(42 * activity.getResources().getDisplayMetrics().density);
+                var render = SuggestionHost.class.getDeclaredMethod("renderContent"); render.setAccessible(true);
+                for (boolean right : new boolean[]{false, true}) {
+                    settings.putBoolean("right", right);
+                    for (int keyboardTop : new int[]{Integer.MAX_VALUE, bottom - 300, Integer.MAX_VALUE}) {
+                        org.robolectric.util.ReflectionHelpers.setField(host, "imeTop", keyboardTop);
+                        render.invoke(host);
+                        android.view.View view = org.robolectric.util.ReflectionHelpers.getField(host, "view");
+                        assertNotNull(view);
+                        var params = (android.view.WindowManager.LayoutParams) view.getLayoutParams();
+                        int base = keyboardTop == Integer.MAX_VALUE ? bottom : keyboardTop;
+                        assertTrue("entire touch window must clear input row", bottom - params.y <= base - composer);
+                        assertEquals(right ? android.view.Gravity.RIGHT : android.view.Gravity.LEFT,
+                            params.gravity & android.view.Gravity.HORIZONTAL_GRAVITY_MASK);
+                    }
+                }
+            } finally { host.close(); }
+        }
+    }
+
     @Test public void iconsAndContainersScaleWhileTouchTargetsStayAccessible() throws Exception {
         try(var controller=Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity=controller.get();

@@ -1,6 +1,8 @@
 package dev.local.sunwindowdemo
 
 import android.content.Context
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.test.core.app.ApplicationProvider
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
@@ -53,6 +55,29 @@ class NavbarUiTest {
         compose.runOnIdle { assertFalse(NavbarStore.preferences(context).getBoolean("enabled", false)) }
     }
 
+    @Test fun bottomStyleDefaultsOffAndRemembersItsValueWhenImmersionIsDisabled() {
+        showAppearance()
+        val immersion = compose.onNodeWithText("小白条沉浸")
+        val style = compose.onNodeWithText("贴底样式")
+        style.assertDoesNotExist()
+        immersion.performClick()
+        style.performScrollTo().assertIsOff()
+        style.performClick()
+        style.assertIsOn()
+        val width = compose.onNodeWithContentDescription("小白条宽度")
+        val height = compose.onNodeWithContentDescription("小白条高度")
+        width.performScrollTo().assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(35f, 10f..75f)))
+        height.performScrollTo().assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(6f, 0f..6f, 5)))
+        immersion.performScrollTo().performClick()
+        style.assertDoesNotExist()
+        width.assertDoesNotExist()
+        height.assertDoesNotExist()
+        immersion.performClick()
+        style.performScrollTo().assertIsOn()
+    }
+
     @Test fun externalPreferenceChangesRefreshTheSwitch() {
         NavbarStore.setEnabled(context, true)
         showAppearance()
@@ -62,4 +87,61 @@ class NavbarUiTest {
         compose.runOnIdle { NavbarStore.setEnabled(context, true) }
         compose.onNodeWithText("小白条沉浸").assertIsOn()
     }
+
+    @Test fun opacityControlsClampOnlyTheEditedValueAndReset() {
+        NavbarStore.setEnabled(context, true)
+        NavbarStore.setBottomStyle(context, true)
+        showAppearance()
+        val idle = compose.onNodeWithContentDescription("闲置不透明度")
+        val active = compose.onNodeWithContentDescription("默认不透明度")
+        idle.performScrollTo().assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(30f, 0f..100f)))
+        active.performScrollTo().assert(SemanticsMatcher.expectValue(
+            SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(65f, 0f..100f)))
+        idle.performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(80f) }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(NavbarStore.HandleOpacity(65, 65), NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+            org.junit.Assert.assertEquals("闲置不透明度不能高于默认不透明度", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        }
+        active.performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(50f) }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(NavbarStore.HandleOpacity(65, 65), NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+            org.junit.Assert.assertEquals("默认不透明度不能低于闲置不透明度", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
+        }
+        compose.onNodeWithText("恢复默认不透明度").performScrollTo().performClick()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(NavbarStore.DEFAULT_OPACITY, NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+        }
+    }
+    @Test fun opacityDragStopsAtBoundaryAndNotifiesOnceOnRelease() {
+        NavbarStore.setEnabled(context, true)
+        NavbarStore.setBottomStyle(context, true)
+        showAppearance()
+        val idle = compose.onNodeWithContentDescription("闲置不透明度").performScrollTo()
+        org.robolectric.shadows.ShadowToast.reset()
+        idle.performTouchInput {
+            down(center)
+            moveTo(androidx.compose.ui.geometry.Offset(width * .8f, centerY))
+            moveTo(androidx.compose.ui.geometry.Offset(width * .95f, centerY))
+        }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(0, org.robolectric.shadows.ShadowToast.shownToastCount())
+            org.junit.Assert.assertEquals(NavbarStore.DEFAULT_OPACITY, NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+        }
+        idle.assert(SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(65f, 0f..100f)))
+        idle.performTouchInput { up() }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(1, org.robolectric.shadows.ShadowToast.shownToastCount())
+            org.junit.Assert.assertEquals(NavbarStore.HandleOpacity(65, 65), NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+            NavbarStore.setIdleOpacity(context, 0)
+            NavbarStore.setActiveOpacity(context, 0)
+            NavbarStore.setIdleOpacity(context, 100)
+            org.junit.Assert.assertEquals(NavbarStore.HandleOpacity(0, 0), NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+            NavbarStore.setActiveOpacity(context, 100)
+            NavbarStore.setIdleOpacity(context, 100)
+            NavbarStore.setActiveOpacity(context, 0)
+            org.junit.Assert.assertEquals(NavbarStore.HandleOpacity(100, 100), NavbarStore.handleOpacity(NavbarStore.preferences(context)))
+        }
+    }
+
 }

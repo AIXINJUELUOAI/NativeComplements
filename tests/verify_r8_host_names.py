@@ -6,6 +6,30 @@ import verify_signal_target as dex
 
 PREFIX = "Ldev/local/sunwindowdemo/"
 REQUIRED = {
+    (PREFIX + "features/background/BackgroundBindAccess;", "installAccountPolicy"): {
+        "addAccount", "addAccountAsUser", "startAddAccountSession",
+        "getAuthToken", "hasFeatures", "getAccountsByFeatures", "mExpectActivityLaunch", "bindServiceAsUser"},
+    (PREFIX + "features/navbar/NavbarImeHost;", "<init>"): {
+        "mContext", "mCurrentImeUserId", "mUserId", "mBindingController", "getCurDisplayId",
+        "getInputMethodNavButtonFlagsLocked", "sendOnNavButtonFlagsChangedLocked",
+        "android.view.DisplayInfo", "getDisplayInfo", "logicalWidth", "logicalHeight"},
+    (PREFIX + "features/navbar/NavbarImeHost;", "install"): {
+        "com.android.server.inputmethod.InputMethodManagerService", "com.android.server.inputmethod.UserData",
+        "com.android.server.inputmethod.ImfLock", "com.android.server.inputmethod.IInputMethodInvoker",
+        "attachNewInputLocked", "initializeImeLocked", "IME_NAV_READY"},
+    (PREFIX + "features/navbar/NavbarRotationRecovery;", "<init>"): {
+        "mRotationTouchHelperRepository", "mTaskAnimationManagerRepository", "mOverviewComponentObserver",
+        "get", "getIfReady", "getContainerInterface", "isStarted", "getInputResource", "gestureState",
+        "DEFAULT_STATE", "mRecentsAnimationStartPending", "isRecentsAnimationRunning", "mDisplayId",
+        "mTaskListFrozen", "mExitOverviewRunnable", "getCurrentActiveRotation", "getDisplayRotation",
+        "mOrientationTouchTransformer", "getQuickStepStartingRotation"},
+    (PREFIX + "features/navbar/NavbarRotationRecovery;", "install"): {
+        "com.android.quickstep.TouchInteractionHandler", "com.android.quickstep.RotationTouchHelper",
+        "com.android.quickstep.TaskAnimationManager", "com.android.quickstep.OverviewComponentObserver",
+        "com.android.quickstep.BaseContainerInterface", "com.android.quickstep.GestureState",
+        "onInputEvent", "getDisplayId", "onDestroy", "onUserUnlocked", "onConfigurationChanged", "reset",
+        "cleanUpRecentsAnimation", "com.android.quickstep.RecentsAnimationCallbacks",
+        "com.android.quickstep.RotationTouchHelper$1", "onRecentTaskListFrozenChanged"},
     (PREFIX + "TaskCover;", "refreshScreenCorners"): {"com.android.internal.policy.ScreenDecorationsUtils"},
     (PREFIX + "WindowControls;", "buildControlsRoot"): {
         "android.view.ViewTreeObserver$OnComputeInternalInsetsListener", "android.view.ViewTreeObserver$InternalInsetsInfo"},
@@ -15,6 +39,16 @@ REQUIRED = {
     (PREFIX + "features/navbar/NavbarHost;", "install"): {
         "com.android.systemui.navigationbar.views.NavigationBar", "android.view.InsetsFrameProvider",
         "getBarLayoutParamsForRotation", "onInit", "draw", "callApplicationOnCreate", "IMMERSIVE_PREFLIGHT_READY"},
+    (PREFIX + "features/navbar/NavbarHandleHost;", "<init>"): {
+        "mView", "mCurrentView", "mImeVisible", "mBottom", "mRadius", "mPaint", "isOverviewEnabled",
+        "updateSlippery", "mPanelExpansionInteractor", "isFullyExpanded", "isFullyExpanded$1", "mTransientShown"},
+    (PREFIX + "features/navbar/NavbarHandleHost;", "install"): {
+        "getButtonLocations", "onDraw", "mOnComputeInternalInsetsListener",
+        "onComputeInternalInsets", "setSlippery", "IMMERSIVE_HANDLE_READY"},
+    (PREFIX + "features/navbar/NavbarHandleHost;", "installSecondaryDraw"): {
+        "mOrientationHandle", "com.android.systemui.navigationbar.gestural.QuickswitchOrientedNavHandle", "mDeltaRotation", "computeHomeHandleBounds", "onDraw"},
+    (PREFIX + "features/navbar/NavbarHandleHost;", "installRedrawHooks"): {
+        "reorient", "setWindowState", "showTransient", "abortTransient", "onSystemBarAttributesChanged"},
     (PREFIX + "features/navbar/NavbarTaskbarHost;", "<init>"): {
         "context", "mIsDestroyed", "mDragLayer", "mWindowManager", "mWindowLayoutParams",
         "mBackgroundRenderer", "mControllers", "navbarButtonsViewController", "mTaskbarTransitions",
@@ -23,6 +57,25 @@ REQUIRED = {
         "com.android.launcher3.taskbar.TaskbarInsetsController", "android.view.InsetsFrameProvider",
         "draw", "dispatchDraw", "callApplicationOnCreate"},
     (PREFIX + "features/navbar/NavbarTaskbarHost;", "providerSetter"): {"setProviderInsets"},
+    (PREFIX + "features/navbar/NavbarTaskbarHost;", "watchVisualFlags"): {"updateSysuiStateFlags"},
+    (PREFIX + "features/navbar/NavbarTaskbarHandleHost;", "installNativeSamplingBounds"): {"updateSampledRegion"},
+    (PREFIX + "features/navbar/NavbarTaskbarHandleHost;", "<init>"): {
+        "mTaskbarInsetsComputer", "mTouchableInsets", "touchableRegion", "stashedHandleViewController",
+        "mStashedHandleView", "mStashedHandleBounds", "isPhoneGestureNavMode"},
+    (PREFIX + "features/navbar/NavbarTaskbarHandleHost;", "install"): {
+        "onComputeInternalInsets", "getOutline", "android.view.ViewTreeObserver$InternalInsetsInfo"},
+    (PREFIX + "features/navbar/NavbarTaskbarHandleHost;", "installRevealOutline"): {
+        "com.android.launcher3.anim.RoundedRectRevealOutlineProvider", "getOutline"},
+    (PREFIX + "features/navbar/NavbarTaskbarSampling;", "<init>"): {
+        "com.android.wm.shell.shared.handles.RegionSamplingHelper", "$SamplingCallback", "mSamplingRequestBounds",
+        "mSamplingEnabled", "updateSamplingListener"},
+    (PREFIX + "features/navbar/NavbarTransientBars;", "install"): {
+        "com.android.systemui.navigationbar.TaskbarDelegate", "mTaskbarTransientShowing",
+        "mDefaultDisplayId", "showTransient", "abortTransient"},
+    (PREFIX + "features/navbar/NavbarShadeVisibility;", "<init>"): {
+        "mSourceConsumers", "getInsetsHint", "applyRequestedVisibilityAndPositionToControl", "getAnimationType"},
+    (PREFIX + "features/navbar/NavbarShadeVisibility;", "install"): {
+        "applyAnimation", "android.view.InsetsController", "android.view.InsetsSourceConsumer"},
     (PREFIX + "BackBridge;", "installEdgeTouchAdmission"): {"kotlin.Unit", "com.android.systemui.shared.system.InputMonitorCompat", "inputMonitorCompat", "mInputMonitor", "pilferPointers"},
     (PREFIX + "features/shade/ComposeShadeLayout;", "resolve"): {"com.android.systemui.shade.data.repository.ShadeConfigRepository",
         "getLegacyUseSplitShade", "resources", "onConfigChanged",
@@ -60,8 +113,11 @@ RUNTIME_METHODS = {
     "features/iconlayers/IconOverrides": {"prune"},
     "features/iconlayers/IconPolicy": {"batch"},
     "features/navbar/NavbarModule": {"onModuleLoaded", "onPackageLoaded"},
-    "features/navbar/NavbarHost": {"install", "eligible", "onLayout", "removeNavigationInset", "hideBackground", "applyEnabled", "refreshBars", "log"},
-    "features/navbar/NavbarTaskbarHost": {"install", "eligible", "onProvider", "hideBackground", "applyEnabled", "refreshControllers"},
+    "features/navbar/NavbarHost": {"install", "eligible", "onLayout", "applyNavigationInset", "hideBackground", "applySettings", "refreshBars", "log"},
+    "features/navbar/NavbarHandleHost": {"install", "reserveTouch", "keepGestureInNavigationWindow"},
+    "features/navbar/NavbarTaskbarHost": {"install", "eligible", "onProvider", "hideBackground", "applySettings", "refreshControllers"},
+    "features/navbar/NavbarTaskbarHandleHost": {"install", "applyOutline", "applyTouch", "applySlip"},
+    "features/navbar/NavbarShadeVisibility": {"install", "sync", "syncNavigationControl"},
     "core/HostSnapshot": {"read", "cached", "store"},
     "features/iconlayers/IconAssets": {"imageBytes"},
     "features/iconlayers/IconImages": {"notificationSize"},

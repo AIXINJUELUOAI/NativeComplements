@@ -4,6 +4,8 @@ import android.app.BroadcastOptions;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
+import android.view.Display;
+import dev.local.sunwindowdemo.features.navbar.NavbarTaskbarHost;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
@@ -40,6 +42,7 @@ final class NativeSwipe {
                 SwipeMini.exact(state.getDeclaredMethod("getRunningTaskIds",boolean.class),int[].class),
                 SwipeMini.exact(state.getDeclaredMethod("getEndTarget"),target));
             Method start=SwipeMini.exact(handler.getDeclaredMethod("onGestureStarted",boolean.class),void.class);
+            Method gestureDisplay=resolveDisplay(state);
             Method settle=SwipeMini.exact(handler.getDeclaredMethod("onSettledOnEndTarget"),void.class);
             Method[] cancellations={
                 SwipeMini.exact(handler.getDeclaredMethod("onGestureCancelled"),void.class),
@@ -48,6 +51,7 @@ final class NativeSwipe {
                 SwipeMini.exact(handler.getDeclaredMethod("invalidateHandlerWithLauncher"),void.class)
             };
             hooks.add(module.hook(start).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                if (!(boolean)chain.getArg(0)) swipe.highlight(chain.getThisObject(),gestureDisplay);
                 swipe.start(chain.getThisObject());
                 return chain.proceed();
             }));
@@ -67,6 +71,20 @@ final class NativeSwipe {
         }
     }
 
+    private static Method resolveDisplay(Class<?> state){
+        try{return SwipeMini.exact(state.getDeclaredMethod("getDisplayId"),int.class);}
+        catch(ReflectiveOperationException|RuntimeException unavailable){return null;}
+    }
+
+    private void highlight(Object handler,Method gestureDisplay){
+        if(gestureDisplay==null)return;
+        try{
+            Object gestureState=state.get(handler);
+            if(gestureState!=null&&(int)gestureDisplay.invoke(gestureState)==Display.DEFAULT_DISPLAY)
+                NavbarTaskbarHost.onNativeSwipe(handler,true,false);
+        }catch(ReflectiveOperationException|RuntimeException ignored){}
+    }
+
     private synchronized void start(Object handler){
         if(gestures.containsKey(handler))return;
         try{
@@ -80,7 +98,6 @@ final class NativeSwipe {
 
     private synchronized void finish(Object handler,boolean settled){
         Sequence sequence=gestures.remove(handler);
-        if(sequence==null)return;
         int phase=CANCEL;
         if(settled)try{
             Object destination=endTarget.invoke(state.get(handler));
@@ -90,7 +107,8 @@ final class NativeSwipe {
                 default -> CANCEL;
             };
         }catch(Exception|LinkageError ignored){}
-        try{send(sequence,phase);}catch(RuntimeException|LinkageError ignored){}
+        NavbarTaskbarHost.onNativeSwipe(handler,false,phase==HOME||phase==RECENTS);
+        if(sequence!=null)try{send(sequence,phase);}catch(RuntimeException|LinkageError ignored){}
     }
 
     private static void send(Sequence sequence,int phase){

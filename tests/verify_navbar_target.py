@@ -6,21 +6,39 @@ import verify_signal_target as dex
 
 ROOT = Path(__file__).resolve().parents[1]
 NAV = "Lcom/android/systemui/navigationbar/views/NavigationBar;"
+NAV_VIEW = "Lcom/android/systemui/navigationbar/views/NavigationBarView;"
+HANDLE = "Lcom/android/systemui/navigationbar/gestural/NavigationHandle;"
+ORIENTED = "Lcom/android/systemui/navigationbar/gestural/QuickswitchOrientedNavHandle;"
+VIEW_CONTROLLER = "Lcom/android/systemui/util/ViewController;"
+PANEL = "Lcom/android/systemui/shade/domain/interactor/PanelExpansionInteractor;"
+REGION_REQUEST = "(ZZ)Landroid/graphics/Region;"
+INTERNAL_INSETS = "(Landroid/view/ViewTreeObserver$InternalInsetsInfo;)V"
 PARAMS = "Landroid/view/WindowManager$LayoutParams;"
 PROVIDER = "Landroid/view/InsetsFrameProvider;"
 TRANSITIONS = "Lcom/android/systemui/shared/statusbar/phone/BarTransitions;"
 NAV_TRANSITIONS = "Lcom/android/systemui/navigationbar/views/NavigationBarTransitions;"
 BACKGROUND = "Lcom/android/systemui/shared/statusbar/phone/BarTransitions$BarBackgroundDrawable;"
 METHODS = {
-    NAV: [("getBarLayoutParamsForRotation", "(I)" + PARAMS), ("repositionNavigationBar", "(I)V"), ("onInit", "()V")],
+    NAV: [("getBarLayoutParamsForRotation", "(I)" + PARAMS), ("repositionNavigationBar", "(I)V"), ("onInit", "()V"),
+          ("setWindowState", "(III)V"), ("showTransient", "(IIZ)V"), ("abortTransient", "(II)V"),
+          ("onSystemBarAttributesChanged",
+           "(II[Lcom/android/internal/view/AppearanceRegion;ZIILjava/lang/String;[Lcom/android/internal/statusbar/LetterboxDetails;)V")],
     "Landroid/app/Instrumentation;": [("callApplicationOnCreate", "(Landroid/app/Application;)V")],
     PROVIDER: [("getType", "()I"), ("setInsetsSize", "(Landroid/graphics/Insets;)" + PROVIDER)],
     BACKGROUND: [("draw", "(Landroid/graphics/Canvas;)V")],
     NAV_TRANSITIONS: [],
+    NAV_VIEW: [("isOverviewEnabled", "()Z"), ("updateSlippery", "()V"), ("setSlippery", "(Z)V"), ("reorient", "()V")],
+    ORIENTED: [("computeHomeHandleBounds", "()Landroid/graphics/RectF;")],
+    HANDLE: [("onDraw", "(Landroid/graphics/Canvas;)V")],
 }
 FIELDS = {
     NAV: [("mContext", "Landroid/content/Context;"), ("mNavBarMode", "I"),
-          ("mNavigationBarTransitions", NAV_TRANSITIONS)],
+          ("mNavigationBarTransitions", NAV_TRANSITIONS), ("mImeVisible", "Z"),
+          ("mOrientationHandle", ORIENTED), ("mTransientShown", "Z")],
+    NAV_VIEW: [("mCurrentView", "Landroid/view/View;"), ("mPanelExpansionInteractor", PANEL)],
+    HANDLE: [("mBottom", "F"), ("mRadius", "F"), ("mPaint", "Landroid/graphics/Paint;")],
+    ORIENTED: [("mDeltaRotation", "I")],
+    VIEW_CONTROLLER: [("mView", "Landroid/view/View;")],
     PARAMS: [("providedInsets", "[" + PROVIDER)],
     TRANSITIONS: [("mBarBackground", BACKGROUND)],
 }
@@ -55,7 +73,9 @@ def dex_views(raw):
 
 
 def check(label, artifacts):
-    dex.TARGETS = set(METHODS) | set(FIELDS)
+    listener_suffix = {"current API37": "19", "Pixel QPR2 20261113": "9"}[label]
+    listener = NAV[:-1] + "$$ExternalSyntheticLambda" + listener_suffix + ";"
+    dex.TARGETS = set(METHODS) | set(FIELDS) | {listener, PANEL}
     classes, definitions = {}, {}
     for relative, expected_hash in artifacts:
         path = ROOT / relative
@@ -88,6 +108,27 @@ def check(label, artifacts):
         assert any(m["owner"] == "Landroid/view/WindowManager;" and m["name"] == update
                    and m["descriptor"] == "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V" for m in calls), (label, caller)
     assert classes[NAV_TRANSITIONS]["superclass"] == TRANSITIONS, label
+    assert classes[NAV]["superclass"] == VIEW_CONTROLLER, label
+    assert any(f["name"] == "mOnComputeInternalInsetsListener" and f["type"] == listener
+               for f in classes[NAV]["fields"]), label
+    touch = definitions[listener].instructions(listener, "onComputeInternalInsets", INTERNAL_INSETS)
+    assert any(i.get("method", {}) == {"owner": NAV, "name": "getButtonLocations", "descriptor": REGION_REQUEST}
+               for i in touch), label
+    assert any(i.get("method", {}).get("name") == "setTouchableInsets" for i in touch), label
+    draw = definitions[HANDLE].instructions(HANDLE, "onDraw", "(Landroid/graphics/Canvas;)V")
+    assert any(i.get("method", {}) == {"owner": "Landroid/graphics/Canvas;", "name": "drawRoundRect",
+                                      "descriptor": "(FFFFFFLandroid/graphics/Paint;)V"} for i in draw), label
+    assert classes[ORIENTED]["superclass"] == HANDLE, label
+    draw = definitions[ORIENTED].instructions(ORIENTED, "onDraw", "(Landroid/graphics/Canvas;)V")
+    assert {i["method"]["name"] for i in draw if "method" in i} == {"computeHomeHandleBounds", "drawRoundRect"}, label
+    panel_expanded = "isFullyExpanded" if label == "current API37" else "isFullyExpanded$1"
+    assert any(m["name"] == panel_expanded and m["descriptor"] == "()Z" for m in classes[PANEL]["methods"]), label
+    update_slippery = definitions[NAV_VIEW].instructions(NAV_VIEW, "updateSlippery", "()V")
+    assert any(i.get("method", {}) == {"owner": NAV_VIEW, "name": "setSlippery", "descriptor": "(Z)V"}
+               for i in update_slippery), label
+    set_slippery = definitions[NAV_VIEW].instructions(NAV_VIEW, "setSlippery", "(Z)V")
+    assert any(i.get("field", {}).get("name") == "flags" for i in set_slippery), label
+    assert any(i.get("method", {}).get("name") == "updateViewLayout" for i in set_slippery), label
     background = definitions[BACKGROUND].instructions(BACKGROUND, "draw", "(Landroid/graphics/Canvas;)V")
     read_fields = {ins["field"]["name"] for ins in background if "field" in ins and ins["opcode"] in ("52", "54", "55")}
     assert {"mMode", "mColor", "mGradientAlpha", "mAnimating"} <= read_fields, label
@@ -99,7 +140,7 @@ def check(label, artifacts):
         ("Landroid/graphics/drawable/Drawable;", "draw", "(Landroid/graphics/Canvas;)V"),
         ("Landroid/graphics/drawable/Drawable;", "invalidateSelf", "()V"),
     } <= draw_calls, label
-    print(f"PASS: {label}: archive hashes, exact navigation/Insets/background members, native refresh and background draw/animation calls")
+    print(f"PASS: {label}: archive hashes, exact navigation/Insets/background members, native refresh, handle draw and touch-region/transfer calls")
 
 
 def check_taskbar(label, relative, digest, qpr2=False):
@@ -108,14 +149,31 @@ def check_taskbar(label, relative, digest, qpr2=False):
     layer, renderer = base + "TaskbarDragLayer;", base + "TaskbarBackgroundRenderer;"
     controllers, buttons = base + "TaskbarControllers;", base + "NavbarButtonsViewController;"
     transitions = base + "TaskbarTransitions;"
+    gesture = "Lcom/android/quickstep/AbsSwipeUpHandler;"
+    logic = "Lcom/android/quickstep/SwipeUpAnimationLogic;"
+    handle = "Lcom/android/quickstep/RemoteTargetGluer$RemoteTargetHandle;"
+    simulator = "Lcom/android/quickstep/util/TaskViewSimulator;"
+    reveal = "Lcom/android/launcher3/anim/RoundedRectRevealOutlineProvider;"
+    stashed_handle = base + "StashedHandleView;"
+    sampler = "Lcom/android/wm/shell/shared/handles/RegionSamplingHelper;"
+    sample_callback = sampler[:-1] + "$SamplingCallback;"
+    outline = "(Landroid/view/View;Landroid/graphics/Outline;)V"
     setter = "(" + PROVIDER + ("IIII" if qpr2 else "II") + ")V"
     notify_descriptor = "(Z)V" if qpr2 else "()V"
     methods = {
         controller: [("setProviderInsets", setter),
                      ("onTaskbarOrBubblebarWindowHeightOrInsetsChanged", "()V")],
-        owner: [("isGestureNav", "()Z"), ("notifyUpdateLayoutParams", notify_descriptor)],
+        owner: [("isGestureNav", "()Z"), ("notifyUpdateLayoutParams", notify_descriptor), ("updateSysuiStateFlags", "(JZ)V")],
+        stashed_handle: [("updateSampledRegion", "(Landroid/graphics/Rect;)V")],
+        sampler: [("<init>", "(Landroid/view/View;" + sample_callback
+                   + "Ljava/util/concurrent/Executor;Ljava/util/concurrent/Executor;)V"),
+                  ("updateSamplingListener", "()V"), ("stopAndDestroy", "()V")],
+        sample_callback: [("getSampledRegion", "()Landroid/graphics/Rect;"), ("onRegionDarknessChanged", "(Z)V")],
         layer: [("dispatchDraw", "(Landroid/graphics/Canvas;)V")],
+        reveal: [("getOutline", outline)],
         renderer: [("draw", "(Landroid/graphics/Canvas;)V")],
+        gesture: [("applyScrollAndTransform", "()V")],
+        simulator: [("getCurrentCropRect", "()Landroid/graphics/RectF;"), ("getCurrentMatrix", "()Landroid/graphics/Matrix;")],
         BACKGROUND: [("draw", "(Landroid/graphics/Canvas;)V")],
     }
     fields = {
@@ -126,6 +184,10 @@ def check_taskbar(label, relative, digest, qpr2=False):
         layer: [("mBackgroundRenderer", renderer)],
         controllers: [("navbarButtonsViewController", buttons)],
         buttons: [("mTaskbarTransitions", transitions)],
+        sampler: [("mSamplingRequestBounds", "Landroid/graphics/Rect;"), ("mWindowVisible", "Z"),
+                  ("mSamplingEnabled", "Z"), ("mFirstSamplingAfterStart", "Z"), ("mLastMedianLuma", "F")],
+        logic: [("mRemoteTargetHandles", "[" + handle)],
+        handle: [("mTaskViewSimulator", simulator)],
         TRANSITIONS: [("mBarBackground", BACKGROUND)],
     }
     dex.TARGETS = set(methods) | set(fields) | {transitions}
@@ -147,6 +209,13 @@ def check_taskbar(label, relative, digest, qpr2=False):
         for name, kind in required:
             assert any(f["name"] == name and f["type"] == kind for f in classes[key]["fields"]), (key, name, kind)
     assert classes[transitions]["superclass"] == TRANSITIONS
+    assert classes[gesture]["superclass"] == logic
+    assert classes[reveal]["superclass"] == "Landroid/view/ViewOutlineProvider;"
+    reveal_draw = definitions[reveal].instructions(reveal, "getOutline", outline)
+    assert any(i.get("method", {}).get("name") == "setRoundRect" for i in reveal_draw)
+    transform = definitions[gesture].instructions(gesture, "applyScrollAndTransform", "()V")
+    assert any(i.get("method", {}).get("owner") == simulator
+               and i["method"]["name"] == "apply" for i in transform)
     refresh = definitions[controller].instructions(controller, "onTaskbarOrBubblebarWindowHeightOrInsetsChanged", "()V")
     calls = [ins["method"] for ins in refresh if "method" in ins]
     assert sum(m["owner"] == controller and m["name"] == "setProviderInsets" and m["descriptor"] == setter for m in calls) == 2
@@ -164,7 +233,8 @@ def check_taskbar(label, relative, digest, qpr2=False):
     assert 'Method setter = providerSetter(controller, provider);' in source
     assert 'controller.getDeclaredMethod("setProviderInsets", provider, int.class, int.class)' in source
     assert 'controller.getDeclaredMethod("setProviderInsets", provider, int.class, int.class, int.class, int.class)' in source
-    assert 'host.onProvider(chain.getThisObject(), chain.getArg(0))' in source
+    assert 'host.onProvider(chain.getThisObject(), chain.getArg(0),' in source
+    assert 'int gravityArgument = setter.getParameterCount() - 2;' in source
     print(f"PASS: {label}: exact setter {setter}, native main/rotation refresh, notify {notify_descriptor} and owned backgrounds")
 
 

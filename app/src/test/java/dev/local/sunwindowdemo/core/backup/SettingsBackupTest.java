@@ -192,7 +192,9 @@ public class SettingsBackupTest {
         prefs("barrage").edit().putBoolean("migrated",true).putBoolean("enabled",true).putInt("lines",5).commit();
         prefs("landscape_shade").edit().putInt("notification_icon_scale",110).putBoolean("cover_monet",true)
                 .putBoolean("merge_signal_icons",true).putBoolean("app_volume_percentage",false).commit();
-        prefs("navbar_immersive").edit().putBoolean("enabled",true).commit();
+        prefs("navbar_immersive").edit().putBoolean("enabled",true).putBoolean("bottom_style",true)
+                .putInt("handle_width_percent",75).putInt("handle_height_dp",0)
+                .putInt("landscape_idle_opacity",40).putInt("landscape_active_opacity",80).commit();
         prefs("suggestions").edit().putString("bluetooth_app","example.one").putInt("size",64)
                 .putBoolean("headset_volume",true).putInt("headset_volume_limit",3).commit();
         prefs("icon_layers").edit().putInt("mode",2).putStringSet("originals",Set.of("example.one"))
@@ -202,6 +204,7 @@ public class SettingsBackupTest {
         prefs("landscape_shade").edit().remove("merge_signal_icons").putBoolean("app_volume_percentage",true).commit();
         assertFalse(new String(exported,StandardCharsets.UTF_8).contains("local-image-reference"));
         prefs("barrage").edit().remove("migrated").putBoolean("enabled",false).commit();
+        prefs("navbar_immersive").edit().remove("bottom_style").remove("handle_width_percent").remove("handle_height_dp").remove("landscape_idle_opacity").remove("landscape_active_opacity").commit();
         SettingsBackup.restore(context,SettingsBackup.parse(exported));
         assertTrue(prefs("suggestions").getBoolean("headset_volume",false));
         assertEquals(3,prefs("suggestions").getInt("headset_volume_limit",0));
@@ -217,6 +220,11 @@ public class SettingsBackupTest {
         assertTrue(dev.local.sunwindowdemo.features.barrage.BarrageStore.read(context).getBoolean("enabled"));
         assertEquals(110,prefs("landscape_shade").getInt("notification_icon_scale",0));
         assertTrue(prefs("navbar_immersive").getBoolean("enabled",false));
+        assertTrue(prefs("navbar_immersive").getBoolean("bottom_style",false));
+        assertEquals(75,prefs("navbar_immersive").getInt("handle_width_percent",-1));
+        assertEquals(0,prefs("navbar_immersive").getInt("handle_height_dp",-1));
+        assertEquals(40,prefs("navbar_immersive").getInt("landscape_idle_opacity",-1));
+        assertEquals(80,prefs("navbar_immersive").getInt("landscape_active_opacity",-1));
         assertEquals("example.one",prefs("suggestions").getString("bluetooth_app",""));
         assertEquals("local-image-reference",prefs("icon_layers").getString("policies",""));
         assertEquals(Set.of("example.one"),prefs("icon_layers").getStringSet("originals",Set.of()));

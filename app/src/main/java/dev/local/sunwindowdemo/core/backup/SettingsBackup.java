@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.core.backup;
 
+import dev.local.sunwindowdemo.features.navbar.NavbarStore;
+
 import android.app.BroadcastOptions;
 import android.content.Context;
 import android.content.Intent;
@@ -351,7 +353,12 @@ public final class SettingsBackup {
         shade.put("status_bar_offset", number(-32, 32)); shade.put("notification_icon_scale", number(80, 120)); shade.put("system_icon_scale", number(80, 120));
         bools(shade, "hide_udfps_background", "hide_udfps_foreground");
         shade.put("udfps_size", number(50, 200));
-        bools(group(groups, "navbar_immersive"), "enabled");
+        Map<String, Field> navbar = group(groups, "navbar_immersive");
+        bools(navbar, "enabled", NavbarStore.BOTTOM_STYLE);
+        navbar.put(NavbarStore.HANDLE_WIDTH, number(NavbarStore.MIN_WIDTH, NavbarStore.MAX_WIDTH));
+        navbar.put(NavbarStore.HANDLE_HEIGHT, number(0, NavbarStore.MAX_HEIGHT));
+        navbar.put(NavbarStore.IDLE_OPACITY, number(0, 100));
+        navbar.put(NavbarStore.ACTIVE_OPACITY, number(0, 100));
         shade.put("qs_brightness_visibility", number(0, 2));
         shade.put("qs_brightness_bottom", number(0, 1));
         shade.put("qs_adaptive_brightness_shortcut", number(0, 1));

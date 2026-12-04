@@ -84,7 +84,7 @@ public class NavbarModuleTest {
         assertTrue(failures.get(0) instanceof ClassNotFoundException);
     }
 
-    @Test public void ordinaryProcessesAndSystemServerDoNotInstallNavigationHooks() {
+    @Test public void ordinaryProcessesAndSystemServerDoNotInstallUiHooks() {
         for (XposedModuleInterface.ModuleLoadedParam param : new XposedModuleInterface.ModuleLoadedParam[]{
                 process("app.example", false), process("com.android.systemui", true), process("system", true)}) {
             NavbarModule module = module();
@@ -92,6 +92,23 @@ public class NavbarModuleTest {
             module.onPackageLoaded(target());
         }
         assertTrue(events.isEmpty());
+    }
+
+    @Test public void serverImePreflightRunsOnceOnlyAtServerStartup() {
+        var startup = new XposedModuleInterface.SystemServerStartingParam() {
+            public ClassLoader getClassLoader() { return target().getDefaultClassLoader(); }
+        };
+        NavbarModule app = module();
+        app.onModuleLoaded(process("app.example", false));
+        app.onSystemServerStarting(startup);
+        assertTrue(events.isEmpty());
+        NavbarModule server = module();
+        server.onModuleLoaded(process("system", true));
+        server.onSystemServerStarting(startup);
+        server.onSystemServerStarting(startup);
+        assertEquals(List.of("IME_NAV_UNAVAILABLE"), events);
+        assertEquals(1, failures.size());
+        assertTrue(failures.get(0) instanceof ClassNotFoundException);
     }
 
     @Test public void loggerKeepsOriginalFailureWithoutDependingOnLogcat() {

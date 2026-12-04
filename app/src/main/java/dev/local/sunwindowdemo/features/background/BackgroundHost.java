@@ -438,6 +438,34 @@ public final class BackgroundHost {
 
     boolean coldPolicyReady() { return configLive && enabled(); }
 
+    private final BackgroundAccountPolicy accountPolicy = new BackgroundAccountPolicy();
+
+    String accountDecision(int sourceUid, ApplicationInfo target, String route, boolean expectsUi) {
+        Snapshot current = state;
+        String source = current.apps.get(sourceUid);
+        if (expectsUi) return "ALLOWED_ACCOUNT_UI";
+        if (!configLive || !current.settings.managesAutostart() || !strictSignalsReady()
+                || !playbackReady || !gpsReady || source == null || !managed(current, target)) return "ALLOWED_NATIVE";
+        AppRule targetRule = current.settings.rule(target.packageName), sourceRule = current.settings.rule(source);
+        if (targetRule.autostart() || targetRule.keepActive() || targetRule.mode() == Mode.ALLOW
+                || sourceRule.keepActive() || sourceRule.mode() == Mode.ALLOW
+                || foreground(target.uid) || working(target.uid, targetRule)
+                || working(sourceUid, sourceRule)) return "ALLOWED_NATIVE";
+        long now = SystemClock.uptimeMillis(), targetChanged = foregroundChange(target.uid);
+        if (targetChanged > now || targetChanged != 0 && now - targetChanged < 10_000) return "ALLOWED_NATIVE";
+        boolean visible = foreground(sourceUid), self = sourceUid == target.uid;
+        if ("ACCOUNT_ADD".equals(route) && visible) return "ALLOWED_ACCOUNT_VISIBLE";
+        if (!BackgroundAccountPolicy.restrictable(route, expectsUi, visible, self)) return "ALLOWED_NATIVE";
+        // Cross-app feature probes do not launch UI. Honor the target's autostart exemption
+        // for both cold and already-running targets; account chooser/login routes stay native.
+        if (!self && "ACCOUNT_FEATURES".equals(route)) return "BLOCKED_OFF";
+        long changed = foregroundChange(sourceUid);
+        if (changed > now || changed != 0 && now - changed < 10_000) return "ALLOWED_NATIVE";
+        if ("ACCOUNT_ADD".equals(route)) return "BLOCKED_OFF";
+        return accountPolicy.exhausted(sourceUid, target.uid, route, Math.max(changed, targetChanged), now)
+            ? "BLOCKED_ACCOUNT_RATE" : "ALLOWED_NATIVE";
+    }
+
     boolean systemAutostartReady() { return configLive && state.settings.managesAutostart(); }
 
     boolean protectsColdTarget(int uid) { return !strictSignalsReady() || foreground(uid); }
@@ -451,7 +479,11 @@ public final class BackgroundHost {
         // Keep recently visible callers and observed active work native, even if an OOM update says cached.
         if (!configLive || !strictSignalsReady() || !managed(current, source) || !managed(current, target)
                 || source.uid == target.uid || foreground(source.uid) || foreground(target.uid)
-                || playback.contains(source.uid) || gps.contains(source.uid)) return false;
+                || playback.contains(source.uid) || gps.contains(source.uid)
+                || playback.contains(target.uid) || gps.contains(target.uid)) return false;
+        AppRule sourceRule = current.settings.rule(source.packageName), targetRule = current.settings.rule(target.packageName);
+        if (sourceRule.keepActive() || targetRule.keepActive()
+                || sourceRule.mode() == Mode.ALLOW || targetRule.mode() == Mode.ALLOW) return false;
         long changed = foregroundChange(source.uid);
         return changed == 0 || SystemClock.uptimeMillis() - changed >= 10_000;
     }

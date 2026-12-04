@@ -34,7 +34,7 @@ fun MotionScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp = 0
         apps.filter { it.packageName !in setOf("dev.nativecomplements.module", "com.android.systemui", "com.google.android.apps.nexuslauncher", "com.android.launcher3") }
             .sortedByDescending { selected[it.packageName] ?: defaultMode }
     }
-    AppListPicker(visible, "逐应用设置", bottomInset, modifier = Modifier.widthIn(max = 680.dp),
+    AppListPicker(visible, "逐应用设置", bottomInset, loaded = loaded, modifier = Modifier.widthIn(max = 680.dp),
         header = { SettingsGroup { ToggleRow("启用控制", "默认：${modeLabel(defaultMode)}", enabled) { MotionStore.enabled(context, it) } } }) { app ->
         SettingRow(app.label, modeLabel(selected[app.packageName] ?: defaultMode), onClick = { editing = app }, leading = { AppListIcon(app) })
     }

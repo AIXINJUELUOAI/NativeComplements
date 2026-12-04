@@ -140,15 +140,27 @@ fun SplitSwitchRow(title: String, subtitle: String? = null, value: Boolean, onTo
 
 @Composable
 fun SliderRow(title: String, subtitle: String? = null, value: Int, range: IntRange, unit: String,
-              steps: Int = 0, valueLabel: (Int) -> String = { "$it$unit" }, onCommit: (Int) -> Unit) {
-    var pending by remember(value) { mutableFloatStateOf(value.toFloat()) }
+              steps: Int = 0, valueLabel: (Int) -> String = { "$it$unit" },
+              allowedRange: IntRange = range, onLimit: (() -> Unit)? = null, onCommit: (Int) -> Unit) {
+    var pending by remember(value, allowedRange) { mutableFloatStateOf(value.coerceIn(allowedRange).toFloat()) }
+    var limited by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceBright)
         .padding(horizontal = 16.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Text(valueLabel(pending.roundToInt()), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
-        Slider(value = pending, onValueChange = { pending = it.roundToInt().toFloat() }, onValueChangeFinished = { onCommit(pending.roundToInt()) },
+        Slider(value = pending, onValueChange = {
+            val requested = it.roundToInt()
+            val bounded = requested.coerceIn(allowedRange)
+            limited = limited || bounded != requested
+            pending = bounded.toFloat()
+        }, onValueChangeFinished = {
+            val notify = limited
+            limited = false
+            onCommit(pending.roundToInt().coerceIn(allowedRange))
+            if (notify) onLimit?.invoke()
+        },
             valueRange = range.first.toFloat()..range.last.toFloat(),
             colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent,
                 disabledActiveTickColor = Color.Transparent, disabledInactiveTickColor = Color.Transparent), steps = steps,

@@ -10,7 +10,10 @@
 
 | 链路 | 维护合同 |
 |---|---|
-| 导航栏／Taskbar | [NavbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarHost.java>)与[NavbarTaskbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarTaskbarHost.java>)只对默认显示器、手势导航、存活的准确 owner 生效。原生先建参数，再清 navigationBars provider 尺寸；不改 IME overrides、手势 source、窗口几何、触区或 pill 明暗。仅所属背景 draw 临时空 clip，原 draw／动画照常，finally 恢复 Canvas |
+| 导航栏／Taskbar | [NavbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarHost.java>)与[NavbarTaskbarHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarTaskbarHost.java>)只对默认显示器、手势导航、存活的准确 owner 生效。原生先建参数，再缩减 navigationBars provider 尺寸。横屏底部保留 1 个物理像素的布局占位，供原生显隐动画识别边缘，模块不为该占位绘制背景；保留 IME overrides、手势 source、窗口几何及 pill 明暗。仅所属背景 draw 临时空 clip，原 draw／动画照常，finally 恢复 Canvas |
+| 竖屏小白条 | [NavbarHandleHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarHandleHost.java>)在沉浸、默认显示器、手势导航、无输入法、面板未展开、已解锁且原生概览可用时，将实际小白条至屏幕底边的窄区合并到 SystemUI 导航窗原生触区，纵深上限 16 dp。相同条件下抑制导航窗向应用转交滑出触区的触摸，启动手势及动画仍由原生处理。「贴底样式」默认关闭，开启时在同导航窗按原生颜色绘制。SystemUI 的旋转备用提示条也采用同一宽高设置，沿用原生窗口和显隐。通知栏显隐、系统栏属性变化、旋转、亮屏和解锁时重绘当前提示条。触区与绘制 Hook 预检失败保留原生 |
+| Launcher 手机模式 | [NavbarTaskbarHandleHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarTaskbarHandleHost.java>)沿用手机模式原生小白条的颜色和位置，在常规和揭示动画轮廓上应用贴底裁切。在默认显示器竖屏、解锁、无输入法且原生使用区域触控时，将实际小白条到屏幕底边的窄区授权给 Taskbar，并阻止该触摸滑出时转交给应用。退出条件后按原生参数恢复转交标记。宽度可设屏幕短边的 10%–75%，首次使用为竖屏 35%、横屏 38%。高度可设 0–6 dp，默认 6 dp；0 dp 隐藏绘制，手势触区仍由原生路径处理。横屏应用隐藏原生导航窗时，由无触控的提示窗显示 45% 不透明度的贴底条。临时栏显示或 Quickstep 接管时为 65%，并随原生任务变换移动。进入桌面、最近任务、锁屏、通知栏或输入法时按对应原生路径交接。横屏由 Launcher 原生合成亮度采样按实际绘制区域更新黑白前景。 |
+| 运行中的锁屏显隐 | [NavbarShadeVisibility](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarShadeVisibility.java>)将通知栏／锁屏窗口的原生显隐请求应用到零占位导航源，覆盖 SystemUI 与 Launcher 持有导航源的场景。保留其他窗口、输入法和正占位导航源的原生路径。 |
 | 导航关闭 | main 调原生方法重建当前及四旋转参数，不用已修改尺寸恢复；Taskbar 仅向已附着的同 owner WM／root 提交重算参数，不写原生缓存。字段／方法及必要 caller deopt 预检失败撤销本后端；不能由共享 Launcher 包名推定任意 Taskbar ABI 已支持 |
 | 横屏双栏 | [LandscapeShade](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/LandscapeShade.java>)按真实 legacy／Hydrated 目标安装，只在开启、横屏且至少 600dp 覆盖。不强开 Scene、不改 DPI；native panel 更新顺序保留 |
 | Compose QS | [ComposeShadeLayout](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/ComposeShadeLayout.java>)按 repository 实际字段或 getter 选择接入，保留 Pixel 字段／emit 路径；LOS getter 按真实 repository 的 Resources 身份及精确求值调用栈，仅覆盖两项 bool 资源的本次求值，不把 suspend collect 的 ThreadLocal 当作异步作用域。原生配置 callback 为必要条件，关闭时刷新恢复；不写原生 Flow／readonly StateFlow／MutableState，不强开 Scene／Dual 或固定磁贴列数 |
@@ -45,7 +48,9 @@ AAudio 使用系统侧 `AppVolumeHost` 与[共用音量乘子](<../../app/src/ma
 
 ## 授权与失败
 
-[NavbarProvider](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarProvider.java>)只向自身、实际 SystemUI及已知系统实际 HOME／本用户 UID 返回只读开关；无普通 app 或 server 导航 Hook。配置线程异步读取，main 发布／重排。读取失败关闭覆盖、重建原生并延迟重试。
+[NavbarProvider](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarProvider.java>)只向自身、系统 UID 1000、实际 SystemUI及已知系统实际 HOME／本用户 UID 返回只读配置；无普通 app Hook。配置线程异步读取，main 发布／重排。读取失败关闭覆盖、重建原生并延迟重试。
+
+[NavbarImeHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarImeHost.java>)仅在 system_server 接入原生输入法导航标志。小白条沉浸启用、手势导航、主用户及默认显示器横屏时，清除辅助栏绘制和切换按钮标志，其余位保留；原生 IME 控制器负责移除栏位、caption inset 及额外触摸区域。竖屏、关闭沉浸、几何未知时恢复当次原生标志。旋转／配置变更主动通知现有输入法；Provider 和显示器查询均在 ImfLock 外，原生标志通知在锁内，不直接改输入法窗口或应用内容 Insets。接口与清理路径由 [IME 检查](<../../tests/verify_ime_nav_targets.py>)核验，真机仍需验证悬浮输入及旋转恢复。
 
 [ShadeProvider](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/ShadeProvider.java>)只给自身／SystemUI完整快照；已认证 Launcher仅获抽屉布尔投影，无远程写入口。双栏／偏移／信号可保最近完整 HostSnapshot并重试，不与导航 fail-close混称。双栏刷新部分失败关闭覆盖并尽力恢复 panel／Compose callback，不保证任意异常零残留。
 

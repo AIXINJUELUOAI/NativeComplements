@@ -51,6 +51,86 @@ public class BackgroundHostLifecycleTest {
         host.worker.getLooper().quitSafely();
     }
 
+    @Test public void accountBindingsHonorIdentityWorkExemptionsAndRepeatedBackgroundRequests() throws Exception {
+        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
+        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
+        constructor.setAccessible(true);
+        Map<Integer, String> apps = Map.of(UID, "example.app", OTHER, "example.other");
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
+        field(host, "configLive", true);
+        var target = new ApplicationInfo(); target.uid = OTHER; target.packageName = "example.other";
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(1000, target, "ACCOUNT_FEATURES", false));
+        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(110123, target, "ACCOUNT_FEATURES", false));
+        target.uid = UID;
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        target.uid = OTHER;
+        host.gps(Set.of(OTHER));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        host.gps(Set.of());
+        BackgroundHost.visibleWindows(OTHER);
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        BackgroundHost.visibleWindows();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+        assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_FEATURES", true));
+        BackgroundHost.visibleWindows(UID);
+        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_TOKEN", false));
+        BackgroundHost.visibleWindows();
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+        for (int i = 0; i < 3; i++) assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
+        assertEquals("BLOCKED_ACCOUNT_RATE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
+        host.playback(Set.of(OTHER));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
+        host.playback(Set.of());
+        var exempt = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, exempt)), apps, Map.of()));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+        field(host, "configLive", false);
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+    }
+
+    @Test public void accountAdditionBlocksOnlyBackgroundCrossAppRequestsAfterLoginGrace() throws Exception {
+        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
+        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
+        constructor.setAccessible(true);
+        Map<Integer, String> apps = Map.of(UID, "example.app", OTHER, "example.other");
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
+        field(host, "configLive", true);
+        var target = new ApplicationInfo(); target.uid = OTHER; target.packageName = "example.other";
+        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(1000, target, "ACCOUNT_ADD", false));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(110123, target, "ACCOUNT_ADD", false));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_ADD", false));
+        assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_ADD", true));
+        BackgroundHost.visibleWindows(UID);
+        assertEquals("ALLOWED_ACCOUNT_VISIBLE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        BackgroundHost.visibleWindows();
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        BackgroundHost.visibleWindows(OTHER);
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        BackgroundHost.visibleWindows();
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+        host.playback(Set.of(UID));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        host.playback(Set.of());
+        host.gps(Set.of(OTHER));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        host.gps(Set.of());
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
+        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        var exempt = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, exempt)), apps, Map.of()));
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
+        field(host, "configLive", false);
+        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+    }
+
     @Test public void autostartRejectsMissingOptInAndUsesKnownBootSnapshotBeforeLiveConfig() throws Exception {
         var on = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
         var saved = new BackgroundPolicy.Settings(true, true, Map.of());
@@ -73,6 +153,16 @@ public class BackgroundHostLifecycleTest {
         assertTrue(host.systemAutostartReady());
         assertTrue(host.blocksColdStart(caller, target));
         assertFalse(host.blocksColdStart(target, target));
+        host.playback(Set.of(OTHER));
+        assertFalse(host.blocksColdStart(caller, target));
+        host.playback(Set.of());
+        host.gps(Set.of(OTHER));
+        assertFalse(host.blocksColdStart(caller, target));
+        host.gps(Set.of());
+        var keep = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, true, false, false, Set.of());
+        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, keep)), installed, Map.of()));
+        assertFalse(host.blocksColdStart(caller, target));
+        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
         var optedIn = Map.of("example.other", on);
         field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, optedIn), installed, Map.of()));
         assertTrue(host.bootAutostartRule(target).autostart());

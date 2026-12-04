@@ -1,6 +1,5 @@
 package dev.local.sunwindowdemo.features.background;
 
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -148,18 +147,7 @@ public final class BackgroundPolicyTest {
         assertFalse(BackgroundBindAccess.systemColdBind("SYNC", null, true, ordinary, background));
     }
 
-    @Test public void accountDiagnosticsUseExactComponentsAndDoNotEnableColdDenial() {
-        String action = "android.accounts.AccountAuthenticator";
-        var idlefish = ComponentName.unflattenFromString("com.taobao.idlefish/.alive.PushAliveAccountService");
-        var taobao = ComponentName.unflattenFromString("com.taobao.taobao/com.taobao.alv.account.AuthService");
-        assertTrue(BackgroundBindAccess.accountProbeTarget(action, idlefish));
-        assertTrue(BackgroundBindAccess.accountProbeTarget(action, taobao));
-        assertFalse(BackgroundBindAccess.accountProbeTarget(action, new ComponentName("me.ele", taobao.getClassName())));
-        assertFalse(BackgroundBindAccess.accountProbeTarget("other.action", taobao));
-        assertFalse(BackgroundBindAccess.accountProbeTarget(action, null));
-        assertEquals("ACCOUNT_FEATURES", BackgroundBindAccess.accountRoute("getAccountByTypeAndFeatures"));
-        assertEquals("ACCOUNT_LOGIN", BackgroundBindAccess.accountRoute("addAccountAsUser"));
-        assertEquals("ACCOUNT_UNKNOWN", BackgroundBindAccess.accountRoute(null));
+    @Test public void unknownAccountOriginKeepsTheGenericSystemRouteNative() {
         assertFalse(BackgroundBindAccess.systemColdBind("ACCOUNT", "android.permission.BIND_ACCOUNT_AUTHENTICATOR",
             true, Context.BIND_AUTO_CREATE, Intent.FLAG_FROM_BACKGROUND));
     }

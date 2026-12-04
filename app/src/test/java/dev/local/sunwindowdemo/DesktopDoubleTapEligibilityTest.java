@@ -80,6 +80,10 @@ public class DesktopDoubleTapEligibilityTest {
                 assertTrue("event inside visible page: " + visible + " raw=" + event.getRawX() + "," + event.getRawY(),
                     visible.contains((int)event.getRawX(), (int)event.getRawY()));
                 assertSame(page,DesktopDoubleTap.eligible(targets,listener,workspace,event));
+                workspace.switching=true;
+                assertSame("NORMAL return-home animation is not a page drag",page,
+                    DesktopDoubleTap.eligible(targets,listener,workspace,event));
+                workspace.switching=false;
                 listener.launcher.floating=new Object();
                 assertNull(DesktopDoubleTap.eligible(targets,listener,workspace,event));
                 listener.launcher.floating=null;listener.launcher.dragging=true;
@@ -97,6 +101,26 @@ public class DesktopDoubleTapEligibilityTest {
                 workspace.windowVisibility=View.GONE;
                 assertNull(DesktopDoubleTap.eligible(targets,listener,workspace,event));
             }finally{event.recycle();}
+        }
+    }
+
+    @Test public void returnAnimationMapsScreenTouchesThroughScaleAndTranslation(){
+        try(var controller=Robolectric.buildActivity(Activity.class).setup()){
+            Activity activity=controller.get();
+            var parent=new FrameLayout(activity);
+            var page=new View(activity);
+            parent.addView(page,new FrameLayout.LayoutParams(600,600));
+            activity.setContentView(parent);controller.visible();
+            parent.layout(0,0,600,600);page.layout(0,0,600,600);
+            page.setPivotX(0);page.setPivotY(0);
+            page.setScaleX(.5f);page.setScaleY(.5f);
+            page.setTranslationX(30);page.setTranslationY(40);
+            int[] origin=new int[2];page.getLocationOnScreen(origin);
+            float[] mapped=DesktopDoubleTap.localPoint(page,origin[0]+200,origin[1]+100);
+            assertNotNull(mapped);
+            assertEquals(400f,mapped[0],.01f);assertEquals(200f,mapped[1],.01f);
+            page.setScaleX(0);
+            assertNull(DesktopDoubleTap.localPoint(page,origin[0],origin[1]));
         }
     }
 }

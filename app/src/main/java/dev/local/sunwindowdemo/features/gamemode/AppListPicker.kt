@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.AppCatalog
 import dev.local.sunwindowdemo.core.ui.GroupTitle
+import dev.local.sunwindowdemo.core.ui.SettingsGroup
 import dev.local.sunwindowdemo.core.ui.Hint
 import dev.local.sunwindowdemo.core.ui.LocalAppQuery
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,7 @@ fun AppListPicker(
     LaunchedEffect(query) { state.scrollToItem(0) }
     Box(modifier.fillMaxSize()) {
         LazyColumn(state = state, modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp + bottomInset),
+            contentPadding = PaddingValues(start = 32.dp, end = 32.dp, top = 4.dp, bottom = 32.dp + bottomInset),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
             item(key = "header") {
                 Column {
@@ -91,7 +92,7 @@ fun AppListPicker(
                     Text(section, Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp),
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
-                items(indices, key = { "app:${apps[it].packageName}" }) { index -> row(apps[index]) }
+                items(indices, key = { "app:${apps[it].packageName}" }) { index -> SettingsGroup { row(apps[index]) } }
             }
             item(key = "footer") { footer() }
         }

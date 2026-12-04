@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.graphics.Insets;
+import android.graphics.Region;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Binder;
@@ -18,6 +19,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDisplayManager;
 import static org.junit.Assert.*;
 
@@ -59,7 +61,7 @@ public class NavbarImmersiveTest {
             updates++;
             mainThread = Looper.myLooper() == Looper.getMainLooper();
             latest = params(source(WindowInsets.Type.navigationBars(), 24));
-            host.onLayout(this, latest);
+            host.onLayout(this, latest, rotation);
         }
     }
 
@@ -71,6 +73,39 @@ public class NavbarImmersiveTest {
 
     private NavbarHost host(Bar bar) throws Exception {
         return bar.host = new NavbarHost(Bar.class, provider());
+    }
+
+    @Test public void systemUiSecondaryHandleUsesItsNativeEdgeAndCenter() {
+        var shape = new android.graphics.RectF();
+        var bottom = new android.graphics.RectF(160, 25, 320, 30);
+        NavbarHandleHost.orientedBounds(shape, bottom, 480, 40, 300, 6, android.view.Surface.ROTATION_0);
+        assertEquals(new android.graphics.RectF(90, 34, 390, 40), shape);
+        var side = new android.graphics.RectF(6, 120, 11, 280);
+        NavbarHandleHost.orientedBounds(shape, side, 40, 480, 300, 6, android.view.Surface.ROTATION_90);
+        assertEquals(new android.graphics.RectF(0, 50, 6, 350), shape);
+        NavbarHandleHost.orientedBounds(shape, side, 40, 480, 300, 6, android.view.Surface.ROTATION_270);
+        assertEquals(new android.graphics.RectF(34, 50, 40, 350), shape);
+    }
+
+    @Test public void landscapeKeepsOnePixelOnlyOnTheBottomNavigationEdge() throws Exception {
+        Bar bar = bar();
+        NavbarHost host = host(bar);
+        host.applySettings(true, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
+        Object nav = source(WindowInsets.Type.navigationBars(), 24);
+        WindowManager.LayoutParams params = params(nav);
+        params.gravity = android.view.Gravity.BOTTOM;
+        Display display = bar.mContext.getDisplay();
+        android.graphics.Point size = new android.graphics.Point();
+        display.getRealSize(size);
+        int current = display.getRotation();
+        int landscape = size.x > size.y ? current : (current + 1) % 4;
+        host.onLayout(bar, params, landscape);
+        assertEquals(Insets.of(0, 0, 0, 1), size(nav));
+        host.onLayout(bar, params, (landscape + 1) % 4);
+        assertEquals(Insets.NONE, size(nav));
+        params.gravity = android.view.Gravity.RIGHT;
+        host.onLayout(bar, params, landscape);
+        assertEquals(Insets.NONE, size(nav));
     }
 
     @Test public void changesOnlyNavigationSizeAndPreservesImeOverridesAndGeometry() throws Exception {
@@ -87,7 +122,7 @@ public class NavbarImmersiveTest {
         WindowManager.LayoutParams params = params(navigation, gestures, tappable, sideGestures);
         Object array = WindowManager.LayoutParams.class.getField("providedInsets").get(params);
         Object nativeOverrides = provider().getMethod("getInsetsSizeOverrides").invoke(navigation);
-        host.removeNavigationInset(params);
+        host.applyNavigationInset(params, Insets.NONE);
         assertEquals(Insets.NONE, size(navigation));
         assertEquals(Insets.of(0, 0, 0, 32), size(gestures));
         assertEquals(Insets.NONE, size(tappable));
@@ -104,16 +139,16 @@ public class NavbarImmersiveTest {
         Bar bar = bar();
         NavbarHost host = host(bar);
         WindowManager.LayoutParams original = params(source(WindowInsets.Type.navigationBars(), 24));
-        host.onLayout(bar, original);
-        host.applyEnabled(true);
+        host.onLayout(bar, original, 0);
+        host.applySettings(true, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         assertEquals(1, bar.updates);
         assertTrue(bar.mainThread);
         assertNotSame(original, bar.latest);
         assertEquals(Insets.NONE, size(Array.get(WindowManager.LayoutParams.class.getField("providedInsets").get(bar.latest), 0)));
-        host.applyEnabled(false);
+        host.applySettings(false, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         assertEquals(2, bar.updates);
         assertEquals(Insets.of(0, 0, 0, 24), size(Array.get(WindowManager.LayoutParams.class.getField("providedInsets").get(bar.latest), 0)));
-        host.applyEnabled(false);
+        host.applySettings(false, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         assertEquals(2, bar.updates);
     }
 
@@ -121,7 +156,7 @@ public class NavbarImmersiveTest {
         Bar bar = bar();
         NavbarHost host = host(bar);
         Object navigation = source(WindowInsets.Type.navigationBars(), 24);
-        host.onLayout(bar, params(navigation));
+        host.onLayout(bar, params(navigation), 0);
         assertEquals(Insets.of(0, 0, 0, 24), size(navigation));
         Display display = bar.mContext.getDisplay();
         assertNotNull(display);
@@ -140,17 +175,43 @@ public class NavbarImmersiveTest {
         Bar bar = bar();
         NavbarHost host = host(bar);
         Drawable background = bar.mNavigationBarTransitions.mBarBackground;
-        host.onLayout(bar, params(source(WindowInsets.Type.navigationBars(), 24)));
+        host.onLayout(bar, params(source(WindowInsets.Type.navigationBars(), 24)), 0);
         assertFalse(host.hideBackground(background));
-        host.applyEnabled(true);
+        host.applySettings(true, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         assertTrue(host.hideBackground(background));
         assertFalse(host.hideBackground(new ColorDrawable()));
         bar.mNavBarMode = 0;
         assertFalse(host.hideBackground(background));
         bar.mNavBarMode = 2;
         assertTrue(host.hideBackground(background));
-        host.applyEnabled(false);
+        host.applySettings(false, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         assertFalse(host.hideBackground(background));
+    }
+
+    @Test public void bottomStyleRequiresImmersionAndDoesNotRebuildInsets() throws Exception {
+        Bar bar = bar();
+        NavbarHost host = host(bar);
+        host.onLayout(bar, params(source(WindowInsets.Type.navigationBars(), 24)), 0);
+        host.applySettings(false, true, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
+        assertFalse(host.bottomStyle());
+        host.applySettings(true, true, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
+        assertTrue(host.bottomStyle());
+        host.applySettings(true, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
+        assertFalse(host.bottomStyle());
+        assertEquals(1, bar.updates);
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void handleTouchAddsOnlyItsBottomStripToTheNativeRegion() {
+        Region region = new Region(8, 3, 20, 40);
+        NavbarHandleHost.reserveStrip(region, 100, 2, 80, 32, 12);
+        assertTrue(region.contains(10, 24));
+        assertTrue(region.contains(100, 22));
+        assertTrue(region.contains(179, 33));
+        assertFalse(region.contains(140, 21));
+        assertFalse(region.contains(140, 34));
+        assertFalse(region.contains(99, 30));
+        assertFalse(region.contains(180, 30));
     }
 
     @Test public void backgroundThreadCannotMutateNavigationLayout() throws Exception {
@@ -158,7 +219,7 @@ public class NavbarImmersiveTest {
         NavbarHost host = host(bar);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         Thread thread = new Thread(() -> {
-            try { host.applyEnabled(true); } catch (Throwable error) { failure.set(error); }
+            try { host.applySettings(true, false, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY); } catch (Throwable error) { failure.set(error); }
         });
         thread.start();
         thread.join();

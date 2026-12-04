@@ -158,12 +158,16 @@ final class DesktopSleepHost {
         try{
             KeyguardManager keyguard=app.getSystemService(KeyguardManager.class);
             if(!requestAllowed(enabled,LauncherTargets.isLauncherUid(app,uid),display,event,SystemClock.uptimeMillis(),
-                power.isInteractive(),keyguard==null||keyguard.isKeyguardLocked()))return false;
+                power.isInteractive(),keyguard==null||keyguard.isKeyguardLocked())){
+                diagnostic("desktop_sleep_context");return false;
+            }
             ActivityManager activities=app.getSystemService(ActivityManager.class);
             if(activities==null)return false;
             List<ActivityManager.RunningTaskInfo> tasks=activities.getRunningTasks(1);
-            return !tasks.isEmpty()&&foregroundHome(app,tasks.get(0));
-        }catch(RuntimeException unavailable){return false;}
+            boolean allowed=!tasks.isEmpty()&&foregroundHome(app,tasks.get(0));
+            if(!allowed)diagnostic("desktop_sleep_home");
+            return allowed;
+        }catch(RuntimeException unavailable){diagnostic("desktop_sleep_failed");return false;}
     }
 
     private void execute(int uid,long event,int display){
@@ -172,10 +176,16 @@ final class DesktopSleepHost {
         try{
             sleep.invoke(power,SystemClock.uptimeMillis(),4,0); // Native POWER_BUTTON reason; not device-admin lockNow.
             lastSleep=event;
+            diagnostic("desktop_sleep_sent");
         }catch(ReflectiveOperationException|RuntimeException unavailable){
             enabled=false;
+            diagnostic("desktop_sleep_failed");
             log.accept("DESKTOP_SLEEP_FAILED "+unavailable.getClass().getSimpleName());
             for(String target:LauncherTargets.targets(app))publish(target);
         }
+    }
+    private void diagnostic(String event){
+        dev.local.sunwindowdemo.features.diagnostics.Diagnostics.event(app,
+            dev.local.sunwindowdemo.features.diagnostics.Diagnostics.SYSTEM_UI,event);
     }
 }

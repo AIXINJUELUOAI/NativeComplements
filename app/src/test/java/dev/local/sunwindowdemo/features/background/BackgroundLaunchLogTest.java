@@ -96,7 +96,9 @@ public class BackgroundLaunchLogTest {
         var known = row(1).replace("BOUND_SERVICE\tBLOCKED_OFF\t1000", "ACCOUNT_FEATURES\tALLOWED_ACCOUNT_NOT_VISIBLE\t10123");
         var unknown = row(2).replace("BOUND_SERVICE\tBLOCKED_OFF\t1000", "ACCOUNT_UNKNOWN\tALLOWED_UNKNOWN\t-1");
         var warm = row(3).replace("BOUND_SERVICE\tBLOCKED_OFF\t1000", "ACCOUNT_WARM\tALLOWED_ACCOUNT_UI\t10123");
-        var batch = String.join("\n", known, unknown, warm);
+        var addition = row(4).replace("BOUND_SERVICE\tBLOCKED_OFF\t1000", "ACCOUNT_ADD\tBLOCKED_OFF\t10123");
+        var login = row(5).replace("BOUND_SERVICE\tBLOCKED_OFF\t1000", "ACCOUNT_ADD\tALLOWED_ACCOUNT_UI\t10123");
+        var batch = String.join("\n", known, unknown, warm, addition, login);
         ShadowBinder.setCallingUid(Process.SYSTEM_UID);
         assertTrue(provider.call(BackgroundLaunchLog.REPORT, batch, null).getBoolean("saved"));
         assertEquals(batch, read());

@@ -463,7 +463,7 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         WindowMetrics metrics=wm.getCurrentWindowMetrics();android.graphics.Rect bounds=metrics.getBounds();
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()|WindowInsets.Type.displayCutout());
         p.x=(settings.getBoolean("right")?bars.right:bars.left)+dp(6);
-        p.y=Math.max(bars.bottom,imeTop==Integer.MAX_VALUE?0:Math.max(0,bounds.bottom-imeTop))+dp(6);
+        p.y=Math.max(bars.bottom,imeTop==Integer.MAX_VALUE?0:Math.max(0,bounds.bottom-imeTop))+dp(48);
         try{view=row;wm.addView(row,p);if(rotationClick!=null)RotationDiagnostics.update("window","模块旋转按钮窗口已添加");}
         catch(RuntimeException e){view=null;RotationDiagnostics.update("window","窗口添加失败: "+e.getClass().getSimpleName());status("OVERLAY_UNAVAILABLE");}
     }

@@ -66,7 +66,7 @@ fun BackgroundWakeLockScreen(apps: List<LaunchableApp>, loaded: Boolean, bottom:
     val eligible by appCatalog(apps, manageable = true)
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     AppListPicker(eligible.orEmpty(), "第三方应用", bottom, loaded = loaded && eligible != null,
-        modifier = Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp), header = {
+        modifier = Modifier.widthIn(max = 680.dp), header = {
             SettingsGroup {
                 ToggleRow("限制后台唤醒锁", "适用于所有受支持的第三方应用", rules.enabled()) {
                     BackgroundStore.wakeLocksEnabled(context, it)
@@ -159,7 +159,7 @@ fun BackgroundList(apps: List<LaunchableApp>, loaded: Boolean, bottom: Dp, openA
     val settings = backgroundSettings { BackgroundStore.settings(it) }
     val eligible by appCatalog(apps, manageable = true)
     AppListPicker(eligible.orEmpty(), title = null, bottomInset = bottom, loaded = loaded && eligible != null,
-        modifier = Modifier.widthIn(max = 680.dp).padding(horizontal = 16.dp), header = {
+        modifier = Modifier.widthIn(max = 680.dp), header = {
             SettingsGroup {
                 ToggleRow("启用后台管理", value = settings.enabled()) { BackgroundStore.enabled(context, it) }
                 ToggleRow("启用自启动", value = settings.autostartEnabled()) { BackgroundStore.autostartEnabled(context, it) }

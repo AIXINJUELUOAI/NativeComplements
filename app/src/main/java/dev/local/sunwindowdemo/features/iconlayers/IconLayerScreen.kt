@@ -80,7 +80,7 @@ fun IconLayerScreen(apps: List<LaunchableApp>, bottomInset: Dp = 0.dp, onApp: (S
     }
     val zipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) prepare(it, false) }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) prepare(it, true) }
-    Column(Modifier.widthIn(max = 680.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+    Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
         AppListPicker(installed, "逐应用设置", bottomInset, modifier = Modifier.weight(1f),
             header = { if (selection == null) SettingsGroup {
                 ToggleRow("启用图标适配", value = state.getBoolean("enabled")) { IconLayerStore.enabled(context, it); refreshState() }
