@@ -145,6 +145,7 @@ fun ModuleApp(
             Page.Sms, Page.SmsRecords -> SmsBlockingScreen(page == Page.SmsRecords, bottomInset, onRecords = { navigate(Page.SmsRecords) })
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
+                dev.local.sunwindowdemo.features.overviewactions.OverviewActionsToggle()
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
             }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
             Page.SystemControls -> ShadeScreen(bottomInset, section = ShadeSection.Controls)

@@ -26,6 +26,9 @@
             android:directBootAware="true" android:exported="true" android:grantUriPermissions="false" />
         <provider android:name=".features.background.BackgroundProvider" android:authorities="${applicationId}.background" android:exported="true" android:directBootAware="true" android:grantUriPermissions="false" />
         <provider android:name=".features.darkaod.DarkAodProvider" android:authorities="${applicationId}.darkaod" android:exported="true" android:directBootAware="true" android:grantUriPermissions="false" />
+        <provider android:name=".features.overviewactions.OverviewActionsSettings"
+            android:authorities="${applicationId}.overview_actions" android:directBootAware="true"
+            android:exported="true" android:grantUriPermissions="false" />
         <receiver android:name=".core.WindowBackendSelection" android:enabled="false" android:exported="false" />
     </application>
 </manifest>
