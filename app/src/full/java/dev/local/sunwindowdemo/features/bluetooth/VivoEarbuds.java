@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.bluetooth;
 
+import java.io.BufferedOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,17 +21,51 @@ final class VivoEarbuds {
 
     private VivoEarbuds() {}
 
+    // Standard TWS 5, firmware 2.10.5. ANC and transparency retain independent presets.
+    enum Effect {
+        AUTO(EarbudControl.Mode.ANC, 3, "自动调节"),
+        LIGHT(EarbudControl.Mode.ANC, 1, "轻度降噪"),
+        NORMAL(EarbudControl.Mode.ANC, 0, "常规降噪"),
+        DEEP(EarbudControl.Mode.ANC, 2, "通用"),
+        PLANE(EarbudControl.Mode.ANC, 5, "飞机"),
+        METRO(EarbudControl.Mode.ANC, 6, "地铁"),
+        BUS(EarbudControl.Mode.ANC, 7, "公交"),
+        STANDARD(EarbudControl.Mode.TRANSPARENCY, 1, "标准通透"),
+        VOICE(EarbudControl.Mode.TRANSPARENCY, 2, "人声增强");
+
+        final EarbudControl.Mode mode;
+        final int code;
+        final String title;
+
+        Effect(EarbudControl.Mode mode, int code, String title) {
+            this.mode = mode;
+            this.code = code;
+            this.title = title;
+        }
+
+        EarbudControl.NoiseSetting setting() {
+            return new EarbudControl.NoiseSetting(mode, null, this);
+        }
+    }
+
+    private static boolean usesModeV4(EarbudModel model) {
+        return model == EarbudModel.VIVO_TWS_4 || model == EarbudModel.VIVO_TWS_5
+                || model == EarbudModel.VIVO_TWS_5_VARIANT;
+    }
+
     static EarbudControl.Result run(InputStream input, OutputStream output, EarbudModel model,
-                                    EarbudControl.Mode desired, boolean readMode, boolean readBattery,
+                                    EarbudControl.NoiseSetting desired, boolean readMode, boolean readBattery,
                                     BooleanSupplier active) throws IOException {
-        Exchange link = new Exchange(input, output);
+        // TWS 5 can ignore split RFCOMM writes. send() flushes after each complete frame.
+        Exchange link = new Exchange(input, model == EarbudModel.VIVO_TWS_5
+                ? new BufferedOutputStream(output, 64) : output);
         byte[] version = link.query(4, CORE, GET_VERSION, new byte[0]);
         if (version.length < 2 || version[0] != 0 || !active.getAsBoolean()) {
             return failure(desired, readMode, "VIVO_HANDSHAKE");
         }
-        int modeVersion = model == EarbudModel.VIVO_TWS_4 || model == EarbudModel.VIVO_TWS_5 ? 4 : 3;
+        int modeVersion = usesModeV4(model) ? 4 : 3;
         byte[] modeQuery = modeVersion == 4 ? new byte[]{0} : new byte[0];
-        EarbudControl.Mode confirmed = null;
+        EarbudControl.NoiseSetting confirmed = null;
         String error = "";
         String stage = "VIVO_BATTERY";
 
@@ -38,8 +73,8 @@ final class VivoEarbuds {
             stage = "VIVO_READ_MODE";
             try {
                 byte[] current = link.query(modeVersion, VIVO, GET_MODE, modeQuery);
-                confirmed = decodeMode(current, model);
-                if (desired != null && confirmed != desired && active.getAsBoolean()) {
+                confirmed = decodeSetting(current, model);
+                if (desired != null && !desired.matches(confirmed) && active.getAsBoolean()) {
                     byte[] change = modePayload(current, model, desired);
                     if (change == null) {
                         error = EarbudControl.UNCONFIRMED;
@@ -50,8 +85,8 @@ final class VivoEarbuds {
                             error = "\u8bf7\u5148\u6234\u4e0a\u8033\u673a";
                         }
                         stage = "VIVO_VERIFY_MODE";
-                        confirmed = decodeMode(link.query(modeVersion, VIVO, GET_MODE, modeQuery), model);
-                        if (confirmed != desired && error.isEmpty()) error = EarbudControl.UNCONFIRMED;
+                        confirmed = decodeSetting(link.query(modeVersion, VIVO, GET_MODE, modeQuery), model);
+                        if (!desired.matches(confirmed) && error.isEmpty()) error = EarbudControl.UNCONFIRMED;
                     }
                 } else if (confirmed == null) {
                     error = EarbudControl.MODE_UNAVAILABLE;
@@ -67,10 +102,10 @@ final class VivoEarbuds {
                 battery = decodeBattery(link.query(4, VIVO, GET_BATTERY, new byte[0]));
             } catch (IOException unavailable) { }
         }
-        return new EarbudControl.Result(new EarbudControl.Snapshot(battery, confirmed == null ? null : new EarbudControl.NoiseSetting(confirmed)), error, stage);
+        return new EarbudControl.Result(new EarbudControl.Snapshot(battery, confirmed), error, stage);
     }
 
-    private static EarbudControl.Result failure(EarbudControl.Mode desired, boolean readMode, String stage) {
+    private static EarbudControl.Result failure(EarbudControl.NoiseSetting desired, boolean readMode, String stage) {
         return new EarbudControl.Result(null,
                 desired != null ? EarbudControl.UNCONFIRMED : readMode ? EarbudControl.MODE_UNAVAILABLE : "", stage);
     }
@@ -87,7 +122,20 @@ final class VivoEarbuds {
         return level <= 100 ? new BluetoothPanel.Charge(level, (flags & bit) != 0) : null;
     }
 
-    static EarbudControl.Mode decodeMode(byte[] payload, EarbudModel model) {
+    static EarbudControl.NoiseSetting decodeSetting(byte[] payload, EarbudModel model) {
+        var mode = decodeMode(payload, model);
+        if (mode == null) return null;
+        if (model == EarbudModel.VIVO_TWS_5 && payload.length == 4) {
+            for (Effect effect : Effect.values()) {
+                if (effect.mode == mode && payload[mode == EarbudControl.Mode.ANC ? 2 : 3] == effect.code) {
+                    return effect.setting();
+                }
+            }
+        }
+        return new EarbudControl.NoiseSetting(mode);
+    }
+
+    private static EarbudControl.Mode decodeMode(byte[] payload, EarbudModel model) {
         if (!validSettings(payload)) return null;
         return switch (payload[1]) {
             case 0 -> EarbudControl.Mode.ANC;
@@ -98,14 +146,18 @@ final class VivoEarbuds {
         };
     }
 
-    static byte[] modePayload(byte[] current, EarbudModel model, EarbudControl.Mode desired) {
-        if (decodeMode(current, model) == null || !model.supports(desired)) return null;
+    static byte[] modePayload(byte[] current, EarbudModel model, EarbudControl.NoiseSetting desired) {
+        if (decodeMode(current, model) == null || !model.supportsSetting(desired)) return null;
         int length = current.length - 1;
         if (model == EarbudModel.VIVO_TWS_3E && length != 2
                 || model == EarbudModel.VIVO_AIR3_PRO && length != 3
-                || (model == EarbudModel.VIVO_TWS_4 || model == EarbudModel.VIVO_TWS_5) && length < 3) return null;
+                || usesModeV4(model) && length < 3) return null;
         byte[] next = Arrays.copyOfRange(current, 1, current.length);
-        next[0] = switch (desired) {
+        if (desired.effect() != null) {
+            if (length != 3) return null;
+            next[desired.mode() == EarbudControl.Mode.ANC ? 1 : 2] = (byte) desired.effect().code;
+        }
+        next[0] = switch (desired.mode()) {
             case ANC -> 0;
             case OFF -> 1;
             case TRANSPARENCY -> 2;

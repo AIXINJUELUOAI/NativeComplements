@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.local.sunwindowdemo.features.bluetooth.VivoEarbuds.Effect
 import dev.local.sunwindowdemo.core.ui.SettingsMenu
 import dev.local.sunwindowdemo.OverlayComposition
 import dev.local.sunwindowdemo.R
@@ -236,7 +237,10 @@ private fun DeviceCard(
                 }
                 NoiseControl(row, changeMode, interactive = expanded)
                 if (row.noise()?.mode() == EarbudControl.Mode.ANC && device.model().strengths().isNotEmpty()) {
-                    StrengthMenu(row, changeMode, interactive = expanded)
+                    EffectMenu("降噪强度", device.model().strengths(), row.noise()?.strength(),
+                        expanded && row.canChangeNoise(), { it.title }) {
+                        changeMode(row.key(), EarbudControl.NoiseSetting(EarbudControl.Mode.ANC, it))
+                    }
                 }
             }
         }
@@ -253,8 +257,12 @@ private fun NoiseControl(
     if (model.noise == EarbudModel.Noise.NONE) return
     val colors = MaterialTheme.colorScheme
     val enabled = interactive && row.canChangeNoise()
-    val options = listOf(EarbudControl.Mode.ANC, EarbudControl.Mode.ADAPTIVE,
-        EarbudControl.Mode.OFF, EarbudControl.Mode.TRANSPARENCY).filter(model::supports)
+    val options = if (model == EarbudModel.VIVO_TWS_5) {
+        listOf(EarbudControl.Mode.TRANSPARENCY, EarbudControl.Mode.OFF, EarbudControl.Mode.ANC)
+    } else {
+        listOf(EarbudControl.Mode.ANC, EarbudControl.Mode.ADAPTIVE,
+            EarbudControl.Mode.OFF, EarbudControl.Mode.TRANSPARENCY).filter(model::supports)
+    }
     Row(
         Modifier.fillMaxWidth()
             .background(colors.surfaceContainerHighest, CircleShape)
@@ -283,33 +291,59 @@ private fun NoiseControl(
             }
         }
     }
+    if (model == EarbudModel.VIVO_TWS_5) {
+        if (row.error().isNotEmpty()) {
+            Text(row.error(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        row.noise()?.effect()?.let { current ->
+            Tws5Effects(current, enabled) { changeMode(row.key(), it.setting()) }
+        }
+    }
 }
 
 @Composable
-private fun StrengthMenu(
-    row: BluetoothPanel.Row,
-    changeMode: (BluetoothDevice, EarbudControl.NoiseSetting) -> Unit,
-    interactive: Boolean,
+private fun Tws5Effects(current: Effect, enabled: Boolean, select: (Effect) -> Unit) {
+    if (current.mode == EarbudControl.Mode.TRANSPARENCY) {
+        EffectMenu("通透效果", listOf(Effect.STANDARD, Effect.VOICE), current, enabled, { it.title }, select)
+        return
+    }
+    val scenes = listOf(Effect.DEEP, Effect.PLANE, Effect.METRO, Effect.BUS)
+    val level = if (current in scenes) Effect.DEEP else current
+    EffectMenu("降噪效果", listOf(Effect.AUTO, Effect.LIGHT, Effect.NORMAL, Effect.DEEP), level, enabled,
+        { if (it == Effect.DEEP) "深度降噪" else it.title }) {
+        if (it != level) select(it)
+    }
+    if (level == Effect.DEEP) {
+        EffectMenu("深度场景", scenes, current, enabled, { it.title }, select)
+    }
+}
+
+@Composable
+private fun <T : Any> EffectMenu(
+    label: String,
+    options: List<T>,
+    selected: T?,
+    enabled: Boolean,
+    title: (T) -> String,
+    select: (T) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val selected = row.noise()?.strength()
-    val enabled = interactive && row.canChangeNoise()
+    var expanded by remember(label) { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Box(Modifier.fillMaxWidth()) {
         TextButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 12.dp)) {
-            Text("降噪强度", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text(selected?.title ?: "—", style = MaterialTheme.typography.titleMedium)
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text(selected?.let(title) ?: "—", style = MaterialTheme.typography.titleMedium)
             Icon(Icons.Default.KeyboardArrowDown, null, Modifier.padding(start = 2.dp).size(20.dp))
         }
         SettingsMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
-            row.device().model().strengths().forEach { strength ->
-                DropdownMenuItem(selected = strength == selected, shapes = MenuDefaults.itemShapes(),
-                    colors = MenuDefaults.selectableItemColors(), text = { Text(strength.title) }, trailingIcon = {
-                    if (strength == selected) Icon(Icons.Default.Check, null)
+            options.forEach { option ->
+                DropdownMenuItem(selected = option == selected, shapes = MenuDefaults.itemShapes(),
+                    colors = MenuDefaults.selectableItemColors(), text = { Text(title(option)) }, trailingIcon = {
+                    if (option == selected) Icon(Icons.Default.Check, null)
                 }, onClick = {
                     expanded = false
-                    changeMode(row.key(), EarbudControl.NoiseSetting(EarbudControl.Mode.ANC, strength))
+                    select(option)
                 })
             }
         }

@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.bluetooth;
 
+import dev.local.sunwindowdemo.features.bluetooth.VivoEarbuds.Effect;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
@@ -138,6 +139,74 @@ public final class EarbudControlTest {
     }
 
     @Test
+    public void onlyStandardTws5GetsPresetControls() {
+        var model = EarbudModel.fromName("vivo TWS 5");
+        assertEquals(EarbudModel.VIVO_TWS_5, model);
+        assertFalse(model.supports(EarbudControl.Mode.ADAPTIVE));
+        assertFalse(model.supportsSetting(new EarbudControl.NoiseSetting(EarbudControl.Mode.OFF, null, Effect.AUTO)));
+        for (String name : new String[]{"vivo TWS 5 Pro", "vivo TWS 5 Hi-Fi", "vivo TWS 4"}) {
+            var other = EarbudModel.fromName(name);
+            assertTrue(other.supports(EarbudControl.Mode.ADAPTIVE));
+            assertFalse(other.supportsSetting(Effect.AUTO.setting()));
+            assertNull(VivoEarbuds.modePayload(bytes("00000301"), other, Effect.AUTO.setting()));
+            assertNull(VivoEarbuds.decodeSetting(bytes("00000301"), other).effect());
+        }
+    }
+
+    @Test
+    public void tws5PresetsRoundTripWithoutChangingTheOtherMode() {
+        var model = EarbudModel.VIVO_TWS_5;
+        var effects = new Effect[]{Effect.AUTO, Effect.LIGHT, Effect.NORMAL, Effect.DEEP,
+                Effect.PLANE, Effect.METRO, Effect.BUS, Effect.STANDARD, Effect.VOICE};
+        var frames = new String[]{"000302", "000102", "000002", "000202", "000502",
+                "000602", "000702", "020701", "020702"};
+        for (int i = 0; i < effects.length; i++) {
+            var desired = effects[i].setting();
+            assertArrayEquals(bytes(frames[i]), VivoEarbuds.modePayload(bytes("00010702"), model, desired));
+            assertEquals(desired, VivoEarbuds.decodeSetting(bytes("00" + frames[i]), model));
+        }
+        assertArrayEquals(bytes("010702"), VivoEarbuds.modePayload(bytes("00000702"), model,
+                new EarbudControl.NoiseSetting(EarbudControl.Mode.OFF)));
+        assertNull(VivoEarbuds.decodeSetting(bytes("00007f01"), model).effect());
+        assertNull(VivoEarbuds.modePayload(bytes("0000030100000000"), model, Effect.AUTO.setting()));
+    }
+
+    @Test
+    public void tws5RequiresTheRequestedEffectInReadbackEvenWhenAncIsAlreadyOn() throws Exception {
+        var input = new ByteArrayInputStream(bytes("ff030004000a830000030301"
+                + "ff030004001b823000000301"
+                + "ff030004001b813000000101"
+                + "ff030004001b823000000301"));
+        var sent = new ByteArrayOutputStream();
+        var result = VivoEarbuds.run(input, sent, EarbudModel.VIVO_TWS_5,
+                Effect.LIGHT.setting(), true, false, () -> true);
+        assertEquals(EarbudControl.UNCONFIRMED, result.error());
+        assertEquals(Effect.AUTO.setting(), result.snapshot().noise());
+        assertArrayEquals(bytes("ff040000000a0300ff040001001b023000ff040003001b0130000101"
+                + "ff040001001b023000"), sent.toByteArray());
+    }
+
+    @Test
+    public void vivoTws5WritesWholeFramesAndReadsBackTheChange() throws Exception {
+        var input = new ByteArrayInputStream(bytes("ff030004000a830000030301"
+                + "ff030004001b823000000301"
+                + "ff030004001b813000020301"
+                + "ff030004001b823000020301"));
+        var frames = new java.util.ArrayList<String>();
+        var sent = new ByteArrayOutputStream() {
+            @Override public void write(byte[] data, int offset, int length) {
+                frames.add(HexFormat.of().formatHex(data, offset, offset + length));
+            }
+        };
+        var result = VivoEarbuds.run(input, sent, EarbudModel.VIVO_TWS_5,
+                new EarbudControl.NoiseSetting(EarbudControl.Mode.TRANSPARENCY), true, false, () -> true);
+        assertEquals(java.util.List.of("ff040000000a0300", "ff040001001b023000",
+                "ff040003001b0130020301", "ff040001001b023000"), frames);
+        assertEquals("", result.error());
+        assertEquals(EarbudControl.Mode.TRANSPARENCY, result.snapshot().noise().mode());
+    }
+
+    @Test
     public void vivoReadsBatteryPartsAndPreservesOtherSettingsWhenChangingModes() throws Exception {
         var input = new ByteArrayInputStream(bytes("ff040002000a83000004"
                 + "ff040004001b823000000301"
@@ -146,7 +215,7 @@ public final class EarbudControlTest {
                 + "ff040005001b82070040506606"));
         var sent = new ByteArrayOutputStream();
         var result = VivoEarbuds.run(input, sent, EarbudModel.VIVO_TWS_4,
-                EarbudControl.Mode.TRANSPARENCY, true, true, () -> true);
+                new EarbudControl.NoiseSetting(EarbudControl.Mode.TRANSPARENCY), true, true, () -> true);
         assertEquals(EarbudControl.Mode.TRANSPARENCY, result.snapshot().noise().mode());
         assertEquals(new BluetoothPanel.Charge(64, false), result.snapshot().battery().left());
         assertEquals(new BluetoothPanel.Charge(80, true), result.snapshot().battery().right());
@@ -154,7 +223,8 @@ public final class EarbudControlTest {
         assertEquals("", result.error());
         assertArrayEquals(bytes("ff040000000a0300ff040001001b023000ff040003001b0130020301"
                 + "ff040001001b023000ff040000001b0207"), sent.toByteArray());
-        assertNull(VivoEarbuds.modePayload(bytes("00010301"), EarbudModel.VIVO_TWS_3E, EarbudControl.Mode.ANC));
+        assertNull(VivoEarbuds.modePayload(bytes("00010301"), EarbudModel.VIVO_TWS_3E,
+                new EarbudControl.NoiseSetting(EarbudControl.Mode.ANC)));
     }
 
     @Test
