@@ -180,6 +180,38 @@ class BluetoothLayoutTest {
         compose.runOnIdle { assertTrue("footer width $width > $available", width <= available) }
     }
     @Test fun arrival() { show(true) }
+    @Test fun tws5ShowsEffectsForTheConfirmedMode() {
+        val key = BluetoothAdapter.getDefaultAdapter().getRemoteDevice("00:11:22:33:44:55")
+        val buds = BluetoothPanel.Device("vivo TWS 5", 80, device.left(), null, device.right(),
+            EarbudModel.VIVO_TWS_5, true, true, true)
+        val confirmed = mutableStateOf(VivoEarbuds.Effect.AUTO.setting())
+        var requested: EarbudControl.NoiseSetting? = null
+        compose.setContent {
+            ComplementsTheme(dynamic = false) {
+                Center(listOf(BluetoothPanel.Row(key, buds, confirmed.value, false, "")),
+                    changeMode = { _, setting -> requested = setting })
+            }
+        }
+        compose.onNodeWithText("自适应").assertDoesNotExist()
+        compose.onNodeWithText("自动调节").assertIsDisplayed()
+        compose.onNodeWithText("降噪效果").performClick()
+        compose.onNodeWithText("深度降噪").performClick()
+        compose.runOnIdle {
+            assertEquals(VivoEarbuds.Effect.DEEP.setting(), requested)
+            confirmed.value = VivoEarbuds.Effect.DEEP.setting()
+        }
+        compose.onNodeWithText("深度场景").performClick()
+        compose.onNodeWithText("地铁").performClick()
+        compose.runOnIdle {
+            assertEquals(VivoEarbuds.Effect.METRO.setting(), requested)
+            confirmed.value = VivoEarbuds.Effect.STANDARD.setting()
+        }
+        compose.onNodeWithText("深度场景").assertDoesNotExist()
+        compose.onNodeWithText("通透效果").performClick()
+        compose.onNodeWithText("人声增强").performClick()
+        compose.runOnIdle { assertEquals(VivoEarbuds.Effect.VOICE.setting(), requested) }
+    }
+
     @Test fun centerChangesStrengthAndOnlyExpandsOneDevice() {
         val adapter = BluetoothAdapter.getDefaultAdapter()
         val earbud = adapter.getRemoteDevice("00:11:22:33:44:55")

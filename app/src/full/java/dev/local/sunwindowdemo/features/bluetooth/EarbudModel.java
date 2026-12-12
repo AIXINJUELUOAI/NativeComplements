@@ -43,7 +43,8 @@ enum EarbudModel {
     VIVO_AIR3_PRO(Noise.STANDARD),
     VIVO_TWS_3E(Noise.STANDARD),
     VIVO_TWS_4(Noise.ADAPTIVE),
-    VIVO_TWS_5(Noise.ADAPTIVE);
+    VIVO_TWS_5(Noise.STANDARD),
+    VIVO_TWS_5_VARIANT(Noise.ADAPTIVE);
 
     enum Noise { NONE, EARLY_X, EARLY, STANDARD, ADAPTIVE }
 
@@ -109,6 +110,9 @@ enum EarbudModel {
     }
 
     boolean supportsSetting(EarbudControl.NoiseSetting setting) {
+        if (setting != null && setting.effect() != null) {
+            return this == VIVO_TWS_5 && setting.strength() == null && setting.effect().mode == setting.mode();
+        }
         return setting == null || supports(setting.mode()) && (setting.strength() == null
                 || setting.mode() == EarbudControl.Mode.ANC && strengths().contains(setting.strength()));
     }
@@ -134,7 +138,8 @@ enum EarbudModel {
             case "vivotwsair3pro" -> VIVO_AIR3_PRO;
             case "vivotws3e" -> VIVO_TWS_3E;
             case "vivotws4", "vivotws4hifi" -> VIVO_TWS_4;
-            case "vivotws5", "vivotws5hifi", "vivotws5pro" -> VIVO_TWS_5;
+            case "vivotws5" -> VIVO_TWS_5;
+            case "vivotws5hifi", "vivotws5pro" -> VIVO_TWS_5_VARIANT;
             case "vivotws2", "vivotws2e", "vivotws3", "vivotws3pro", "vivotws5e",
                     "vivotwsair", "vivotwsair2", "vivotwsair3",
                     "pixelbuds", "pixelbudsaseries", "pixelbuds2a", "pixelbudspro", "pixelbudspro2",

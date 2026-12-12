@@ -44,13 +44,19 @@ final class EarbudControl {
         }
     }
 
-    record NoiseSetting(Mode mode, Strength strength) {
+    record NoiseSetting(Mode mode, Strength strength, VivoEarbuds.Effect effect) {
+        NoiseSetting(Mode mode, Strength strength) {
+            this(mode, strength, null);
+        }
+
         NoiseSetting(Mode mode) {
             this(mode, null);
         }
 
         boolean matches(NoiseSetting actual) {
-            return actual != null && actual.mode == mode && (strength == null || actual.strength == strength);
+            return actual != null && actual.mode == mode
+                    && (strength == null || actual.strength == strength)
+                    && (effect == null || actual.effect == effect);
         }
     }
 
@@ -153,10 +159,16 @@ final class EarbudControl {
             return unavailable(job, desired, readMode);
         }
         try {
-            socket.connect();
+            try {
+                socket.connect();
+            } catch (IOException failure) {
+                if (model != EarbudModel.VIVO_TWS_5 || !readMode) throw failure;
+                return new Result(null, "连接失败，请退出 vivo 耳机 App 后重试", job.stage);
+            }
             if (model.vivo) {
                 job.stage = "VIVO_LINK";
-                return VivoEarbuds.run(socket.getInputStream(), socket.getOutputStream(), model, desired == null ? null : desired.mode(), readMode, readBattery,
+                return VivoEarbuds.run(socket.getInputStream(), socket.getOutputStream(), model, desired,
+                        readMode, readBattery,
                         () -> job.active() && active.getAsBoolean());
             }
             var link = new Exchange(socket.getInputStream(), socket.getOutputStream());
