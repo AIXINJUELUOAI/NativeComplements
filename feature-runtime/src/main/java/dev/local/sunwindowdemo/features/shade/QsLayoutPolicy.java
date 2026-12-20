@@ -11,6 +11,10 @@ final class QsLayoutPolicy {
     static boolean compactBrightness(int visibility, boolean available) { return visibility == 1 && available; }
     static boolean compactMedia(int preference, boolean enabled) { return preference != 0 && enabled; }
 
+    static boolean slotBrightness(int visibility, boolean compact, int nativeVisibility) {
+        return visibility == 1 || visibility == 0 && (compact ? nativeVisibility == 2 : nativeVisibility != 0);
+    }
+
     static long labelSize(long encoded, int scale) {
         float size = Float.intBitsToFloat((int) encoded);
         long unit = encoded >>> 32;

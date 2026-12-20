@@ -5,12 +5,14 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.util.Log;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import static dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option.*;
 
 /** Supplies the grid dimensions to the existing SystemUI repositories. */
@@ -36,7 +38,12 @@ final class NativeQsGrid {
         if (columns == 0 || rows == 0 || compactRows == 0 || (!legacy && (splitColumns == 0 || dualColumns == 0))) return;
         try (var group = module.group()) {
             var getInteger = Resources.class.getMethod("getInteger", int.class);
-            if (!legacy || dualColumns != 0) preflightStockGrid(loader);
+            if (!legacy || dualColumns != 0) {
+                var repository = loader.loadClass(REPOSITORY + "QSColumnsRepository");
+                var contract = repositoryInterface(loader, repository);
+                if (contract != null) installInterfaceGrid(group, loader, repository, contract);
+                else preflightStockGrid(loader);
+            }
             if (legacy && dualColumns == 0) installGridRepositories(group, loader, resources);
             group.hook(getInteger).setPriority(100).intercept(chain -> {
                 int id = (Integer) chain.getArg(0);
@@ -61,6 +68,82 @@ final class NativeQsGrid {
     private static final String QS = ShadeStore.SYSTEM_UI + ".qs.panels.";
     private static final String REPOSITORY = QS + "data.repository.";
 
+    private static Class<?> repositoryInterface(ClassLoader loader, Class<?> repository) {
+        try {
+            var contract = loader.loadClass(ShadeStore.SYSTEM_UI + ".common.ui.data.repository.ConfigurationRepository");
+            repository.getDeclaredConstructor(Resources.class, contract);
+            return contract.isInterface() ? contract : null;
+        } catch (ClassNotFoundException | NoSuchMethodException optimized) {
+            return null;
+        }
+    }
+
+    /** The source repositories expose Flow getters; there is no merged DEX lambda to hook. */
+    private void installInterfaceGrid(Hooks group, ClassLoader loader, Class<?> columns, Class<?> contract)
+            throws ReflectiveOperationException {
+        var rows = loader.loadClass(REPOSITORY + "QuickQuickSettingsRowRepository");
+        var flow = loader.loadClass("kotlinx.coroutines.flow.Flow");
+        var collector = loader.loadClass("kotlinx.coroutines.flow.FlowCollector");
+        var continuation = loader.loadClass("kotlin.coroutines.Continuation");
+        Method collect = flow.getMethod("collect", collector, continuation);
+        Method emit = collector.getMethod("emit", Object.class, continuation);
+        if (!module.deoptimize(columns.getDeclaredConstructor(Resources.class, contract))
+                || !module.deoptimize(rows.getDeclaredConstructor(Resources.class, contract))
+                || !module.deoptimize(tileGrid(loader)))
+            throw new IllegalStateException("QS grid resource reader deoptimization");
+        for (String name : new String[]{"getColumns", "getSplitShadeColumns", "getDualShadeColumns", "getRows"}) {
+            boolean compact = name.equals("getRows");
+            var owner = compact ? rows : columns;
+            Method getter = owner.getDeclaredMethod(name);
+            var resources = owner.getDeclaredField("resources");
+            if (getter.getReturnType() != flow || Modifier.isStatic(getter.getModifiers())
+                    || resources.getType() != Resources.class)
+                throw new NoSuchMethodException(name);
+            resources.setAccessible(true);
+            var wrappers = new WeakHashMap<Object, WeakReference<Object>>();
+            group.hook(getter).intercept(chain -> {
+                Object upstream = chain.proceed();
+                if (upstream == null) return null;
+                Resources hostResources = (Resources) resources.get(chain.getThisObject());
+                synchronized (wrappers) {
+                    var saved = wrappers.get(upstream);
+                    Object wrapper = saved == null ? null : saved.get();
+                    if (wrapper != null) return wrapper;
+                    wrapper = NativeQsVolumeSlider.proxy(flow, (ignored, method, args) -> {
+                        if (!method.equals(collect)) return invoke(method, upstream, args);
+                        Object downstream = args[0];
+                        Object adjusted = NativeQsVolumeSlider.proxy(collector, (instance, output, values) -> {
+                            if (output.equals(emit) && values[0] instanceof Integer) {
+                                int count = compact ? value(hostResources, PORTRAIT_COMPACT_ROWS, LANDSCAPE_COMPACT_ROWS)
+                                        : value(hostResources, PORTRAIT_COLUMNS, LANDSCAPE_COLUMNS);
+                                if (count > 0) values[0] = count;
+                            }
+                            return invoke(output, downstream, values);
+                        });
+                        return invoke(method, upstream, new Object[]{adjusted, args[1]});
+                    });
+                    wrappers.put(upstream, new WeakReference<>(wrapper));
+                    return wrapper;
+                }
+            });
+        }
+    }
+
+    private static Object invoke(Method method, Object receiver, Object[] args) throws Throwable {
+        try { return method.invoke(receiver, args); }
+        catch (InvocationTargetException error) { throw error.getCause(); }
+    }
+
+    private static Method tileGrid(ClassLoader loader) throws ReflectiveOperationException {
+        var paginated = loader.loadClass(QS + "ui.compose.PaginatedGridLayout");
+        var tiles = paginated.getDeclaredMethod("TileGrid", loader.loadClass("com.android.compose.animation.scene.ContentScope"),
+                java.util.List.class, loader.loadClass("androidx.compose.ui.Modifier"), loader.loadClass("kotlin.jvm.functions.Function0"),
+                boolean.class, loader.loadClass("androidx.compose.runtime.Composer"), int.class);
+        if (tiles.getReturnType() != void.class || Modifier.isStatic(tiles.getModifiers()))
+            throw new NoSuchMethodException("QS paginated tile grid");
+        return tiles;
+    }
+
     private void preflightStockGrid(ClassLoader loader) throws ReflectiveOperationException {
         var repository = loader.loadClass(REPOSITORY + "QSColumnsRepository");
         var columns = loader.loadClass(REPOSITORY + "QSColumnsRepository$$ExternalSyntheticLambda0");
@@ -68,7 +151,6 @@ final class NativeQsGrid {
         var compactRows = loader.loadClass(REPOSITORY + "QuickQuickSettingsRowRepository$special$$inlined$map$1$2");
         var continuation = loader.loadClass("kotlin.coroutines.Continuation");
         var configuration = loader.loadClass(ShadeStore.SYSTEM_UI + ".common.ui.data.repository.ConfigurationRepositoryImpl");
-        var paginated = loader.loadClass(QS + "ui.compose.PaginatedGridLayout");
         var initial = repository.getDeclaredConstructor(Resources.class, configuration);
         columns.getDeclaredConstructor(byte.class);
         if (columns.getDeclaredField("$r8$classId").getType() != byte.class
@@ -77,9 +159,7 @@ final class NativeQsGrid {
         var readColumns = columns.getDeclaredMethod("invoke", Object.class);
         var emitColumns = map.getDeclaredMethod("emit", Object.class, continuation);
         var emitRows = compactRows.getDeclaredMethod("emit", Object.class, continuation);
-        var tileGrid = paginated.getDeclaredMethod("TileGrid", loader.loadClass("com.android.compose.animation.scene.ContentScope"),
-                java.util.List.class, loader.loadClass("androidx.compose.ui.Modifier"), loader.loadClass("kotlin.jvm.functions.Function0"),
-                boolean.class, loader.loadClass("androidx.compose.runtime.Composer"), int.class);
+        var tileGrid = tileGrid(loader);
         if (readColumns.getReturnType() != Object.class || emitColumns.getReturnType() != Object.class
                 || emitRows.getReturnType() != Object.class || tileGrid.getReturnType() != void.class)
             throw new NoSuchMethodException("QS grid resource readers");

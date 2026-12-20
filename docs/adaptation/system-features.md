@@ -14,7 +14,7 @@
 | [IconLayerModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconLayerModule.java>) | 已知 Launcher 主进程；图标素材、系统主题上报、抽屉绑定与可选原生动画素材 |
 | [SystemIconModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/SystemIconModule.java>) | SystemUI 主进程；通知标识图标和原生 splash |
 | [SettingsIconModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/SettingsIconModule.java>) | 系统设置主进程；本用户应用底图适配，后续原生阴影与徽标不变 |
-| [NavbarModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarModule.java>) | SystemUI／已知 Launcher 主进程；仅原生导航 owner 接入，无普通应用或 server 导航 Hook |
+| [NavbarModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/navbar/NavbarModule.java>) | SystemUI、已知 Launcher 主进程与 system_server；分别连接原生导航、任务栏及输入法导航标志 |
 
 入口不是功能隔离单元，不能因名称带小窗便整段删除。正式产品仅 full；旧独立包兼容见[退役边界](<standalone-window.md>)。
 

@@ -3,17 +3,22 @@
   "source_root": "../域外源码库/LineageOS-24.0",
   "manifest": {
     "repository": "https://github.com/LineageOS/android.git",
-    "commit": "913c6baa35ffa32be9ae33368cac69dbec6ead4b",
+    "commit": "8f999e214b9134cad51f34ff78ac62cb9c1db8a1",
     "branch": "lineage-24.0"
   },
   "frameworks_base": {
     "repository": "https://github.com/LineageOS/android_frameworks_base.git",
-    "commit": "5c6d4b35dc4a65cae62391fab5e64386738e6692",
+    "commit": "a13cf5bff16adc794aabde96c1855f2851fcbd4f",
     "branch": "lineage-24.0"
   },
   "frameworks_native": {
     "repository": "https://github.com/LineageOS/android_frameworks_native.git",
-    "commit": "46018f54b42489de960c62c3db9de131abce43ea",
+    "commit": "2366c0f273df2d37a667e96c1c267d3459bf4568",
+    "branch": "lineage-24.0"
+  },
+  "frameworks_av": {
+    "repository": "https://github.com/LineageOS/android_frameworks_av.git",
+    "commit": "a4cbc7eac824fcf845a8115d23b76807e94fa8d3",
     "branch": "lineage-24.0"
   },
   "frameworks_libs_systemui": {
@@ -23,7 +28,7 @@
   },
   "launcher3": {
     "repository": "https://github.com/LineageOS/android_packages_apps_Launcher3.git",
-    "commit": "fd5398ae59ca898b7907a376df4bd293692ad0fe",
+    "commit": "e8af433fa8f0dcfeb01d304e827dd3f5d990d5d1",
     "branch": "lineage-24.0"
   },
   "telecomm": {
@@ -38,17 +43,27 @@
   },
   "telephony_app": {
     "repository": "https://github.com/LineageOS/android_packages_services_Telephony.git",
-    "commit": "2d0e6fb0059b8c1cab748f6f04453c9955a14fe3",
+    "commit": "ba9e999ccc7b9d710ec8e887d201688e99521684",
     "branch": "lineage-24.0"
   },
   "themepicker": {
     "repository": "https://github.com/LineageOS/android_packages_apps_ThemePicker.git",
-    "commit": "d5a70ebd9cd04dd9e5a98a74efab4bea319248d9",
+    "commit": "afd0e5ef52479895422d24b9a45fb113e470f19e",
     "branch": "lineage-24.0"
   },
   "wallpaperpicker2": {
     "repository": "https://github.com/LineageOS/android_packages_apps_WallpaperPicker2.git",
-    "commit": "faf11f2e8e1e36b07e3163831d34190ab7187265",
+    "commit": "a25b1566e456a6839d05657625af78a760812626",
+    "branch": "lineage-24.0"
+  },
+  "settings": {
+    "repository": "https://github.com/LineageOS/android_packages_apps_Settings.git",
+    "commit": "3e01adbaf64049d4a67ee492739eed8257da0565",
+    "branch": "lineage-24.0"
+  },
+  "lineage_sdk": {
+    "repository": "https://github.com/LineageOS/android_lineage-sdk.git",
+    "commit": "68ee4b71803d1d9174604ac2ecd58dd73a6d5457",
     "branch": "lineage-24.0"
   }
 }

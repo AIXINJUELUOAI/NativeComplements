@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +83,8 @@ def repo_head(key: str) -> str:
         "telephony_app": "packages_services_Telephony",
         "themepicker": "packages_apps_ThemePicker",
         "wallpaperpicker2": "packages_apps_WallpaperPicker2",
+        "settings": "packages_apps_Settings",
+        "lineage_sdk": "lineage-sdk",
     }.get(key, key))
 
 
@@ -93,19 +96,29 @@ def main() -> None:
     manifest_file = MANIFEST / "default.xml"
     if not manifest_file.is_file():
         fail("missing official LineageOS manifest checkout")
-    manifest = manifest_file.read_text(encoding="utf-8")
-    if 'revision="refs/heads/lineage-24.0"' not in manifest:
+    manifest = ET.parse(manifest_file).getroot()
+    default = manifest.find("default")
+    aosp = manifest.find("./remote[@name='aosp']")
+    if default is None or default.get("revision") != "refs/heads/lineage-24.0":
         fail("manifest is not pinned to lineage-24.0")
-    if 'path="packages/apps/Launcher3"' not in manifest:
-        fail("manifest does not contain Launcher3")
-    if 'path="packages/services/Telecomm"' not in manifest:
-        fail("manifest does not contain Telecomm")
-    if 'path="packages/apps/WallpaperPicker2"' not in manifest:
-        fail("manifest does not contain WallpaperPicker2")
+    if aosp is None or aosp.get("revision") != "refs/tags/android-17.0.0_r1":
+        fail("unexpected AOSP baseline for lineage-24.0")
+    projects = list(manifest.findall("project"))
+    for include in manifest.findall("include"):
+        projects.extend(ET.parse(MANIFEST / include.attrib["name"]).getroot().findall("project"))
+    selected = {project.attrib["name"]: project for project in projects}
     for key, expected in data.items():
         if key in {"distribution", "source_root"}:
             continue
         if isinstance(expected, dict):
+            if key != "manifest":
+                repository = expected["repository"].removeprefix("https://github.com/").removesuffix(".git")
+                project = selected.get(repository)
+                if project is None or project.get("remote", default.get("remote")) != "github":
+                    fail(f"{key} is not selected by the official manifest")
+                revision = project.get("revision", default.get("revision"))
+                if revision not in {expected["branch"], "refs/heads/" + expected["branch"]}:
+                    fail(f"{key} revision differs from the manifest: {revision}")
             actual = repo_head(key)
             if not actual:
                 fail(f"missing local checkout for {key}")
@@ -284,6 +297,37 @@ def main() -> None:
         r"val legacyUseSplitShade: Flow<Boolean>", "LOS shade getter flow")
     has(f"{ui}/common/ui/data/repository/ConfigurationRepository.kt",
         r"override val onConfigurationChange: Flow<Unit>", "LOS config change flow")
+    for reader in ("QSColumnsRepository", "QuickQuickSettingsRowRepository"):
+        has(f"{ui}/qs/panels/data/repository/{reader}.kt",
+            r"constructor\(\s*@ShadeDisplayAware private val resources: Resources,\s*"
+            r"@ShadeDisplayAware configurationRepository: ConfigurationRepository,",
+            f"LOS {reader} interface constructor")
+    for layout in ("QuickQuickSettingsLayout", "QuickSettingsLayout"):
+        has(f"{ui}/qs/composefragment/QSFragmentCompose.kt",
+            rf"fun {layout}\(\s*brightness: @Composable \(\) -> Unit,\s*tiles: @Composable \(\) -> Unit,"
+            r"\s*media: @Composable \(\) -> Unit,\s*mediaInRow: Boolean,",
+            f"LOS {layout} three native slots")
+    has(f"{ui}/qs/composefragment/QSFragmentCompose.kt",
+        r"private fun rememberQsBrightnessSettings\(\): QsBrightnessSettings.*"
+        r"private data class QsBrightnessSettings\(\s*val sliderAtTop: Boolean,\s*val showSlider: Int,",
+        "LOS Compose brightness slot settings")
+    ime = "frameworks_base/services/core/java/com/android/server/inputmethod"
+    has(f"{ime}/InputMethodManagerService.java",
+        r"private int getInputMethodNavButtonFlagsLocked\(@NonNull UserData userData\)",
+        "LOS IME navigation owner")
+    has(f"{ime}/InputMethodManagerService.java",
+        r"curIme\.onNavButtonFlagsChanged\(getInputMethodNavButtonFlagsLocked\(userData\)\)",
+        "LOS IME navigation flags refresh")
+    has(f"{ui}/navigationbar/NavigationModeController.java",
+        r"Secure\.NAVIGATION_MODE,\s*String\.valueOf\(mode\)", "LOS real IME navigation mode")
+    compose = "frameworks_base/packages/SystemUI/compose"
+    has(f"{compose}/core/src/com/android/compose/PlatformSlider.kt",
+        r"object PlatformSliderDefaults\s*\{.*fun defaultPlatformSliderColors\(\): PlatformSliderColors",
+        "LOS Compose platform color factory owner")
+    has(f"{compose}/features/src/com/android/systemui/volume/panel/component/volume/ui/composable/VolumeSlider.kt",
+        r"fun VolumeSlider\(\s*state: SliderState,.*showLabel: Boolean = true,\s*"
+        r"dimensions: VolumeSliderDimensions = VolumeSliderDimensions\.Defaults,\s*materialSliderColors: SliderColors",
+        "LOS volume slider source defaults")
 
     # Launcher taskbar and quickstep shapes used by the optional immersive/cover paths.
     has("Launcher3/quickstep/src/com/android/launcher3/taskbar/TaskbarInsetsController.kt",
@@ -350,9 +394,11 @@ def main() -> None:
             rf"public int logical{dimension};", f"LOS raw logical {dimension.lower()}")
     has("Launcher3/quickstep/src/com/android/quickstep/RecentsAnimationDeviceState.java",
         r"public NavBarPosition getNavBarPosition\(\)", "LOS native navigation axis")
-    for edge in ("Left", "Right"):
-        has("Launcher3/quickstep/src/com/android/quickstep/util/NavBarPosition.java",
-            rf"public (?:final )?boolean is{edge}Edge\(\)", f"LOS {edge.lower()} navigation edge")
+    for edge, rotation in (("Left", 270), ("Right", 90)):
+        has("Launcher3/quickstep/src/com/android/quickstep/util/NavBarPosition.kt",
+            rf"val is{edge}Edge: Boolean\s+get\(\) = mode != NO_BUTTON && "
+            rf"displayRotation == Surface\.ROTATION_{rotation} && !isLargeScreen",
+            f"LOS boolean JVM getter is{edge}Edge")
     has("Launcher3/quickstep/src/com/android/quickstep/LauncherSwipeHandlerV2.java",
         r"private View findWorkspaceView\(List<IBinder> launchCookies, TaskView sourceTaskView\)",
         "LOS swipe workspace view")

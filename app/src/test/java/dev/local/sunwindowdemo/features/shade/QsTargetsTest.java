@@ -19,6 +19,11 @@ public class QsTargetsTest {
         assertFalse(QsLayoutPolicy.nativeSlots(false, 0, 1));
         assertFalse(QsLayoutPolicy.compactBrightness(1, false));
         assertFalse(QsLayoutPolicy.bottom(1, 2));
+        assertFalse(QsLayoutPolicy.slotBrightness(0, true, 1));
+        assertTrue(QsLayoutPolicy.slotBrightness(0, true, 2));
+        assertTrue(QsLayoutPolicy.slotBrightness(0, false, 1));
+        assertTrue(QsLayoutPolicy.slotBrightness(1, true, 0));
+        assertFalse(QsLayoutPolicy.slotBrightness(2, false, 2));
         long original = (2L << 32) | Float.floatToIntBits(10f);
         assertEquals((2L << 32) | Float.floatToIntBits(12f), QsLayoutPolicy.labelSize(original, 120));
         assertEquals(7L, QsLayoutPolicy.labelSize(7L, 120));
