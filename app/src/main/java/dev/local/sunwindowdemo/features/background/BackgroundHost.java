@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -14,8 +15,6 @@ import android.os.SystemClock;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import dev.local.sunwindowdemo.features.background.BackgroundStore.WakeLockRule;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
@@ -28,6 +27,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundPolicy.*;
+import dev.local.sunwindowdemo.background.runtime.ProtectionPool;
+import dev.local.sunwindowdemo.contracts.BackgroundProtection;
 
 /** Owns immutable host snapshots. Package, audio and configuration queries stay off AM/WM locks. */
 public final class BackgroundHost {
@@ -38,6 +39,8 @@ public final class BackgroundHost {
     private static volatile BackgroundHost live;
     private volatile Snapshot state = EMPTY;
     private volatile Set<Integer> visibleWindows = Set.of();
+    private final ProtectionPool claims = new ProtectionPool(this::publishWindows,
+            this::parking, this::protectedUid);
     private volatile Set<Integer> playback = Set.of();
     private volatile Set<Integer> gps = Set.of();
     private final Map<Integer, Integer> uidStates = new ConcurrentHashMap<>();
@@ -70,58 +73,92 @@ public final class BackgroundHost {
         this.log = log;
         HandlerThread thread = new HandlerThread("NativeComplements-Background", android.os.Process.THREAD_PRIORITY_BACKGROUND);
         thread.start();
-        worker = new Handler(thread.getLooper());
+        try { worker = new Handler(thread.getLooper()); }
+        catch (RuntimeException | LinkageError failure) { thread.quit(); throw failure; }
     }
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> log) {
         BackgroundHost host = new BackgroundHost(log);
+        // Every policy needs the AM context. Do not install observers or publish a host
+        // when the only connection point is absent.
+        if (!host.installConnection(module, loader)) {
+            host.worker.getLooper().quit();
+            return;
+        }
         live = host;
         host.installUidState(module, loader);
         host.installVisibleActivities(module, loader);
         try { host.wakeLockAccess = BackgroundWakeLockAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("WAKE_LOCK", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("WAKE_LOCK", failure); }
         try { BackgroundBootAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("AUTOSTART_BOOT", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("AUTOSTART_BOOT", failure); }
         try { BackgroundStartAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("AUTOSTART_PROCESS", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("AUTOSTART_PROCESS", failure); }
         try { BackgroundBindAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH", failure); }
-        host.installConnection(module, loader);
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH", failure); }
         BackgroundProcessAccess.install(module, loader, host, log);
         try { BackgroundProviderAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
         BackgroundGpsAccess.install(module, loader, host, log);
     }
 
-    public static void visibleWindows(int... owners) {
-        BackgroundHost host = live;
-        if (host == null) return;
-        Set<Integer> next = new HashSet<>();
-        for (int uid : owners) if (uid >= 10000 && uid < 100000) next.add(uid);
-        Set<Integer> previous = host.visibleWindows;
+    public static BackgroundProtection windowProtection() {
+        // Access keys are local to a single system_server. A failed backend may be replaced.
+        return new BackgroundProtection() {
+            private BackgroundHost owner;
+            private BackgroundProtection lease;
+            private volatile boolean closed;
+            @Override public Eligibility parking(int uid) {
+                BackgroundHost host = live;
+                return closed || host == null ? Eligibility.UNKNOWN : host.parking(uid);
+            }
+            @Override public boolean protectsFromCleanup(int uid) {
+                BackgroundHost host = live;
+                return !closed && host != null && host.protectedUid(uid);
+            }
+            @Override public synchronized void replace(Set<Integer> uids) {
+                if (closed) return;
+                BackgroundHost host = live;
+                if (owner != host) {
+                    if (lease != null) lease.close();
+                    owner = host;
+                    lease = host == null ? null : host.claims.acquire();
+                }
+                if (lease != null) lease.replace(uids);
+            }
+            @Override public synchronized void close() {
+                closed = true;
+                if (lease != null) lease.close();
+                owner = null;
+                lease = null;
+            }
+        };
+    }
+
+    private void publishWindows(Set<Integer> next) {
+        Set<Integer> previous = visibleWindows;
         if (previous.equals(next)) return;
-        host.visibleWindows = Set.copyOf(next);
-        for (int uid : previous) if (!host.visibleWindows.contains(uid)) host.recordForegroundChange(uid);
-        for (int uid : host.visibleWindows) if (!previous.contains(uid)) host.recordForegroundChange(uid);
-        if (host.enabled()) host.protectionChanged();
+        visibleWindows = next;
+        for (int uid : previous) if (!next.contains(uid)) recordForegroundChange(uid);
+        for (int uid : next) if (!previous.contains(uid)) recordForegroundChange(uid);
+        if (enabled()) protectionChanged();
     }
 
-    public static boolean canParkHiddenWindow(int uid) {
-        BackgroundHost host = live;
-        return host != null && host.strictSignalsReady() && host.playbackReady && host.gpsReady
-            && host.enabled() && host.state.apps.containsKey(uid)
-            && !host.playback.contains(uid) && !host.gps.contains(uid);
+    private BackgroundProtection.Eligibility parking(int uid) {
+        if (!strictSignalsReady() || !playbackReady || !gpsReady) return BackgroundProtection.Eligibility.UNKNOWN;
+        Snapshot snapshot = state;
+        return snapshot.settings.enabled() && snapshot.apps.containsKey(uid) && !playback.contains(uid) && !gps.contains(uid)
+                ? BackgroundProtection.Eligibility.ALLOWED : BackgroundProtection.Eligibility.DENIED;
     }
 
-    public static boolean protectsFromCleanup(int uid) {
-        BackgroundHost host = live;
-        if (host == null) return false;
-        String pkg = host.state.apps.get(uid);
-        return host.foreground(uid) || host.gps.contains(uid) || host.playback.contains(uid)
-            || host.enabled() && pkg != null && host.state.settings.rule(pkg).keepActive();
+    private boolean protectedUid(int uid) {
+        Snapshot snapshot = state;
+        String pkg = snapshot.apps.get(uid);
+        return foreground(uid) || gps.contains(uid) || playback.contains(uid)
+            || snapshot.settings.enabled() && pkg != null && snapshot.settings.rule(pkg).keepActive();
     }
 
-    private void installConnection(XposedModule module, ClassLoader loader) {
+    private boolean installConnection(Hooks module, ClassLoader loader) {
         try {
             Class<?> am = target(loader, "am.ActivityManagerService");
             Method ready = method(am, "systemReady", void.class, Runnable.class, type(loader, "com.android.server.utils.TimingsTraceAndSlog"));
@@ -133,16 +170,20 @@ public final class BackgroundHost {
                 worker.post(() -> connect(service, system));
                 return chain.proceed();
             });
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("CONFIG", failure); }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            unavailable("CONFIG", failure);
+            return false;
+        }
     }
 
-    private void installUidState(XposedModule module, ClassLoader loader) {
-        try {
+    private void installUidState(Hooks module, ClassLoader loader) {
+        try (var group = module.group()) {
             Class<?> mirror = target(loader, "wm.MirrorActiveUids");
             Method active = method(mirror, "onUidActive", void.class, int.class, int.class);
             Method change = method(mirror, "onUidProcStateChanged", void.class, int.class, int.class);
             Method inactive = method(mirror, "onUidInactive", void.class, int.class);
-            XposedInterface.Hooker observe = chain -> {
+            Hooks.Hooker observe = chain -> {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
                 if (uid >= 10000 && uid < 100000) {
@@ -155,9 +196,9 @@ public final class BackgroundHost {
                 }
                 return result;
             };
-            hook(module, active, observe);
-            hook(module, change, observe);
-            hook(module, inactive, chain -> {
+            hook(group, active, observe);
+            hook(group, change, observe);
+            hook(group, inactive, chain -> {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
                 Integer previous = uidStates.remove(uid);
@@ -165,19 +206,20 @@ public final class BackgroundHost {
                 refreshWakeLocks(uid);
                 return result;
             });
+            group.commit();
             uidStateReady = true;
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("UID_STATE", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { unavailable("UID_STATE", failure); }
     }
 
-    private void installVisibleActivities(XposedModule module, ClassLoader loader) {
-        try {
+    private void installVisibleActivities(Hooks module, ClassLoader loader) {
+        try (var group = module.group()) {
             Class<?> tracker = target(loader, "wm.VisibleActivityProcessTracker");
             Class<?> process = target(loader, "wm.WindowProcessController");
             Method visible = method(tracker, "onAnyActivityVisible", void.class, process);
             Method invisible = method(tracker, "onAllActivitiesInvisible", void.class, process);
             Method removed = method(tracker, "removeProcess", target(loader, "wm.VisibleActivityProcessTracker$CpuTimeRecord"), process);
             Field uid = field(process, "mUid", int.class);
-            hook(module, visible, chain -> {
+            hook(group, visible, chain -> {
                 Object result = chain.proceed();
                 Object windowProcess = chain.getArg(0);
                 int owner = uid.getInt(windowProcess);
@@ -185,22 +227,23 @@ public final class BackgroundHost {
                         && recordForegroundChange(owner)) protectionChanged();
                 return result;
             });
-            XposedInterface.Hooker clear = chain -> {
+            Hooks.Hooker clear = chain -> {
                 Object result = chain.proceed();
                 Integer owner = nativeVisible.remove(chain.getArg(0));
                 if (owner != null && recordForegroundChange(owner)) protectionChanged();
                 return result;
             };
-            hook(module, invisible, clear);
-            hook(module, removed, clear);
+            hook(group, invisible, clear);
+            hook(group, removed, clear);
+            group.commit();
             visibilityReady = true;
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("VISIBILITY", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { unavailable("VISIBILITY", failure); }
     }
 
     private void connect(Object service, Context system) {
         if (context != null) return;
         ContentObserver observer = new ContentObserver(worker) {
-            @Override public void onChange(boolean selfChange) { reload(); }
+            @Override public void onChange(boolean selfChange) { requestReload(); }
         };
         try {
             config = HostSnapshot.open(system, "background_management");
@@ -210,7 +253,7 @@ public final class BackgroundHost {
             filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
             filter.addDataScheme("package");
             system.registerReceiver(new BroadcastReceiver() {
-                @Override public void onReceive(Context context, Intent intent) { reload(); }
+                @Override public void onReceive(Context context, Intent intent) { requestReload(); }
             }, filter, null, worker, Context.RECEIVER_NOT_EXPORTED);
         } catch (RuntimeException failure) {
             try { system.getContentResolver().unregisterContentObserver(observer); } catch (RuntimeException ignored) {}
@@ -233,6 +276,11 @@ public final class BackgroundHost {
             playbackAccess = new BackgroundPlaybackAccess(this);
             playbackAccess.connect(system);
         } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("PLAYBACK", failure); }
+    }
+
+    private void requestReload() {
+        worker.removeCallbacks(reload);
+        worker.post(reload);
     }
 
     private void reload() {
@@ -346,12 +394,7 @@ public final class BackgroundHost {
         Snapshot current = state;
         String pkg = current.apps.get(uid);
         if (pkg == null || !playbackReady || !strictSignalsReady() || foreground(uid)) return false;
-        if (current.wakeLocks.containsKey(uid)) return true;
-        if (!current.settings.enabled()) return false;
-        AppRule rule = current.settings.rule(pkg);
-        return rule.playbackProtected()
-            && (rule.batch() == Action.FREEZE || rule.actions().containsValue(Action.FREEZE)
-                || (rule.batch() == null && rule.mode() != Mode.ALLOW));
+        return reviewPlayback(current.settings, pkg, current.wakeLocks.containsKey(uid));
     }
 
     private boolean recordForegroundChange(int uid) { return recordWorkChange(uid, true); }
@@ -447,23 +490,12 @@ public final class BackgroundHost {
         if (!configLive || !current.settings.managesAutostart() || !strictSignalsReady()
                 || !playbackReady || !gpsReady || source == null || !managed(current, target)) return "ALLOWED_NATIVE";
         AppRule targetRule = current.settings.rule(target.packageName), sourceRule = current.settings.rule(source);
-        if (targetRule.autostart() || targetRule.keepActive() || targetRule.mode() == Mode.ALLOW
-                || sourceRule.keepActive() || sourceRule.mode() == Mode.ALLOW
+        if (targetRule.autostart() || exemptAssociation(sourceRule, targetRule)
                 || foreground(target.uid) || working(target.uid, targetRule)
                 || working(sourceUid, sourceRule)) return "ALLOWED_NATIVE";
         long now = SystemClock.uptimeMillis(), targetChanged = foregroundChange(target.uid);
-        if (targetChanged > now || targetChanged != 0 && now - targetChanged < 10_000) return "ALLOWED_NATIVE";
-        boolean visible = foreground(sourceUid), self = sourceUid == target.uid;
-        if ("ACCOUNT_ADD".equals(route) && visible) return "ALLOWED_ACCOUNT_VISIBLE";
-        if (!BackgroundAccountPolicy.restrictable(route, expectsUi, visible, self)) return "ALLOWED_NATIVE";
-        // Cross-app feature probes do not launch UI. Honor the target's autostart exemption
-        // for both cold and already-running targets; account chooser/login routes stay native.
-        if (!self && "ACCOUNT_FEATURES".equals(route)) return "BLOCKED_OFF";
-        long changed = foregroundChange(sourceUid);
-        if (changed > now || changed != 0 && now - changed < 10_000) return "ALLOWED_NATIVE";
-        if ("ACCOUNT_ADD".equals(route)) return "BLOCKED_OFF";
-        return accountPolicy.exhausted(sourceUid, target.uid, route, Math.max(changed, targetChanged), now)
-            ? "BLOCKED_ACCOUNT_RATE" : "ALLOWED_NATIVE";
+        return accountPolicy.decide(sourceUid, target.uid, route, foreground(sourceUid),
+            foregroundChange(sourceUid), targetChanged, now).name();
     }
 
     boolean systemAutostartReady() { return configLive && state.settings.managesAutostart(); }
@@ -482,10 +514,9 @@ public final class BackgroundHost {
                 || playback.contains(source.uid) || gps.contains(source.uid)
                 || playback.contains(target.uid) || gps.contains(target.uid)) return false;
         AppRule sourceRule = current.settings.rule(source.packageName), targetRule = current.settings.rule(target.packageName);
-        if (sourceRule.keepActive() || targetRule.keepActive()
-                || sourceRule.mode() == Mode.ALLOW || targetRule.mode() == Mode.ALLOW) return false;
+        if (exemptAssociation(sourceRule, targetRule)) return false;
         long changed = foregroundChange(source.uid);
-        return changed == 0 || SystemClock.uptimeMillis() - changed >= 10_000;
+        return changed == 0 || !recent(changed, SystemClock.uptimeMillis());
     }
 
     boolean blocksColdStart(ApplicationInfo source, ApplicationInfo target) {
@@ -589,7 +620,7 @@ public final class BackgroundHost {
         return field;
     }
 
-    static XposedInterface.HookHandle hook(XposedModule module, Method method, XposedInterface.Hooker hooker) {
-        return module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(hooker);
+    static Hooks.HookHandle hook(Hooks module, Method method, Hooks.Hooker hooker) {
+        return module.hook(method).intercept(hooker);
     }
 }

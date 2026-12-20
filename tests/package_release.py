@@ -9,6 +9,9 @@ import zipfile
 from verify_r8_host_names import check as check_r8
 import verify_signal_target as dex
 
+if not __debug__:
+    raise RuntimeError("Release verification requires assertions")
+
 ROOT = Path(__file__).resolve().parents[1]
 CERTIFICATE = "28bbc4a8959e73a9282f94d33b6d51c6f730d4973c4a37c290d70f8274583104"
 SCOPE = ROOT / "app/src/main/resources/META-INF/xposed/scope.list"
@@ -51,9 +54,23 @@ def main():
     aapt2 = tools / ("aapt2.exe" if windows else "aapt2")
     subprocess.run([str(gradlew), "--no-daemon", "--console=plain",
                     ":app:assembleFullRelease"], cwd=ROOT, env=env, check=True)
-    package = "dev.nativecomplements.module"
     apk = ROOT / "app/build/outputs/apk/full/release/app-full-release.apk"
     mapping = ROOT / "app/build/outputs/mapping/fullRelease/mapping.txt"
+    badging = check_contents(apk, mapping, aapt2, version, code)
+    signature = run(java, "-jar", tools / "lib/apksigner.jar", "verify", "--print-certs", apk)
+    assert re.search(r"certificate SHA-256 digest: (\w+)", signature)[1] == CERTIFICATE
+    # Copy only after all identity, signature, runtime and product checks pass.
+    target = ROOT / f"deliverables/NativeComplements-{version}.apk"
+    target.parent.mkdir(exist_ok=True); shutil.copyfile(apk, target)
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
+    print(badging); print(f"APK={target}"); print(f"SHA256={digest}")
+    print("Original certificate, main identity, static scopes, entries, integrated window runtime, Alive removal and retirement boundaries verified; device effects unverified")
+
+
+def check_contents(apk, mapping, aapt2, version, code):
+    """Inspect an R8 build without publishing it. Only main() verifies the release certificate."""
+    package = "dev.nativecomplements.module"
     assert mapping.exists(), "R8 mapping missing"
     mapping_text = mapping.read_text(encoding="utf-8")
     assert "# compiler: R8" in mapping_text, "R8 mapping missing"
@@ -81,7 +98,13 @@ def main():
         required_types |= {"Ldev/local/sunwindowdemo/features/shade/" + name + ";" for name in (
             "LockscreenFingerprintLayers", "BiometricPromptFingerprintBackground", "NativeQsSliders", "NativeQsGridHost", "OutdoorRefreshModule", "QsMediaVolumeTile")}
         required_types |= {"Ldev/local/sunwindowdemo/" + name + ";" for name in ("GameModeHost", "GameCornerOverlay", "SuggestionEnvironment", "SuggestionInput")}
-        required_types |= {"Ldev/local/sunwindowdemo/features/gamemode/" + name + ";" for name in ("GameModeStore", "GameCornerGeometry", "GameHandleGeometry", "GameHandlePositionSettingsKt")}
+        required_types |= {"Ldev/local/sunwindowdemo/features/gamemode/" + name + ";" for name in ("GameModeStore", "GameHandleGeometry", "GameHandlePositionSettingsKt")}
+        required_types |= {"Ldev/local/sunwindowdemo/" + name + ";" for name in (
+            "feature/runtime/GameCornerGeometry", "feature/runtime/GameSelections", "features/darkaod/DarkAodRuntime",
+            "audio/runtime/PlayerGain", "background/runtime/ProtectionPool", "window/runtime/WindowCommands",
+            "WindowSettings", "window/runtime/WindowRouting", "foundation/CoalescedRead", "foundation/LatestOperation",
+            "features/diagnostics/DiagnosticsEvents",
+            "hook/bridge/HookModule", "hook/bridge/LibXposedHooks")}
         required_types |= {"Ldev/local/sunwindowdemo/features/edgetouch/" + name + ";" for name in ("EdgeInputFilter", "EdgeInputPolicy", "GameCornerAccess")}
         required_types |= {"Ldev/local/sunwindowdemo/features/smsblocking/" + name + ";" for name in (
             "SmsBlockingModule", "SmsBlockingProvider", "SmsBlockingStore", "SmsBlockingRules")}
@@ -103,8 +126,6 @@ def main():
         assert found == required_types, "Integrated corner/admission runtime missing after R8: " + str(required_types - found)
         assert any(b'dev.local.sunwindowdemo.core.WindowBackendEligibility' in archive.read(name)
                    for name in names if name.endswith('.dex')), "Preserve own eligibility marker for old installations"
-    signature = run(java, "-jar", tools / "lib/apksigner.jar", "verify", "--print-certs", apk)
-    assert re.search(r"certificate SHA-256 digest: (\w+)", signature)[1] == CERTIFICATE
     badging = run(aapt2, "dump", "badging", apk).splitlines()[0]
     for expected in (f"name='{package}'", f"versionCode='{code}'", f"versionName='{version}'"):
         assert expected in badging, badging
@@ -138,13 +159,7 @@ def main():
     assert "xml/alive_wallpaper" not in resources and "xml/alive_ambient_wallpaper" not in resources and "drawable/ic_alive" not in resources, "Removed Alive resource in APK"
     assert "xml/window_accessibility_service" not in resources
     assert "WindowShortcutActivity" not in manifest and "android.app.shortcuts" not in manifest, "Retired shortcut must remain absent"
-    # Copy only after all identity, signature, runtime and product checks pass.
-    target = ROOT / f"deliverables/NativeComplements-{version}.apk"
-    target.parent.mkdir(exist_ok=True); shutil.copyfile(apk, target)
-    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-    assert hashlib.sha256(target.read_bytes()).hexdigest() == digest
-    print(badging); print(f"APK={target}"); print(f"SHA256={digest}")
-    print("Original certificate, main identity, static scopes, entries, integrated window runtime, Alive removal and retirement boundaries verified; device effects unverified")
+    return badging
 
 
 if __name__ == "__main__":

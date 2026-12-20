@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.location.LocationRequest;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -12,9 +13,9 @@ import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 final class BackgroundGpsAccess {
     private BackgroundGpsAccess() {}
 
-    static void install(io.github.libxposed.api.XposedModule module, ClassLoader loader,
+    static void install(Hooks module, ClassLoader loader,
                         BackgroundHost host, java.util.function.Consumer<String> log) {
-        try {
+        try (var group = module.group()) {
             Class<?> manager = target(loader, "location.provider.LocationProviderManager");
             Class<?> registration = target(loader, "location.provider.LocationProviderManager$Registration");
             Class<?> identity = type(loader, "android.location.util.identity.CallerIdentity");
@@ -26,7 +27,7 @@ final class BackgroundGpsAccess {
             Method active = method(registration, "onActive", void.class);
             Method inactive = method(registration, "onInactive", void.class);
             Map<Object, Integer> registrations = new WeakHashMap<>();
-            hook(module, active, chain -> {
+            hook(group, active, chain -> {
                 Object result = chain.proceed();
                 Object entry = chain.getThisObject();
                 String name = (String) provider.invoke(owner.get(entry));
@@ -41,7 +42,7 @@ final class BackgroundGpsAccess {
                 }
                 return result;
             });
-            hook(module, inactive, chain -> {
+            hook(group, inactive, chain -> {
                 Object result = chain.proceed();
                 Object entry = chain.getThisObject();
                 host.worker.post(() -> {
@@ -49,8 +50,9 @@ final class BackgroundGpsAccess {
                 });
                 return result;
             });
+            group.commit();
             host.gpsReady();
             log.accept("BACKGROUND_GPS_READY");
-        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("GPS", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("GPS", failure); }
     }
 }

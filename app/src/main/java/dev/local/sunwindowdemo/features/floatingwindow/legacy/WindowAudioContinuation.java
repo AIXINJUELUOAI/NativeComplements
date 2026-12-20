@@ -1,10 +1,10 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.AppOpsManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.function.Consumer;
@@ -31,7 +31,7 @@ final class WindowAudioContinuation {
     private final Runnable expiry=this::expire;
     WindowAudioContinuation(FrameworkAccess access,Consumer<String> log){this.access=access;this.log=log;}
 
-    static WindowAudioContinuation install(XposedModule module,FrameworkAccess access,List<XposedInterface.HookHandle> handles,Consumer<String> log){
+    static WindowAudioContinuation install(Hooks module,FrameworkAccess access,List<Hooks.HookHandle> handles,Consumer<String> log){
         WindowAudioContinuation bridge=new WindowAudioContinuation(access,log);
         try{
             Class<?> ops=AppOpsManager.class;
@@ -59,11 +59,11 @@ final class WindowAudioContinuation {
             return null;
         }
     }
-    boolean installEvaluation(XposedModule module,Method eval,List<Method> deopts,List<XposedInterface.HookHandle> handles){
-        List<XposedInterface.HookHandle> local=new ArrayList<>();
+    boolean installEvaluation(Hooks module,Method eval,List<Method> deopts,List<Hooks.HookHandle> handles){
+        List<Hooks.HookHandle> local=new ArrayList<>();
         try{
             for(Method method:deopts)if(!module.deoptimize(method))throw new IllegalStateException("audio evaluation deopt");
-            local.add(module.hook(eval).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            local.add(module.hook(eval).intercept(chain->{
                 Object result=chain.proceed(); // Exactly once; native Throwable/result identity is not diagnostic recovery.
                 try{
                     int nativeMode=(Integer)result;
@@ -75,7 +75,7 @@ final class WindowAudioContinuation {
         }catch(Throwable error){
             disabled=true;
             try{handles.removeAll(local);}catch(Throwable ignored){}
-            for(XposedInterface.HookHandle handle:local)try{handle.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(local);
             try{log.accept("EDGE_AUDIO_UNAVAILABLE "+error.getClass().getSimpleName());}catch(Throwable ignored){}
             return false;
         }

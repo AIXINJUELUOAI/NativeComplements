@@ -10,7 +10,15 @@ final class ShortcutTarget {
     final Drawable icon;
     final boolean quick;
     private ShortcutTarget(AppCatalog.App app){pkg=app.pkg;label=app.label;section=app.section;icon=app.icon;quick=false;action=null;}
-    private ShortcutTarget(Context c,QuickActionCatalog.Action value){pkg="";label=value.label();section="#";icon=QuickActionCatalog.icon(c,value);quick=true;action=value.id();}
+    private ShortcutTarget(Context c,QuickActionCatalog.Action value){pkg="";label=value.label();section="#";icon=windowIcon(c,value);quick=true;action=value.id();}
+    private static Drawable windowIcon(Context context,QuickActionCatalog.Action action){
+        PaymentShortcuts.Target payment=PaymentShortcuts.target(action.id());
+        return payment!=null?PaymentShortcuts.icon(context,payment):QuickActionCatalog.icon(context,action);
+    }
+    static List<AppList.QuickEntry> entries(Context context){
+        return QuickActionCatalog.WINDOW_ACTIONS.stream().map(action->
+            new AppList.QuickEntry(action.id(),action.label(),windowIcon(context,action))).toList();
+    }
     String key(){return quick?QuickActionCatalog.key(action):pkg;}
     static ShortcutTarget app(Context c,AppCatalog.App app){return new ShortcutTarget(app);}
     static boolean validKey(String key){return Rules.validPackage(key)||QuickActionCatalog.validKey(key);}

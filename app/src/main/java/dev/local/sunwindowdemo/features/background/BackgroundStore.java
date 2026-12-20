@@ -61,7 +61,7 @@ public final class BackgroundStore {
         return bundle;
     }
 
-    public record WakeLockRule(int delaySeconds, int budgetSeconds, int periodSeconds) {
+    public record WakeLockRule(int delaySeconds, int budgetSeconds, int periodSeconds) implements BackgroundWakeBudget.Rule {
         public WakeLockRule {
             if (delaySeconds < 0 || delaySeconds > 120 || periodSeconds < 30 || periodSeconds > 300
                     || budgetSeconds < 1 || budgetSeconds > 60 || budgetSeconds >= periodSeconds)
@@ -144,13 +144,15 @@ public final class BackgroundStore {
                     ? Action.FREEZE : value(Action.class, stored, null);
                 if (action != null) actions.put(name, action);
             }
-            boolean protectPlayback = !supportsPlaybackOverride(pkg) || row.optBoolean(PROTECT_PLAYBACK, defaultPlaybackProtection(pkg));
+            boolean protectPlayback = !supportsPlaybackOverride(pkg) || row.optBoolean(PROTECT_PLAYBACK,
+                    defaultPlaybackProtection(pkg, dev.local.sunwindowdemo.BuildConfig.DEBUG));
             JSONArray retained = row.optJSONArray(RETAINED_PROCESSES);
             rules.put(pkg, new AppRule(mode, batch, actions, protectPlayback, row.optBoolean(KEEP_ACTIVE),
                 retained == null && row.optBoolean(PROTECT_BACKGROUND), Boolean.TRUE.equals(row.opt(AUTOSTART)),
                 retainedProcesses(retained)));
         }
-        return new Settings(bundle.getBoolean(ENABLED), bundle.getBoolean(AUTOSTART_ENABLED), rules);
+        return new Settings(bundle.getBoolean(ENABLED), bundle.getBoolean(AUTOSTART_ENABLED), rules,
+                dev.local.sunwindowdemo.BuildConfig.DEBUG);
     }
 
     public static void enabled(Context context, boolean value) {

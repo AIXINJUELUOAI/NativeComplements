@@ -1,8 +1,8 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Intent;
 import android.os.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -24,10 +24,10 @@ final class RecentsFilter {
         reload=rv.getDeclaredMethod("reloadIfNeeded");reload.setAccessible(true);
         applied=rv.getDeclaredField("mAppliedTaskListChangeId");applied.setAccessible(true);
     }
-    void install(XposedModule module){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    void install(Hooks module){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
-            hooks.add(module.hook(plan).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(plan).intercept(chain->{
                 List<?> original=(List<?>)chain.getArg(0);
                 views.add(chain.getThisObject());
                 if(hidden.isEmpty()||original==null)return chain.proceed();
@@ -41,7 +41,7 @@ final class RecentsFilter {
             }));
             // Keep the native running-task stub: it anchors recents/home animation identity.
             log.accept("RECENTS_READY hooks=1");
-        }catch(Throwable e){for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}throw e;}
+        }catch(Throwable e){Hooks.rollback(hooks);throw e;}
     }
     void configure(Intent i){
         int[] ids=i.getIntArrayExtra("hiddenTaskIds");Set<Integer> next=new HashSet<>();

@@ -7,16 +7,16 @@ import java.util.UUID;
 
 final class Wire {
     static final String PKG = dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName();
-    static final String COMMAND = PKG + ".COMMAND", RESULT = PKG + ".RESULT";
+    static final String COMMAND = HostProtocol.COMMAND, RESULT = PKG + ".RESULT";
     static final String PERMISSION = PKG + ".CONTROL";
-    static final int PROTOCOL = 16;
+    static final int PROTOCOL = HostProtocol.VERSION;
     static final Binder LEASE = new Binder();
     static final String CHANNEL = PKG + ".frames.v16";
     static final int MESSAGE = IBinder.FIRST_CALL_TRANSACTION;
     static final int PREPARE_BACK=MESSAGE+1,CANCEL_BACK=MESSAGE+2,FINISH_BACK=MESSAGE+3,PREPARE_SWIPE=MESSAGE+4;
     static final int CORNER_BAR_CLAIM=MESSAGE+5;
     private static volatile IBinder endpoint;
-    private static java.util.function.Consumer<Intent> listener;
+    private static volatile java.util.function.Consumer<Intent> listener;
     private static Intent pendingFrame;
     private static boolean framePosted;
     private static final Handler main = new Handler(Looper.getMainLooper());
@@ -28,18 +28,25 @@ final class Wire {
             Intent frame=Intent.CREATOR.createFromParcel(data);data.enforceNoDataAvail();
             if(frame.getIntExtra("protocol",0)!=PROTOCOL)return false;
             synchronized(Wire.class){
+                if(listener==null)return false;
                 pendingFrame=frame;
-                if(!framePosted){framePosted=true;main.post(Wire::deliverFrame);}
+                if(!framePosted){
+                    framePosted=main.post(Wire::deliverFrame);
+                    if(!framePosted){pendingFrame=null;return false;}
+                }
             }
             return true;
         }
     };
     private static void deliverFrame(){
         Intent frame;
-        synchronized(Wire.class){frame=pendingFrame;pendingFrame=null;framePosted=false;}
-        if(listener!=null&&frame!=null)listener.accept(frame);
+        java.util.function.Consumer<Intent> sink;
+        synchronized(Wire.class){frame=pendingFrame;pendingFrame=null;framePosted=false;sink=listener;}
+        if(sink!=null&&frame!=null)sink.accept(frame);
     }
-    static void listen(java.util.function.Consumer<Intent> sink){listener=sink;if(sink==null){endpoint=null;synchronized(Wire.class){pendingFrame=null;}}}
+    static synchronized void listen(java.util.function.Consumer<Intent> sink){
+        if(listener!=sink){pendingFrame=null;endpoint=null;listener=sink;}
+    }
     // Called only after the RESULT sender UID and protocol have been checked.
     static void acceptBackend(Intent i){Bundle b=i.getExtras();if(b!=null)endpoint=b.getBinder("controlChannel");}
     static boolean transmit(IBinder target,Intent i){
@@ -49,14 +56,11 @@ final class Wire {
         catch(RemoteException e){return false;}finally{data.recycle();}
     }
     static String token() { return "sunwindow5:" + UUID.randomUUID(); }
-    // Checked on Binder input/control paths; compile once instead of on every String.matches.
-    private static final java.util.regex.Pattern TOKEN=java.util.regex.Pattern.compile("sunwindow5:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
-    private static final java.util.regex.Pattern PACKAGE=java.util.regex.Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+");
     static boolean validToken(String value) {
-        return value != null && TOKEN.matcher(value).matches();
+        return HostProtocol.validToken(value);
     }
     static boolean allowedPackage(String value) {
-        return value != null && PACKAGE.matcher(value).matches();
+        return dev.local.sunwindowdemo.contracts.PackageNames.platformName(value);
     }
     static void send(Context context, String op, String pkg, int taskId, String token, boolean landscape) {
         Intent i = new Intent(COMMAND).setPackage("android").putExtra("protocol", PROTOCOL)
@@ -103,14 +107,16 @@ final class Wire {
             .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
             .putExtra("wakeStep",wakeStep).putExtra("hideRecents",new Config(context).hideRecents()));
     }
-    static void openNotification(Context context,String pkg,PendingIntent launch,Intent fill,ResultReceiver reply){
+    /** Complete all local validation before entering the broadcast transport. */
+    static Intent notificationRequest(Context context,String pkg,PendingIntent launch,Intent fill,ResultReceiver reply){
         if(!allowedPackage(pkg)||launch==null||!launch.isActivity())throw new IllegalArgumentException("notification activity");
         Intent request=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
             .putExtra("hideRecents",new Config(context).hideRecents()).putExtra("shortcutLaunch",launch)
             .putExtra("shortcutUser",launch.getCreatorUserHandle()).putExtra("openReply",reply).putExtra("notificationLaunch",true);
         if(fill!=null)request.putExtra("launchFillIn",new Intent(fill));
-        sendRequest(context,request);
+        prepareRequest(context,request);
+        return request;
     }
     static void inputDigits(Context context,String digits,int delay,ResultReceiver receiver){
         Intent request=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OTP_INPUT")
@@ -118,20 +124,26 @@ final class Wire {
         sendRequest(context,request);
     }
     private static void sendRequest(Context context,Intent i){
+        prepareRequest(context,i);
+        sendPrepared(context,i);
+    }
+    private static void prepareRequest(Context context,Intent i){
         Config config=new Config(context);
         i.putStringArrayListExtra("windowExcludedPackages",new java.util.ArrayList<>(config.windowExcludedPackages()));
         if(BackBridge.PACKAGE.equals(context.getPackageName())){
-            i.putExtra("hostReady",SystemUiHost.live!=null&&SystemUiHost.live.ready()).putExtra("lastTouch",SystemUiHost.lastTouch)
-                .putExtra("contactPackages",SystemUiHost.live==null?0:SystemUiHost.live.contactPackages())
+            SystemUiHost host=SystemUiHost.live;
+            i.putExtra("hostReady",host!=null&&host.ready()).putExtra("lastTouch",SystemUiHost.lastTouch)
+                .putExtra("contactPackages",host==null?0:host.contactPackages())
                 .putExtra("landscapeShareWindow",config.enabled()&&config.landscapeShareWindow())
                 .putExtra("endOnClose",config.endOnClose()).putExtra("keepEdgeAwake",config.enabled()&&config.keepEdgeAwake())
                 .putExtra("windowDim",config.windowDim()).putExtra("autoMinimizeOnOpen",config.autoMinimizeOnOpen());
-            SystemUiHost host=SystemUiHost.live;
             CornerGesture.Area area=host==null?null:host.cornerBarArea();
             if(area!=null)i.putExtra("cornerBarWidth",area.width()).putExtra("cornerBarHeight",area.height())
                 .putExtra("cornerBarHeat",area.heat());
         }
         Bundle b = new Bundle(); b.putBinder("lease", LEASE); if(listener!=null)b.putBinder("frameChannel",FRAMES); i.putExtras(b);
+    }
+    static void sendPrepared(Context context,Intent i){
         context.sendBroadcast(i, null, BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     static void send(Context c, String op) { send(c, op, PKG, -1, null, false); }

@@ -4,7 +4,7 @@
 
 ## 通话拦截
 
-- [CallBlockingRules](<../../app/src/main/java/dev/local/sunwindowdemo/features/callblocking/CallBlockingRules.java>)保持号码匹配、SIM 规则优先级、陌生人豁免；`Repeats.observe(subscriptionId, number, elapsed)`只持有订阅／规范号码／时间，三分钟、512 键有界内存历史，不接收 Telecom 对象。
+- [CallBlockingRules](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/callblocking/CallBlockingRules.java>)保持号码匹配、SIM 规则优先级、陌生人豁免；`Repeats.observe(subscriptionId, number, elapsed)`只持有订阅／规范号码／时间，三分钟、512 键有界内存历史，不接收 Telecom 对象。
 - [CallBlockingModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/callblocking/CallBlockingModule.java>)在 `CallsManager.onCallFilteringComplete(Call, CallFilteringResult, boolean)`读取原生结果；只在原生允许时评估，沿原调用顺序排除非来电、自管、紧急、ECBM、相关属性、终态、其他用户。实际 `PhoneAccount` 必须具有 SIM 能力，经 registrar 的 subscription 再查槽位，未知／权限失败放行；不轮询猜 SIM、不担任默认电话角色。
 - 同一 Call 重复回调缓存在 Module 的 `WeakHashMap`，保留原 `equals/hashCode` 弱键语义与锁内“查缓存 → 更新纯历史 → 存结果”原子性，不擅自改成引用比较。规则拒绝历史记录仍在原生执行成功返回后去重、异步写入。
 - Telecom 反射签名全部先解析，安装失败卸载已装 Hook；原生拒绝／ignore 结果不改。Builder、Binder identity、PhoneAccount、联系人权限／65 秒缓存、后台 Provider I/O 留适配侧；`finally` 恢复 Binder identity。未知联系人状态仅使陌生规则放行，显式规则仍优先。
@@ -12,7 +12,7 @@
 
 ## 短信拦截
 
-- [SmsBlockingRules](<../../app/src/main/java/dev/local/sunwindowdemo/features/smsblocking/SmsBlockingRules.java>)只接收卡槽、发送方、正文与规则值：号码沿用电话规则的 +86 归一化，字母服务号按大写通配，关键词大小写不敏感、去控制字符，验证码豁免需同时命中标记词与 4–8 位数字。规则不持有 `SmsMessage`／tracker 对象。
+- [SmsBlockingRules](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/smsblocking/SmsBlockingRules.java>)只接收卡槽、发送方、正文与规则值：号码沿用电话规则的 +86 归一化，字母服务号按大写通配，关键词大小写不敏感、去控制字符，验证码豁免需同时命中标记词与 4–8 位数字。规则不持有 `SmsMessage`／tracker 对象。
 - [SmsBlockingModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/smsblocking/SmsBlockingModule.java>)仅在 `com.android.phone` 主进程装配：`processMessagePart` 取事实并写调用线程 `ThreadLocal`，`BlockChecker.getBlockStatus` 读回并返回原生屏蔽状态。执行与清理全部交给原生 `processMessagePart`（永久删 raw 行、不投递广播），模块不写 Telephony 数据库、不接管默认短信应用。拒绝决定只存在于本次调用线程，不按发送方／reference number 跨短信缓存。多段或解码未知时不使用片段正文命中关键词；启用验证码豁免时，正文未知的陌生规则保守放行。记录须关联确切 handler／tracker 的原生永久删除，且实际影响行数大于零；未确认的异步过滤不记为已拦截。
 - 判定路径只做内存规则与一次订阅→槽位查询；Provider、联系人和记录写入都在 worker。Provider 只接受自身、system 与本用户实际系统电话包 UID，电话包解析失败不回退常量 UID，联系人快照仍由持 `READ_CONTACTS` 的模块进程生成（≤4000），缺失／过期只放开陌生规则。`Binder.clearCallingIdentity` 均 `finally` 恢复，异常只记类型与位置，不含号码或正文。
 - 新记录默认保存可查看／复制的正文，无额外开关。[Store](<../../app/src/main/java/dev/local/sunwindowdemo/features/smsblocking/SmsBlockingStore.java>)沿用本用户 DE 私有偏好，最多 200 条，每条正文至多 700 个 UTF-16 代码单元且不截断代理对，带 `body_truncated` 标志；旧记录、解码失败或正文未知显示“未记录到正文”。清空记录同时删除正文；不上传、不进模块结构化日志，不新增 Provider 正文读取 API。
@@ -21,26 +21,28 @@
 
 ## 加速度传感器控制
 
-- [MotionPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/motion/MotionPolicy.java>)承载 UID／PID 前台七秒窗口、到期及 ALLOW/FIRST_SCREEN/ALWAYS 状态；UID 排除／shared UID 最强规则位于 `targets(List<App>, fallback, overrides)`。`App`只含 UID、包名、persistent 值，`Targets`为不可变规则和命令目标映射；排除低 UID、持久系统包、模块、SystemUI 与已知桌面包，保留枚举顺序下最后非 ALLOW 包作为命令目标。
+- [MotionPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/motion/MotionPolicy.java>)承载 UID／PID 前台七秒窗口、到期及 ALLOW/FIRST_SCREEN/ALWAYS 状态；UID 排除／shared UID 最强规则位于 `targets(List<App>, fallback, overrides)`。`App`只含 UID、包名、persistent 值，`Targets`为不可变规则和命令目标映射；排除低 UID、持久系统包、模块、SystemUI 与已知桌面包，保留枚举顺序下最后非 ALLOW 包作为命令目标。
 - [MotionAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/motion/MotionAccess.java>)仍在 `ActivityRecord.setState(State, String)`原执行之后，确认 RESUMED 且 focused 才向 worker 投递 UID／PID／elapsed；PM 包枚举、Package UID 再验证、配置读取与 Hook ABI 属平台。禁用／配置错误释放、已下发命令跟踪及重试、五秒失败重试、到期调度不变。
 - [SensorCommand](<../../app/src/main/java/dev/local/sunwindowdemo/features/motion/SensorCommand.java>)保持 SensorService Binder shellCommand、1500ms 完成等待、结果校验、权限 identity 恢复；不是生成 shell 进程。Provider 权限、设备保护偏好、原 schema 与状态上报不改。
 
 ## 边缘防误触
 
-- [EdgeInputPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeInputPolicy.java>)不再导入 MotionEvent/InputDevice，只接收 stream 键、Action、全部指针 mask、变更指针 bit 和按下时 finger／坐标事实。每指 DOWN 决定整条流；POINTER_UP 先计算本事件 accepted mask 再清抬起位，UP/CANCEL 释放流。区域关闭不截断已经抑制的指针。
+- [EdgeInputPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeInputPolicy.java>)不再导入 MotionEvent/InputDevice，只接收 stream 键、Action、全部指针 mask、变更指针 bit 和按下时 finger／坐标事实。每指 DOWN 决定整条流；POINTER_UP 先计算本事件 accepted mask 再清抬起位，UP/CANCEL 释放流。区域关闭不截断已经抑制的指针。
 - [EdgeInputFilter](<../../app/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeInputFilter.java>)保留原生事实采样及 source／display 短路：非默认显示器或非 touchscreen 直接返回全部指针，不触碰纯状态；仅 DOWN/POINTER_DOWN 读取 tool，只有 finger 才取坐标。设备与显示器组成原 stream 键，不模拟事件。
 - 精确 ABI 仍为 InputManagerService `start`／`setInputFilter(IInputFilter)`／`filterInputEvent(InputEvent,int)`，原 native `setInputFilterEnabled`／`injectInputEvent` 与 MotionEvent.split。全收保留原 proceed；全拒回收原事件；部分通过沿现有 accessibility filter 或按 FILTERED flags 原生重注入，原锁、回收及失败永久旁路顺序不改。安装失败卸载已装 Hook，不抹掉已有无障碍过滤器。
-- [EdgeTouchHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeTouchHost.java>)保留 SystemUI UID 认证区域广播、三秒租约／透明窗口回退、锁屏／IME／系统面板保护与 `close` 清理；[EdgeTouchGeometry](<../../app/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeTouchGeometry.java>)本来就是纯坐标规则，未重复提取。Provider 与边界数组验证仍在原信任边界。
+- [EdgeTouchHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeTouchHost.java>)保留 SystemUI UID 认证区域广播、三秒租约／透明窗口回退、锁屏／IME／系统面板保护与 `close` 清理；[EdgeTouchGeometry](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/edgetouch/EdgeTouchGeometry.java>)本来就是纯坐标规则，未重复提取。Provider 与边界数组验证仍在原信任边界。
 - 原厂模式由管理器先只读核实小米 15 的触控服务，再由用户启用。管理器使用自身已授予的 root 权限下发或清除竖屏下半段的条件抑制规则。SystemUI 仅发送经 UID 核验的同步请求，不携带 root 命令或触控参数。原厂模式接管期间暂停固定禁触区，清除失败时保留待清理状态。
 
 ## 实验性暗处暂停息屏显示
 
-- 开发者工具提供默认关闭的暗处暂停开关与 0–5 lux 暗阈值；[DarkAodPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/darkaod/DarkAodPolicy.java>)仅处理暗 10 秒／亮 2 秒防抖和亮阈值滞回，不持有 Android 对象。
+- 开发者工具提供默认关闭的暗处暂停开关与 0–5 lux 暗阈值；[DarkAodPolicy](<../../feature-core/src/main/java/dev/local/sunwindowdemo/feature/internal/DarkAodPolicy.java>)仅处理暗 10 秒／亮 2 秒防抖和亮阈值滞回，不持有 Android 对象。
 - [配置桥接](<../../app/src/main/java/dev/local/sunwindowdemo/features/darkaod/DarkAodProvider.java>)仅允许本应用与同用户真实系统 SystemUI UID 读取设备保护快照；配置变更通过 ContentObserver 传递，不修改系统 AOD 开关。
 - SystemUI 宿主仅介入普通默认显示器 AOD，会话结束撤销传感器与延迟回调；依赖唤醒型环境光与有效原生 proximity。黑暗与遮挡各自保留原因，恢复仅释放本功能拥有的暂停；未知 proximity 不冒充远离。通知 pulse、认证、终态、DOCKED／MINMODE 不套用普通暂停规则。实际真熄屏、休眠唤醒与功耗仍需设备验收。
 - 原生距离传感器发布新状态后重新检查恢复条件。亮度已恢复且距离状态从未知或遮挡变为明确远离时，可以释放模块自己的暂停。
 
 ## 后台管理
+
+- [BackgroundHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundHost.java>)先验证 AM 连接点；缺失时停止本次工作线程。窗口通过 [BackgroundProtection](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/BackgroundProtection.java>)发布可见、交接和前台恢复中的 UID。正常窗和迷你窗可保护同一 UID；一个所有者关闭只撤销自己的请求。播放、GPS 或必要原生信号未知时不准入贴边暂停。后台决策读取已发布的本进程状态，不在 WM 锁内查询 Provider。
 
 - `full` 从既有 system_server 入口安装，主页顶部是后台管理和自启动两个开关，均初始关闭。主用户自行安装且 UID 独占的第三方应用适用。单应用页设置自启动、后台运行和保持运行；高级设置可搜索和配置单个进程。批量冻结／放行也覆盖后续出现的进程；其菜单中的恢复默认只清除冻结／放行覆盖。
 - 参考魅族 22 Flyme 12.7.0.0A 的 Cached／UID Idle 分类及 5 秒基础冻结等待。只有已获宿主调度的进程才缩短基础等待；保留原生最早可冻时间、Binder 及 cgroup 执行。UID Idle 扩展仍限已空闲、未绑定且未执行的普通后台服务，仅豁免因 adj 产生的固有 CPU 保护；前台服务、被依赖进程、实际工作、信号不完整均不扩展。执行前重核，不改进程优先级、工作能力或临时解冻期限。兼容的 V2 路径仅在限制档或明确冻结规则使用，只写独占进程 cgroup；失败交回原生，保留旧 STOP 恢复。

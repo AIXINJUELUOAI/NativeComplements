@@ -4,6 +4,7 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.os.Handler;
 import android.os.Looper;
+import dev.local.sunwindowdemo.audio.runtime.PlayerGain;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
@@ -47,7 +48,7 @@ public class WindowAudioTest {
     }
 
     @Test public void observedNativeBaselineComposesWithoutChangingAppGain()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> nativeGain=new ArrayList<>();
         float appGain=.37f;
         player.mute(true,v->{nativeGain.add(v);return null;});
@@ -56,7 +57,7 @@ public class WindowAudioTest {
         assertEquals(.37f,appGain,0f);
     }
     @Test public void nativeOwnerLatestValueIsPreservedWhileModuleKeepsZero()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> nativeGain=new ArrayList<>();
         WindowAudioGain.VolumeCall call=v->{nativeGain.add(v);return "original";};
         player.mute(true,call);
@@ -65,7 +66,7 @@ public class WindowAudioTest {
         assertEquals(List.of(0f,0f,.24f),nativeGain);
     }
     @Test public void nativeCallMuteAndUnmuteBeforeDuringAfterModuleMuteDoNotFight()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> values=new ArrayList<>();
         WindowAudioGain.VolumeCall call=v->{values.add(v);return null;};
         player.external(0f,call);player.mute(true,call);player.mute(false,call);
@@ -74,7 +75,7 @@ public class WindowAudioTest {
         assertEquals(List.of(0f,0f,0f,0f,0f,1f),values);
     }
     @Test public void failedOriginalDoesNotCommitAndRestoreFailureRetainsPendingGain()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         RuntimeException failure=new RuntimeException("binder");
         WindowAudioGain.VolumeCall bad=v->{throw failure;};
         try{player.external(.3f,bad);fail();}catch(RuntimeException e){assertSame(failure,e);}
@@ -87,14 +88,14 @@ public class WindowAudioTest {
         assertEquals(List.of(0f,1f),values);
     }
     @Test public void releasedPlayerIsNotWrittenAndOtherUidRemainsIndependent()throws Throwable{
-        WindowAudioGain.Player first=new WindowAudioGain.Player(UID),other=new WindowAudioGain.Player(OTHER_UID);
+        PlayerGain first=new PlayerGain(),other=new PlayerGain();
         List<Float> values=new ArrayList<>();
         WindowAudioGain.VolumeCall call=v->{values.add(v);return null;};
         first.mute(true,call);other.external(.6f,call);first.release();first.mute(false,call);other.mute(true,call);other.mute(false,call);
         assertEquals(List.of(0f,.6f,0f,.6f),values);
     }
     @Test public void nativeOwnerAndWorkerGainWritesAreSerializedPerPlayer()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> values=Collections.synchronizedList(new ArrayList<>());
         CountDownLatch entered=new CountDownLatch(1),finish=new CountDownLatch(1);
         AtomicReference<Throwable> failure=new AtomicReference<>();
@@ -108,9 +109,6 @@ public class WindowAudioTest {
 
     @SuppressWarnings("unchecked") static Map<Integer,WindowAudioGain.Player> players(WindowAudioGain gain)throws Exception{
         Field field=WindowAudioGain.class.getDeclaredField("players");field.setAccessible(true);return (Map<Integer,WindowAudioGain.Player>)field.get(gain);
-    }
-    private static void installed(WindowAudioGain gain)throws Exception{
-        Field field=WindowAudioGain.class.getDeclaredField("installed");field.setAccessible(true);field.set(null,gain);
     }
     static WindowAudioGain gain()throws Exception{
         // Robolectric's API35 omits API37's AAUDIO constant. Keep the production ABI gate strict;
@@ -140,10 +138,9 @@ public class WindowAudioTest {
         }
         return config;
     }
-    @After public void clearInstalled()throws Exception{installed(null);}
 
     @Test public void independentGainComposesWithWindowMuteAndLatestCallGain()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> values=new ArrayList<>();
         WindowAudioGain.VolumeCall call=v->{values.add(v);return null;};
         player.gain(.5f,call);
@@ -156,7 +153,7 @@ public class WindowAudioTest {
     }
 
     @Test public void failedGainWriteDoesNotCommitAndResetKeepsSystemMute()throws Throwable{
-        WindowAudioGain.Player player=new WindowAudioGain.Player(UID);
+        var player=new PlayerGain();
         List<Float> values=new ArrayList<>();
         WindowAudioGain.VolumeCall call=v->{values.add(v);return null;};
         player.gain(.5f,call);
@@ -169,24 +166,24 @@ public class WindowAudioTest {
     }
 
     @Test public void unknownAAudioIsRejectedRatherThanReportedAsShapedSuccess()throws Exception{
-        WindowAudioGain gain=gain();installed(gain);
+        WindowAudioGain gain=gain();
         AudioPlaybackConfiguration config=config(100,UID);
-        assertFalse(gain.known(config));
-        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{});
+        assertNull(gain.appPlayer(config));
+        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
         assertNotNull(audio);
         AudioPlaybackConfiguration known=config(99,UID);NativePlayer nativePlayer=nativePlayer(known);
-        players(gain).put(99,new WindowAudioGain.Player(UID));
+        gain.observeBirth(known);
         PlaybackSnapshot.configs=List.of(known,config);
         assertFalse(audio.setMuted(UID,true));
         assertFalse(audio.isMuted(UID));
         assertEquals(List.of(0f,1f),nativePlayer.values);
     }
     @Test public void bornPlayerTrackingIsBoundToUidAndRestoreFailureStaysPending()throws Exception{
-        WindowAudioGain gain=gain();installed(gain);AudioPlaybackConfiguration config=config(101,UID);
-        players(gain).put(101,new WindowAudioGain.Player(UID));
-        assertTrue(gain.known(config));assertFalse(gain.known(config(101,OTHER_UID)));
+        WindowAudioGain gain=gain();AudioPlaybackConfiguration config=config(101,UID);
+        gain.observeBirth(config);
+        assertNotNull(gain.appPlayer(config));assertNull(gain.appPlayer(config(101,OTHER_UID)));
         NativePlayer nativePlayer=nativePlayer(config);
-        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{});
+        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
         PlaybackSnapshot.configs=List.of(config);assertTrue(audio.setMuted(UID,true));
         nativePlayer.fail=true;assertFalse(audio.setMuted(UID,false));assertTrue(audio.isMuted(UID));
         Field gained=WindowAudio.class.getDeclaredField("gained");gained.setAccessible(true);
@@ -196,9 +193,9 @@ public class WindowAudioTest {
         assertEquals(List.of(0f,1f),nativePlayer.values);
     }
     @Test public void restoreRetriesOnWorkerWithoutAnyPlaybackEvent()throws Exception{
-        WindowAudioGain gain=gain();installed(gain);AudioPlaybackConfiguration config=config(301,UID);
-        players(gain).put(301,new WindowAudioGain.Player(UID));NativePlayer nativePlayer=nativePlayer(config);
-        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{});
+        WindowAudioGain gain=gain();AudioPlaybackConfiguration config=config(301,UID);
+        gain.observeBirth(config);NativePlayer nativePlayer=nativePlayer(config);
+        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
         PlaybackSnapshot.configs=List.of(config);assertTrue(audio.setMuted(UID,true));
         nativePlayer.fail=true;assertFalse(audio.setMuted(UID,false));assertTrue(audio.isMuted(UID));
         nativePlayer.fail=false;
@@ -206,21 +203,69 @@ public class WindowAudioTest {
         assertFalse(audio.isMuted(UID));assertEquals(List.of(0f,1f),nativePlayer.values);
     }
     @Test public void bornPlayerCallbackMutesNewAAudioAndLeavesOtherUidAlone()throws Exception{
-        WindowAudioGain gain=gain();installed(gain);
-        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{});
+        WindowAudioGain gain=gain();
+        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
         assertTrue(audio.setMuted(UID,true));
         AudioPlaybackConfiguration target=config(201,UID),other=config(202,OTHER_UID);
         NativePlayer targetNative=nativePlayer(target),otherNative=nativePlayer(other);
-        players(gain).put(201,new WindowAudioGain.Player(UID));players(gain).put(202,new WindowAudioGain.Player(OTHER_UID));
+        gain.observeBirth(target);gain.observeBirth(other);
         PlaybackSnapshot.configs=List.of(target,other);gain.onBorn.run();
         org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(List.of(0f),targetNative.values);assertTrue(otherNative.values.isEmpty());
         assertTrue(audio.setMuted(UID,false));assertEquals(List.of(0f,1f),targetNative.values);
     }
+    @Test public void recycledIdAndUidStillRequireNewMuteAndOldRestoreCannotReachReplacement()throws Throwable{
+        var gain=gain();
+        var audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
+        var original=config(81,UID);
+        var first=nativePlayer(original);
+        gain.observeBirth(original);
+        PlaybackSnapshot.configs=List.of(config(81,UID)); // parcel copy without an operative proxy
+        assertTrue(audio.setMuted(UID,true));
+        var stale=gain.windowPlayer(original);
+        var staleApp=gain.appPlayer(original);
+        assertSame(stale,gain.nativeOwner(original));
+        var replacement=config(81,UID);
+        var next=nativePlayer(replacement);
+        gain.observeBirth(replacement);
+        assertNull(gain.nativeOwner(original));
+        assertSame(gain.windowPlayer(replacement),gain.nativeOwner(replacement));
+        assertNull(gain.nativeOwner(config(81,UID)));
+        PlaybackSnapshot.configs=List.of(replacement);
+        gain.onBorn.run();gain.onBorn.run();
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        stale.mute(false);
+        staleApp.gain(.3f);
+        assertEquals(List.of(0f),first.values);
+        assertEquals(List.of(0f),next.values);
+        assertTrue(audio.setMuted(UID,false));
+        assertEquals(List.of(0f,1f),next.values);
+    }
+    @Test public void birthObservationFollowsDemandAndOldSubscriptionsCannotDetachANewOwner()throws Exception{
+        var gain=gain();
+        var audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},gain);
+        assertNull(gain.onBorn);
+        var old=gain.onWindowPlayer(()->fail("stale window owner"));
+        var app=gain.onAppPlayer(()->{});
+        var listener=gain.onAppBorn;
+        assertTrue(audio.setMuted(UID,true));
+        var active=gain.onBorn;
+        old.close();old.close();
+        assertNotNull(active);assertSame(active,gain.onBorn);
+        assertTrue(audio.setMuted(OTHER_UID,true));
+        assertTrue(audio.setMuted(UID,false));
+        assertSame(active,gain.onBorn);
+        active.run();
+        assertTrue(audio.setMuted(OTHER_UID,false));
+        assertNull(gain.onBorn);assertSame(listener,gain.onAppBorn);
+        app.close();app.close();assertNull(gain.onAppBorn);
+        org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertFalse(audio.isMuted(OTHER_UID));
+    }
     @Test public void noPlayersCanBeCancelledWithoutChangingGlobalVolume()throws Exception{
         AudioManager manager=RuntimeEnvironment.getApplication().getSystemService(AudioManager.class);
         int volume=manager.getStreamVolume(AudioManager.STREAM_MUSIC);
-        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{});
+        WindowAudio audio=WindowAudio.create(RuntimeEnvironment.getApplication(),new Handler(Looper.getMainLooper()),s->{},null);
         assertNotNull(audio);assertTrue(audio.setMuted(UID,true));assertTrue(audio.isMuted(UID));
         assertTrue(audio.setMuted(UID,false));assertFalse(audio.isMuted(UID));
         assertEquals(volume,manager.getStreamVolume(AudioManager.STREAM_MUSIC));

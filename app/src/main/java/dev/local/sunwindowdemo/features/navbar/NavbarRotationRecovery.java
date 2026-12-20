@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -9,8 +10,6 @@ import android.os.Looper;
 import android.view.Display;
 import android.view.InputEvent;
 import android.view.MotionEvent;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -26,7 +25,7 @@ final class NavbarRotationRecovery {
     private WeakReference<Object> handler = new WeakReference<>(null);
     private boolean touching;
     private String lastBlock;
-    private XposedModule module;
+    private Hooks module;
     private final Runnable check = this::check;
 
     NavbarRotationRecovery(Class<?> handlerType, Class<?> helperType, Class<?> animationType,
@@ -63,8 +62,8 @@ final class NavbarRotationRecovery {
 
     // InputEvent's display ID is a system API used only inside the privileged launcher host.
     @android.annotation.SuppressLint("BlockedPrivateApi")
-    static void install(XposedModule module, ClassLoader loader) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    static void install(Hooks module, ClassLoader loader) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Class<?> handler = Class.forName("com.android.quickstep.TouchInteractionHandler", false, loader);
             Class<?> helper = Class.forName("com.android.quickstep.RotationTouchHelper", false, loader);
@@ -92,19 +91,19 @@ final class NavbarRotationRecovery {
             for (Method method : new Method[]{input, edges[0], edges[1], edges[2], settled[0], settled[1]})
                 if (!module.deoptimize(method)) throw new IllegalStateException("Quickstep deoptimize");
             for (Method method : edges) hooks.add(module.hook(method)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         Object result = chain.proceed();
                         recovery.handler = new WeakReference<>(chain.getThisObject());
                         recovery.schedule();
                         return result;
                     }));
             for (Method method : settled) hooks.add(module.hook(method)
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         Object result = chain.proceed();
                         recovery.schedule();
                         return result;
                     }));
-            hooks.add(module.hook(input).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(input).intercept(chain -> {
                 InputEvent event = (InputEvent) chain.getArg(0);
                 if (event instanceof MotionEvent motion && (int) eventDisplay.invoke(motion) == Display.DEFAULT_DISPLAY) {
                     int action = motion.getActionMasked();
@@ -118,7 +117,7 @@ final class NavbarRotationRecovery {
                 }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(destroy).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(destroy).intercept(chain -> {
                 if (recovery.handler.get() == chain.getThisObject()) {
                     recovery.handler.clear();
                     recovery.touching = false;
@@ -128,7 +127,7 @@ final class NavbarRotationRecovery {
             }));
             NavbarHost.log(module, "IMMERSIVE_ROTATION_RECOVERY_READY", null);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_ROTATION_RECOVERY_UNAVAILABLE", failure);
         }
     }

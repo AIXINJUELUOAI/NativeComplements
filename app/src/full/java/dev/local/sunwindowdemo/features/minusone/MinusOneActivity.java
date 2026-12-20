@@ -1087,7 +1087,7 @@ public final class MinusOneActivity extends Activity {
         }
 
         void noteState(String event, boolean force) {
-            if (!dev.local.sunwindowdemo.features.diagnostics.DiagnosticsStore.state().getBoolean("recording")) return;
+            if (!dev.local.sunwindowdemo.features.diagnostics.Diagnostics.localRecording()) return;
             var info = getAppWidgetInfo();
             String provider = info == null || info.provider == null ? "none" : info.provider.getPackageName();
             String root = getChildCount() == 0 ? "none" : getChildAt(0).getClass().getSimpleName();

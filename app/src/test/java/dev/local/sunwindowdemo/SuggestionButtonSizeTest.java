@@ -20,7 +20,7 @@ public class SuggestionButtonSizeTest {
             Activity activity = controller.get();
             org.robolectric.Shadows.shadowOf(activity.getSystemService(android.os.PowerManager.class)).setIsInteractive(true);
             org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.KeyguardManager.class)).setKeyguardLocked(false);
-            SuggestionHost host = new SuggestionHost(activity);
+            SuggestionHost host = new SuggestionHost(activity,SystemUiLaunchers::suggestion,Wire::inputDigits);
             try {
                 var wm = activity.getSystemService(android.view.WindowManager.class);
                 org.robolectric.util.ReflectionHelpers.setField(host, "systemOverlay", false);
@@ -55,7 +55,7 @@ public class SuggestionButtonSizeTest {
     @Test public void iconsAndContainersScaleWhileTouchTargetsStayAccessible() throws Exception {
         try(var controller=Robolectric.buildActivity(Activity.class).setup()) {
             Activity activity=controller.get();
-            SuggestionHost host=new SuggestionHost(activity);
+            SuggestionHost host=new SuggestionHost(activity,SystemUiLaunchers::suggestion,Wire::inputDigits);
             try {
                 org.robolectric.util.ReflectionHelpers.setField(host,"windowContext",activity);
                 org.robolectric.util.ReflectionHelpers.setField(host,"wm",activity.getSystemService(android.view.WindowManager.class));

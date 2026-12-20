@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -15,8 +16,6 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.TextView;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -138,12 +137,12 @@ final class SwipeMini {
             transformParams,targetAlpha,workspaceView,invalidate,invalidateLauncher,displayInfo,readDisplayInfo,logicalWidth,logicalHeight,displayRotation,home,recentsTarget);
     }
 
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> logger){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> logger){
         log=message->{logger.accept(message);android.util.Log.i("SwipeMini",message);};
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Targets t=resolve(loader);
-            hooks.add(module.hook(t.displacement()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(t.displacement()).intercept(chain->{
                 Object result=chain.proceed();
                 Object handler=chain.getThisObject();
                 if(observed.get()!=handler){
@@ -154,7 +153,7 @@ final class SwipeMini {
                     track(t,handler,(Float)chain.getArg(0));
                 return result;
             }));
-            hooks.add(module.hook(t.endTarget()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(t.endTarget()).intercept(chain->{
                 Object result=chain.proceed();
                 Object handler=chain.getThisObject();
                 boolean selected,tracked;float releaseProgress;
@@ -168,17 +167,17 @@ final class SwipeMini {
                 acceptHandler(handler);
                 return t.home();
             }));
-            hooks.add(module.hook(t.targetAlpha()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->
+            hooks.add(module.hook(t.targetAlpha()).intercept(chain->
                 hiddenTiles.contains(chain.getThisObject())?chain.proceed(new Object[]{0f}):chain.proceed()));
-            hooks.add(module.hook(t.workspaceView()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->
+            hooks.add(module.hook(t.workspaceView()).intercept(chain->
                 workspaceTarget(chain.getThisObject(),chain.proceed())));
             for(Method finish:new Method[]{t.invalidate(),t.invalidateLauncher()})
-                hooks.add(module.hook(finish).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                hooks.add(module.hook(finish).intercept(chain->{
                     try{return chain.proceed();}finally{finishHandler(chain.getThisObject());}
                 }));
             log.accept("SWIPE_MINI_READY hooks=6 endTarget="+t.endTarget().getParameterCount());
         }catch(Throwable failure){
-            for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             log.accept("SWIPE_MINI_DISABLED "+failure.getClass().getSimpleName()+": "+failure.getMessage());
         }
     }

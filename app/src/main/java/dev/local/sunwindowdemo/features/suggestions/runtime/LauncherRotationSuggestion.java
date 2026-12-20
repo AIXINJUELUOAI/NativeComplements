@@ -1,17 +1,16 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.content.Intent;
 import android.os.*;
 import android.view.View;
-import io.github.libxposed.api.XposedModule;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.*;
 import java.util.function.Consumer;
 
 /** Launcher owns a separate native rotation controller; only its action crosses to SystemUI. */
 final class LauncherRotationSuggestion {
-    static final String ACTION=Wire.PKG+".LAUNCHER_ROTATION", CHANNEL=ACTION+".v1";
+    static final String ACTION=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName()+".LAUNCHER_ROTATION", CHANNEL=ACTION+".v1";
     private static final Handler main=new Handler(Looper.getMainLooper());
     private static Proposal active;
     private static boolean restoring,remoteReady,connected;
@@ -26,7 +25,7 @@ final class LauncherRotationSuggestion {
             connected=true;
             application.registerReceiver(new android.content.BroadcastReceiver(){
                 @Override public void onReceive(Context c,Intent i){try{
-                    if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid)return;
+                    if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(HostProtocol.SYSTEM_UI,0).uid)return;
                     remoteReady=i.getBooleanExtra("enabled",false);
                     IBinder next=i.getExtras()==null?null:i.getExtras().getBinder("lease");
                     if(next!=hostLease){
@@ -39,7 +38,7 @@ final class LauncherRotationSuggestion {
                 }catch(Exception ignored){} }
             },new android.content.IntentFilter(CONFIG),null,main,Context.RECEIVER_EXPORTED);
         }
-        application.sendBroadcast(new Intent(ACTION).setPackage(BackBridge.PACKAGE).putExtra("hook",hookStatus),null,
+        application.sendBroadcast(new Intent(ACTION).setPackage(HostProtocol.SYSTEM_UI).putExtra("hook",hookStatus),null,
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     private static final class Proposal extends Binder {
@@ -48,7 +47,7 @@ final class LauncherRotationSuggestion {
         boolean accepted;
         Proposal(Context c,Object o,Object b,View v,Method h,Method s,Field t)throws Exception {
             context=c;owner=o;button=b;view=v;hide=h;state=s;target=t;rotation=t.getInt(o);
-            systemUiUid=c.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
+            systemUiUid=c.getPackageManager().getApplicationInfo(HostProtocol.SYSTEM_UI,0).uid;
         }
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags)throws RemoteException {
             if(Binder.getCallingUid()!=systemUiUid||code<1||code>3)return false;
@@ -69,7 +68,7 @@ final class LauncherRotationSuggestion {
         }
         void publish(boolean shown){
             Bundle extras=new Bundle();extras.putBinder("proposal",this);
-            context.sendBroadcast(new Intent(ACTION).setPackage(BackBridge.PACKAGE).putExtras(extras).putExtra("shown",shown),null,
+            context.sendBroadcast(new Intent(ACTION).setPackage(HostProtocol.SYSTEM_UI).putExtras(extras).putExtra("shown",shown),null,
                 android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         }
     }
@@ -77,7 +76,7 @@ final class LauncherRotationSuggestion {
         Parcel data=Parcel.obtain();try{data.writeInterfaceToken(CHANNEL);return endpoint.transact(code,data,null,IBinder.FLAG_ONEWAY);}
         catch(RemoteException failure){return false;}finally{data.recycle();}
     }
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> log){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> log){
         try {
             Class<?> controller=Class.forName("com.android.systemui.shared.rotation.RotationButtonController",false,loader);
             Field button=controller.getDeclaredField("mRotationButton"),context=controller.getDeclaredField("mContext"),target=controller.getDeclaredField("mLastRotationSuggestion");
@@ -86,7 +85,7 @@ final class LauncherRotationSuggestion {
             Field pending=controller.getDeclaredField("mPendingRotationSuggestion"),handler=controller.getDeclaredField("mUiHandler"),cancel=controller.getDeclaredField("mCancelPendingRotationProposal");
             pending.setAccessible(true);handler.setAccessible(true);cancel.setAccessible(true);
             button.setAccessible(true);context.setAccessible(true);target.setAccessible(true);state.setAccessible(true);
-            module.hook(state).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(state).intercept(chain->{
                 if(restoring||Looper.myLooper()!=Looper.getMainLooper())return chain.proceed();
                 Object owner=chain.getThisObject();
                 if(!(Boolean)chain.getArg(0)){
@@ -110,7 +109,7 @@ final class LauncherRotationSuggestion {
                 return result;
             });
             Method destroy=controller.getDeclaredMethod("onDestroy");
-            module.hook(destroy).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(destroy).intercept(chain->{
                 if(active!=null&&active.owner==chain.getThisObject()){Proposal old=active;active=null;old.publish(false);}
                 return chain.proceed();
             });

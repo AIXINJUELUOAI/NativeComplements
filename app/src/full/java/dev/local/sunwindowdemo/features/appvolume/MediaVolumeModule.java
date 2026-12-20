@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.appvolume;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.app.Dialog;
 import android.os.Build;
@@ -10,11 +11,9 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.net.Uri;
 import android.database.ContentObserver;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.XposedInterface;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.util.Collection;
 
@@ -26,7 +25,7 @@ public final class MediaVolumeModule {
 
     private MediaVolumeModule() {}
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (supported()) new MediaVolumeModule().installHooks(module, loader, note);
     }
 
@@ -34,7 +33,7 @@ public final class MediaVolumeModule {
         return Build.VERSION.SDK_INT == 37 && "dada".equals(Build.DEVICE);
     }
 
-    private void installHooks(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    private void installHooks(Hooks module, ClassLoader loader, Consumer<String> note) {
         try {
             installSideMixer(module, loader);
             note.accept("APP_VOLUME_DIALOG_READY");
@@ -44,7 +43,7 @@ public final class MediaVolumeModule {
         }
     }
 
-    private void installSideMixer(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installSideMixer(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> binder = Class.forName("com.android.systemui.volume.dialog.ui.binder.VolumeDialogViewBinder",
                 false, loader);
         Class<?> coroutineScope = Class.forName("kotlinx.coroutines.CoroutineScope", false, loader);
@@ -64,7 +63,7 @@ public final class MediaVolumeModule {
         var clickListener = listenerInfo.getReturnType().getDeclaredField("mOnClickListener");
         clickListener.setAccessible(true);
 
-        module.hook(binder.getMethod("bind", coroutineScope, Dialog.class, boolean.class)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(binder.getMethod("bind", coroutineScope, Dialog.class, boolean.class)).intercept(chain -> {
             Object result = chain.proceed();
             Dialog dialog = (Dialog) chain.getArg(1);
             try {
@@ -146,7 +145,7 @@ public final class MediaVolumeModule {
         if (players == null) {
             var app = context.getApplicationContext();
             var handler = new Handler(Looper.getMainLooper());
-            Uri settings = Uri.parse("content://" + ShadeStore.AUTHORITY + "/app_volume");
+            Uri settings = ShadeProtocol.APP_VOLUME;
             var snapshot = readSettings(app, settings);
             players = new MediaPlayers(app, handler, snapshot.getBoolean("appVolume"));
             players.setShowPercentage(snapshot.getBoolean("appVolumePercentage", true));

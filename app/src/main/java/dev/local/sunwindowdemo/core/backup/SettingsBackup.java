@@ -253,9 +253,7 @@ public final class SettingsBackup {
                         dev.local.sunwindowdemo.features.shade.ShadeStore.AUTHORITY + "/outdoor-refresh"), null);
                 break;
             case "edge_touch": broadcast(context, MODULE + ".EDGE_TOUCH_CHANGED", SYSTEM_UI); break;
-            case "game_mode":
-                broadcast(context, MODULE + ".GAMEMODE_CHANGED", SYSTEM_UI);
-                broadcast(context, MODULE + ".BARRAGE_CHANGED", SYSTEM_UI); break;
+            case "game_mode": broadcast(context, MODULE + ".GAMEMODE_CHANGED", SYSTEM_UI); break;
             case "barrage": broadcast(context, MODULE + ".BARRAGE_CHANGED", SYSTEM_UI); break;
             case "suggestions": broadcast(context, MODULE + ".SUGGESTIONS_CHANGED", SYSTEM_UI); break;
             case "motion_access": context.getContentResolver().notifyChange(dev.local.sunwindowdemo.features.motion.MotionStore.URI, null); break;

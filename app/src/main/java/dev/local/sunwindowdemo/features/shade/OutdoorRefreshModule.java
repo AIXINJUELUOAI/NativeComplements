@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -17,14 +18,13 @@ import android.util.SparseArray;
 import android.view.Display;
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Options;
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Trigger;
-import io.github.libxposed.api.XposedInterface;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
 
 public final class OutdoorRefreshModule {
-    private final XposedInterface module;
+    private final Hooks module;
     private static final String TAG = "PixelOSOutdoorRefresh";
     private static final String MODE_PACKAGE = "com.android.server.display.mode.";
     private static final String APP_PACKAGE = ModuleIdentity.CURRENT.packageName();
@@ -33,11 +33,11 @@ public final class OutdoorRefreshModule {
 
     private volatile Session session;
 
-    public static void install(XposedInterface module, ClassLoader loader) {
+    public static void install(Hooks module, ClassLoader loader) {
         if (OutdoorRefreshSettings.supportedDevice()) new OutdoorRefreshModule(module).installHooks(loader);
     }
 
-    private OutdoorRefreshModule(XposedInterface module) { this.module = module; }
+    private OutdoorRefreshModule(Hooks module) { this.module = module; }
 
     private void installHooks(ClassLoader loader) {
         try {
@@ -56,7 +56,7 @@ public final class OutdoorRefreshModule {
             var notifyChanged = director.getMethod("notifyDesiredDisplayModeSpecsChangedLocked");
             var getVotes = storageField.getType().getMethod("getVotes", int.class);
             if (getVotes.getReturnType() != SparseArray.class) throw new NoSuchMethodException("display votes");
-            module.hook(getVotes).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(getVotes).intercept(chain -> {
                 Object result = chain.proceed();
                 var current = session;
                 if (current == null || chain.getThisObject() != current.storage
@@ -72,7 +72,7 @@ public final class OutdoorRefreshModule {
             });
             module.deoptimize(director.getMethod("getDesiredDisplayModeSpecs", int.class));
             module.hook(director.getMethod("start", SensorManager.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                 Object result = chain.proceed();
                 if (session != null) return result;
                 try {

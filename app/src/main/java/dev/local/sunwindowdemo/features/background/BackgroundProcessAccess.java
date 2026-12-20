@@ -1,9 +1,8 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.ApplicationExitInfo;
 import android.content.pm.ApplicationInfo;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
@@ -23,11 +22,6 @@ final class BackgroundProcessAccess {
     private static final int LAST_ACTIVITY_STATE = 15;
     private static final int LAST_CACHED_STATE = 19;
     static final long FREEZE_DELAY_MS = 5000;
-
-    private record Decision(Action action, boolean message, boolean runningWork, Mode mode,
-                            boolean keepActive, boolean inheritsSmart) {
-        boolean keepRunnable() { return runningWork || action == Action.ALLOW; }
-    }
 
     private record ProcessStart(int pid, long sequence) {}
     private record CacheStateAccess(Method getState, Method setState) {}
@@ -81,42 +75,43 @@ final class BackgroundProcessAccess {
         try {
             retention = new CacheStateAccess(method(record, "getCurProcState", int.class),
                 method(record, "setCurProcState", void.class, int.class));
-        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("CACHE_STATE", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("CACHE_STATE", failure); }
         cacheState = retention;
         WorkAccess work = null;
         try {
             work = new WorkAccess(method(record, "getCurCpuTimeReasons", int.class),
                 method(record, "getCurImplicitCpuTimeReasons", int.class));
-        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("NATIVE_WORK", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("NATIVE_WORK", failure); }
         nativeWork = work;
     }
 
-    static void install(XposedModule module, ClassLoader loader, BackgroundHost host, Consumer<String> log) {
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host, Consumer<String> log) {
         try {
             BackgroundProcessAccess access = new BackgroundProcessAccess(loader, host);
             Class<?> adjuster = target(loader, "am.psc.OomAdjuster");
             Class<?> record = target(loader, "am.psc.ProcessRecordInternal");
             Method apply = method(adjuster, "applyOomAdjLSP", void.class, record, boolean.class);
             Method canFreeze = method(adjuster, "getFreezePolicy", boolean.class, record);
-            var oom = hook(module, apply, chain -> {
-                Object app = chain.getArg(0);
-                if (host.enabled()) access.apply(app);
-                return chain.proceed();
-            });
-            try {
-                hook(module, canFreeze, chain -> {
+            try (var group = module.group()) {
+                hook(group, apply, chain -> {
+                    Object app = chain.getArg(0);
+                    if (host.enabled()) access.apply(app);
+                    return chain.proceed();
+                });
+                hook(group, canFreeze, chain -> {
                     if (host.enabled()) {
                         Decision decision = access.decision(chain.getArg(0));
                         if (decision != null && decision.keepRunnable()) return false;
                     }
                     return chain.proceed();
                 });
-            } catch (RuntimeException failure) { oom.unhook(); throw failure; }
+                group.commit();
+            }
             log.accept("BACKGROUND_PROCESS_READY");
             try { access.installIdleAllowlist(module, loader); }
-            catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("SMART_IDLE_ALLOWLIST", failure); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("SMART_IDLE_ALLOWLIST", failure); }
             try { access.installFreezeDelay(module, loader); log.accept("BACKGROUND_FREEZE_DELAY_READY"); }
-            catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("FREEZE_DELAY", failure); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("FREEZE_DELAY", failure); }
             try {
                 host.freezerAccess(BackgroundFreezerAccess.install(module, loader, host,
                     access::shouldUseV2, access::blockFreeze));
@@ -124,9 +119,9 @@ final class BackgroundProcessAccess {
                     try {
                         access.installIdleFreeze(module, loader, record);
                         log.accept("BACKGROUND_SMART_IDLE_READY");
-                    } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("SMART_IDLE", failure); }
+                    } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("SMART_IDLE", failure); }
                 }
-            } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("FREEZER_METHODS", failure); }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("FREEZER_METHODS", failure); }
             try {
                 hook(module, access.kill, chain -> {
                     if (host.enabled() && (Integer) chain.getArg(2) == ApplicationExitInfo.REASON_OTHER
@@ -137,10 +132,10 @@ final class BackgroundProcessAccess {
                 });
                 log.accept("BACKGROUND_CACHE_LIMIT_READY");
             } catch (RuntimeException failure) { host.unavailable("CACHE_LIMIT", failure); }
-        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("PROCESS", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROCESS", failure); }
     }
 
-    private void installIdleAllowlist(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installIdleAllowlist(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> am = target(loader, "am.ActivityManagerService");
         var access = new IdleAccess(field(am, "mProcLock", target(loader, "am.ActivityManagerGlobalLock")),
             field(am, "mDeviceIdleAllowlist", int[].class));
@@ -154,22 +149,24 @@ final class BackgroundProcessAccess {
         idleAccess = access;
     }
 
-    private void installIdleFreeze(XposedModule module, ClassLoader loader, Class<?> record) throws ReflectiveOperationException {
+    private void installIdleFreeze(Hooks module, ClassLoader loader, Class<?> record) throws ReflectiveOperationException {
         Class<?> callback = target(loader, "am.ActivityManagerService$OomAdjusterCallback");
         Method policy = method(callback, "onProcessFreezabilityChanged", void.class,
             record, boolean.class, int.class, boolean.class, int.class, int.class);
-        var handle = hook(module, policy, chain -> {
-            BackgroundIdleFreezeAccess access = idleFreeze;
-            Object app = chain.getArg(0);
-            if (!(Boolean) chain.getArg(1) && access != null && access.holdsLock() && allowsIdleFreeze(access, app)) {
-                access.remember(app);
-                // Only the scheduling boolean changes. Preserve OOM, work capabilities and the native transaction.
-                return chain.proceed(new Object[]{app, true, chain.getArg(2), chain.getArg(3), chain.getArg(4), chain.getArg(5)});
-            }
-            return chain.proceed();
-        });
-        try { idleFreeze = new BackgroundIdleFreezeAccess(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { handle.unhook(); throw failure; }
+        try (var group = module.group()) {
+            hook(group, policy, chain -> {
+                BackgroundIdleFreezeAccess access = idleFreeze;
+                Object app = chain.getArg(0);
+                if (!(Boolean) chain.getArg(1) && access != null && access.holdsLock() && allowsIdleFreeze(access, app)) {
+                    access.remember(app);
+                    // Only the scheduling boolean changes. Preserve OOM, work capabilities and the native transaction.
+                    return chain.proceed(new Object[]{app, true, chain.getArg(2), chain.getArg(3), chain.getArg(4), chain.getArg(5)});
+                }
+                return chain.proceed();
+            });
+            idleFreeze = new BackgroundIdleFreezeAccess(group, loader, host);
+            group.commit();
+        }
     }
 
     private boolean allowsIdleFreeze(BackgroundIdleFreezeAccess access, Object record) throws ReflectiveOperationException {
@@ -184,26 +181,26 @@ final class BackgroundProcessAccess {
             && access.allows(record, info.uid);
     }
 
-    private void installFreezeDelay(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installFreezeDelay(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> freezer = target(loader, "am.CachedAppOptimizer");
         Method normalFreeze = method(freezer, "freezeAppAsyncLSP", void.class, process);
         Method earliest = method(freezer, "updateEarliestFreezableTime", long.class, process, long.class);
         ThreadLocal<Object> scheduled = new ThreadLocal<>();
-        var request = hook(module, normalFreeze, chain -> {
-            if (!host.enabled() || !host.strictSignalsReady() || nativeWork == null) return chain.proceed();
-            Object app = chain.getArg(0);
-            Decision rule = decision(app);
-            // Apply the Flyme baseline wait only after Android (or the narrow UID-idle extension)
-            // has queued an eligible process. The native earliest time still protects temporary thaws.
-            if (rule == null || rule.mode == Mode.ALLOW || rule.action != Action.FREEZE
-                    || rule.runningWork && !accessIdleFreeze(app)) return chain.proceed();
-            Object previous = scheduled.get();
-            scheduled.set(app);
-            try { return chain.proceed(); }
-            finally { if (previous == null) scheduled.remove(); else scheduled.set(previous); }
-        });
-        try {
-            hook(module, earliest, chain -> {
+        try (var group = module.group()) {
+            hook(group, normalFreeze, chain -> {
+                if (!host.enabled() || !host.strictSignalsReady() || nativeWork == null) return chain.proceed();
+                Object app = chain.getArg(0);
+                Decision rule = decision(app);
+                // Apply the Flyme baseline wait only after Android (or the narrow UID-idle extension)
+                // has queued an eligible process. The native earliest time still protects temporary thaws.
+                if (rule == null || rule.mode() == Mode.ALLOW || rule.action() != Action.FREEZE
+                        || rule.runningWork() && !accessIdleFreeze(app)) return chain.proceed();
+                Object previous = scheduled.get();
+                scheduled.set(app);
+                try { return chain.proceed(); }
+                finally { if (previous == null) scheduled.remove(); else scheduled.set(previous); }
+            });
+            hook(group, earliest, chain -> {
                 Object app = chain.getArg(0);
                 // Native earliest-freezable time still preserves any existing Binder grace period.
                 if (host.enabled() && scheduled.get() == app && (Long) chain.getArg(1) > FREEZE_DELAY_MS) {
@@ -211,7 +208,8 @@ final class BackgroundProcessAccess {
                 }
                 return chain.proceed();
             });
-        } catch (RuntimeException failure) { request.unhook(); throw failure; }
+            group.commit();
+        }
     }
 
     private boolean accessIdleFreeze(Object app) throws ReflectiveOperationException {
@@ -231,19 +229,13 @@ final class BackgroundProcessAccess {
         String main = app.processName != null ? app.processName : app.packageName;
         IdleAccess idle = idleAccess;
         boolean idleExempt = rule.mode() == Mode.SMART && idle != null && idle.exempt(host.manager(), app.uid);
-        Action action = action(rule, app.packageName, processName, main, idleExempt);
-        if (action == null && !work && !host.visibleWindow(app.uid)) return null;
-        boolean inheritsSmart = inheritsSmart(rule, processName);
-        if (host.foreground(app.uid)) return new Decision(Action.ALLOW, false, true, rule.mode(), false, inheritsSmart);
-        if (action == null && !work) return null;
-        boolean message = rule.mode() == Mode.SMART && action == Action.ALLOW
-            && messageProcess(app.packageName, processName, main);
-        return new Decision(action, message, work, rule.mode(), keepRunning(rule, app.packageName, processName, main), inheritsSmart);
+        return BackgroundPolicy.decision(rule, app.packageName, processName, main, idleExempt, work,
+                host.visibleWindow(app.uid), host.foreground(app.uid));
     }
 
     private boolean shouldUseV2(Object record) throws ReflectiveOperationException {
         Decision current = decision(record);
-        return current != null && !current.inheritsSmart && current.action == Action.FREEZE && !current.runningWork;
+        return current != null && current.useV2();
     }
 
     private boolean blockFreeze(Object app) throws ReflectiveOperationException {
@@ -254,7 +246,7 @@ final class BackgroundProcessAccess {
         }
         Decision current = decision(app);
         // A known protection must not be discarded just because another observer could not start.
-        return current != null && (current.mode == Mode.SMART || host.strictSignalsReady()) && current.keepRunnable();
+        return current != null && (current.mode() == Mode.SMART || host.strictSignalsReady()) && current.keepRunnable();
     }
 
     private void apply(Object record) throws ReflectiveOperationException {
@@ -276,7 +268,7 @@ final class BackgroundProcessAccess {
         if (decision == null) return;
         int adj = (Integer) getAdj.invoke(record);
         if (adj < 0 || adj > CACHED_MAX_ADJ) return;
-        if (decision.keepActive && cacheState != null && getThread.invoke(record) != null) {
+        if (decision.keepActive() && cacheState != null && getThread.invoke(record) != null) {
             int current = (Integer) cacheState.getState.invoke(record);
             if (current >= LAST_ACTIVITY_STATE && current <= LAST_CACHED_STATE) {
                 cacheState.setState.invoke(record, SERVICE_STATE);
@@ -284,12 +276,12 @@ final class BackgroundProcessAccess {
             if (adj >= CACHED_MIN_ADJ) setAdj.invoke(record, RETAINED_ADJ);
         }
         if (adj < CACHED_MIN_ADJ) return;
-        if (decision.message) setAdj.invoke(record, RETAINED_ADJ);
+        if (decision.message()) setAdj.invoke(record, RETAINED_ADJ);
     }
 
     private boolean keepForOrdinaryCacheLimit(Object app) throws ReflectiveOperationException {
         Decision decision = decision(app);
-        if (decision == null || (!decision.message && !decision.keepActive)) return false;
+        if (decision == null || !decision.retainInCache()) return false;
         ProcessStart start = processStart(app);
         if (start.pid() <= 0 || start.sequence() <= 0) return false;
         cacheExemptions.entrySet().removeIf(entry -> !isCurrentMessageProcess(entry.getKey(), entry.getValue()));
@@ -302,7 +294,7 @@ final class BackgroundProcessAccess {
     private boolean isCurrentMessageProcess(Object app, ProcessStart start) {
         try {
             Decision decision = decision(app);
-            return decision != null && (decision.message || decision.keepActive) && processStart(app).equals(start)
+            return decision != null && decision.retainInCache() && processStart(app).equals(start)
                 && getThread.invoke(app) != null;
         } catch (ReflectiveOperationException failure) { return false; }
     }

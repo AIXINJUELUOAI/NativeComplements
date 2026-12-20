@@ -1,13 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.BroadcastOptions;
 import android.content.Context;
 import android.content.Intent;
 import android.os.SystemClock;
 import android.view.Display;
-import dev.local.sunwindowdemo.features.navbar.NavbarTaskbarHost;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -21,16 +19,20 @@ final class NativeSwipe {
     static final int START=1, CANCEL=2, HOME=3, RECENTS=4;
 
     private record Sequence(Context context,long id,int task){}
+    // Android-only: taskbar feedback must match the exact live Quickstep handler.
+    @FunctionalInterface interface Feedback { void update(Object gesture,boolean started,boolean toLauncher); }
+    private final Feedback feedback;
     private final Map<Object,Sequence> gestures=new WeakHashMap<>();
     private final Field state,context;
     private final Method runningTasks,endTarget;
 
-    private NativeSwipe(Field state,Field context,Method runningTasks,Method endTarget){
+    private NativeSwipe(Field state,Field context,Method runningTasks,Method endTarget,Feedback feedback){
+        this.feedback=feedback;
         this.state=state;this.context=context;this.runningTasks=runningTasks;this.endTarget=endTarget;
     }
 
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> log){
-        var hooks=new ArrayList<XposedInterface.HookHandle>();
+    static void install(Hooks module,ClassLoader loader,Consumer<String> log,Feedback feedback){
+        var hooks=new ArrayList<Hooks.HookHandle>();
         try{
             Class<?> handler=Class.forName("com.android.quickstep.AbsSwipeUpHandler",false,loader);
             Class<?> logic=Class.forName("com.android.quickstep.SwipeUpAnimationLogic",false,loader);
@@ -40,7 +42,7 @@ final class NativeSwipe {
             NativeSwipe swipe=new NativeSwipe(SwipeMini.field(logic,"mGestureState",state),
                 SwipeMini.field(logic,"mContext",Context.class),
                 SwipeMini.exact(state.getDeclaredMethod("getRunningTaskIds",boolean.class),int[].class),
-                SwipeMini.exact(state.getDeclaredMethod("getEndTarget"),target));
+                SwipeMini.exact(state.getDeclaredMethod("getEndTarget"),target),feedback);
             Method start=SwipeMini.exact(handler.getDeclaredMethod("onGestureStarted",boolean.class),void.class);
             Method gestureDisplay=resolveDisplay(state);
             Method settle=SwipeMini.exact(handler.getDeclaredMethod("onSettledOnEndTarget"),void.class);
@@ -50,23 +52,23 @@ final class NativeSwipe {
                 SwipeMini.exact(handler.getDeclaredMethod("invalidateHandler"),void.class),
                 SwipeMini.exact(handler.getDeclaredMethod("invalidateHandlerWithLauncher"),void.class)
             };
-            hooks.add(module.hook(start).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(start).intercept(chain->{
                 if (!(boolean)chain.getArg(0)) swipe.highlight(chain.getThisObject(),gestureDisplay);
                 swipe.start(chain.getThisObject());
                 return chain.proceed();
             }));
-            hooks.add(module.hook(settle).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(settle).intercept(chain->{
                 swipe.finish(chain.getThisObject(),true);
                 return chain.proceed();
             }));
             for(Method cancel:cancellations)
-                hooks.add(module.hook(cancel).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                hooks.add(module.hook(cancel).intercept(chain->{
                     swipe.finish(chain.getThisObject(),false);
                     return chain.proceed();
                 }));
             log.accept("WINDOW_NATIVE_SWIPE_READY");
         }catch(Exception|LinkageError failure){
-            for(var hook:hooks)try{hook.unhook();}catch(RuntimeException ignored){}
+            Hooks.rollback(hooks);
             log.accept("WINDOW_NATIVE_SWIPE_UNAVAILABLE "+failure.getClass().getSimpleName());
         }
     }
@@ -81,8 +83,8 @@ final class NativeSwipe {
         try{
             Object gestureState=state.get(handler);
             if(gestureState!=null&&(int)gestureDisplay.invoke(gestureState)==Display.DEFAULT_DISPLAY)
-                NavbarTaskbarHost.onNativeSwipe(handler,true,false);
-        }catch(ReflectiveOperationException|RuntimeException ignored){}
+                feedback.update(handler,true,false);
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError ignored){}
     }
 
     private synchronized void start(Object handler){
@@ -107,7 +109,8 @@ final class NativeSwipe {
                 default -> CANCEL;
             };
         }catch(Exception|LinkageError ignored){}
-        NavbarTaskbarHost.onNativeSwipe(handler,false,phase==HOME||phase==RECENTS);
+        try{feedback.update(handler,false,phase==HOME||phase==RECENTS);}
+        catch(RuntimeException|LinkageError ignored){}
         if(sequence!=null)try{send(sequence,phase);}catch(RuntimeException|LinkageError ignored){}
     }
 

@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.minusone;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
@@ -18,8 +19,6 @@ import android.content.BroadcastReceiver;
 import android.content.IntentFilter;
 import android.view.View;
 import dev.local.sunwindowdemo.core.LauncherTargets;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -51,12 +50,12 @@ public final class LauncherMinusOne {
         }
     }
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT != 37) return;
         try {
             var application = Class.forName("com.android.launcher3.LauncherApplication", false, loader);
             module.hook(application.getDeclaredMethod("onCreate"))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         var app = (Application) chain.getThisObject();
                         if (LauncherTargets.PIXEL.equals(app.getPackageName())
                                 && supported(app)) {
@@ -69,8 +68,8 @@ public final class LauncherMinusOne {
         }
     }
 
-    private static void connect(XposedModule module, ClassLoader loader, Application app, Consumer<String> note) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    private static void connect(Hooks module, ClassLoader loader, Application app, Consumer<String> note) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         var ready = new AtomicBoolean();
         try {
             var manager = Class.forName("android.app.ApplicationPackageManager", false, loader);
@@ -93,7 +92,7 @@ public final class LauncherMinusOne {
             }
             ThreadLocal<Boolean> selectingOwnOverlay = new ThreadLocal<>();
             ThreadLocal<Boolean> reloadingOse = new ThreadLocal<>();
-            hooks.add(module.hook(chooseOverlay).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(chooseOverlay).intercept(chain -> {
                 if (!ready.get()) return chain.proceed();
                 Boolean previous = selectingOwnOverlay.get();
                 selectingOwnOverlay.set(stock == null ? enabled(app)
@@ -104,12 +103,12 @@ public final class LauncherMinusOne {
                     else selectingOwnOverlay.set(previous);
                 }
             }));
-            hooks.add(module.hook(readPreference).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(readPreference).intercept(chain -> {
                 if (Boolean.TRUE.equals(selectingOwnOverlay.get())
                         && "pref_enable_minus_one".equals(prefKey.invoke(chain.getArg(0)))) return true;
                 return chain.proceed();
             }));
-            hooks.add(module.hook(reload).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(reload).intercept(chain -> {
                 if (!ready.get()) return chain.proceed();
                 oseManager = new WeakReference<>(chain.getThisObject());
                 if (stock == null || Boolean.TRUE.equals(reloadingOse.get())) return chain.proceed();
@@ -117,7 +116,7 @@ public final class LauncherMinusOne {
                 try { return chain.proceed(); }
                 finally { reloadingOse.remove(); }
             }));
-            hooks.add(module.hook(resolve).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(resolve).intercept(chain -> {
                 if (!ready.get() || (stock != null && !Boolean.TRUE.equals(reloadingOse.get()))) return chain.proceed();
                 var intent = (Intent) chain.getArg(0);
                 if (intent == null || !ACTION.equals(intent.getAction()) || intent.getComponent() != null
@@ -150,7 +149,7 @@ public final class LauncherMinusOne {
             note.accept("MINUS_ONE_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             ready.set(false);
-            for (var hook : hooks) hook.unhook();
+            Hooks.rollback(hooks);
             note.accept("MINUS_ONE_CONNECT_FAILED " + unavailable.getClass().getSimpleName());
         }
     }
@@ -207,9 +206,9 @@ public final class LauncherMinusOne {
         return target != null && PACKAGE.equals(target.packageName) && ACTIVITY.equals(target.name);
     }
 
-    private static void installTopShadowHandoff(XposedModule module, ClassLoader loader, StockOverlay stock,
+    private static void installTopShadowHandoff(Hooks module, ClassLoader loader, StockOverlay stock,
             Consumer<String> note) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             var manager = Class.forName(stock == null
                     ? "com.google.android.apps.nexuslauncher.overlay.TaskFragmentOverlayManager"
@@ -223,7 +222,7 @@ public final class LauncherMinusOne {
             var topBounds = field(scrimType, "mTopMaskRect");
             var coverage = new WeakHashMap<View, Float>();
             hooks.add(module.hook(manager.getDeclaredMethod("onOverlayScrollChanged", float.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         Object owner = chain.getThisObject();
                         if (isOurOverlay((ActivityInfo) target.get(owner))) {
                             var root = overlayRoot(owner, stock, activity, getRoot);
@@ -237,7 +236,7 @@ public final class LauncherMinusOne {
                         return chain.proceed();
                     }));
             hooks.add(module.hook(manager.getDeclaredMethod("onActivityDestroyed"))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         Object owner = chain.getThisObject();
                         var root = isOurOverlay((ActivityInfo) target.get(owner))
                                 ? overlayRoot(owner, stock, activity, getRoot) : null;
@@ -245,7 +244,7 @@ public final class LauncherMinusOne {
                         finally { if (root != null && coverage.remove(root) != null) root.invalidate(); }
                     }));
             hooks.add(module.hook(rootType.getDeclaredMethod("dispatchDraw", Canvas.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         var root = (View) chain.getThisObject();
                         Float progress = coverage.get(root);
                         if (progress == null) return chain.proceed();
@@ -258,7 +257,7 @@ public final class LauncherMinusOne {
                     }));
             note.accept("MINUS_ONE_SCRIM_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            for (var hook : hooks) hook.unhook();
+            Hooks.rollback(hooks);
             note.accept("MINUS_ONE_SCRIM_UNAVAILABLE " + unavailable.getClass().getSimpleName());
         }
     }
@@ -382,18 +381,18 @@ public final class LauncherMinusOne {
         return member;
     }
 
-    private static void installTransparentStartingView(XposedModule module, ClassLoader loader, boolean stock,
+    private static void installTransparentStartingView(Hooks module, ClassLoader loader, boolean stock,
             Consumer<String> note) {
-        XposedInterface.HookHandle drawHook = null;
+        Hooks.HookHandle drawHook = null;
         try {
             var type = Class.forName(stock ? "com.android.launcher3.overlay.StartingWindowView" : "f7.n",
                     false, loader).asSubclass(View.class);
             var loadTheme = type.getDeclaredMethod(stock ? "loadBackgroundColor" : "a", ActivityInfo.class);
             var draw = type.getDeclaredMethod("onDraw", Canvas.class);
             var transparent = Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
-            drawHook = module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            drawHook = module.hook(draw)
                     .intercept(chain -> transparent.contains(chain.getThisObject()) ? null : chain.proceed());
-            module.hook(loadTheme).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(loadTheme).intercept(chain -> {
                 var view = (View) chain.getThisObject();
                 if (isOurOverlay((ActivityInfo) chain.getArg(0))) {
                     if (transparent.add(view)) view.invalidate();

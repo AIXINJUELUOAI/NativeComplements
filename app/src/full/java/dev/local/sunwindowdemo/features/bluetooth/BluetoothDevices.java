@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.bluetooth;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
@@ -11,7 +12,6 @@ import android.graphics.drawable.Drawable;
 import android.os.Handler;
 import android.util.Pair;
 import dev.local.sunwindowdemo.features.iconlayers.IconImages;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -144,8 +144,8 @@ final class BluetoothDevices {
         splitHeadsetKey = splitKey;
     }
 
-    void install(XposedInterface module, java.util.function.Consumer<String> note) {
-        module.hook(controllerConstructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+    void install(Hooks module, java.util.function.Consumer<String> note) {
+        module.hook(controllerConstructor).intercept(chain -> {
             Object result = chain.proceed();
             Object tracker = chain.getArg(trackerParameter);
             try {
@@ -160,12 +160,12 @@ final class BluetoothDevices {
             }
             return result;
         });
-        module.hook(aclChanged).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(aclChanged).intercept(chain -> {
             Object result = chain.proceed();
             requestRefresh(chain.getThisObject());
             return result;
         });
-        module.hook(profileChanged).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(profileChanged).intercept(chain -> {
             Object result = chain.proceed();
             requestRefresh(chain.getThisObject());
             return result;

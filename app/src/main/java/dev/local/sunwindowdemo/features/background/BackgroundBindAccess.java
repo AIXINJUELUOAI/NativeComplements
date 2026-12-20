@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -11,7 +12,6 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.UserHandle;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -128,22 +128,22 @@ final class BackgroundBindAccess {
         visibleActivities = method(window, "hasVisibleActivities", boolean.class);
     }
 
-    static void install(XposedModule module, ClassLoader loader, BackgroundHost host)
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         var access = new BackgroundBindAccess(loader, host);
         boolean explicitCaller = access.bind.getParameterCount() == 15;
-        var outer = hook(module, access.bind, chain -> {
-            int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
-            long flags = (Long) chain.getArg(5);
-            Bind request = host.coldPolicyReady() && (flags & Context.BIND_AUTO_CREATE) != 0
-                && !(Boolean) chain.getArg(7) && chain.getArg(9) == null && (Integer) chain.getArg(12) == 0
-                && (!explicitCaller || (Integer) chain.getArg(13) == uid && (Integer) chain.getArg(14) == pid)
-                ? new Bind(chain.getThisObject(), chain.getArg(0), chain.getArg(2), uid, pid,
-                    (String) chain.getArg(11), chain.getArg(1) == null, flags, false) : null;
-            return access.inRequest(chain, request);
-        });
-        try {
-            hook(module, access.lookup, chain -> {
+        try (var group = module.group()) {
+            hook(group, access.bind, chain -> {
+                int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
+                long flags = (Long) chain.getArg(5);
+                Bind request = host.coldPolicyReady() && (flags & Context.BIND_AUTO_CREATE) != 0
+                    && !(Boolean) chain.getArg(7) && chain.getArg(9) == null && (Integer) chain.getArg(12) == 0
+                    && (!explicitCaller || (Integer) chain.getArg(13) == uid && (Integer) chain.getArg(14) == pid)
+                    ? new Bind(chain.getThisObject(), chain.getArg(0), chain.getArg(2), uid, pid,
+                        (String) chain.getArg(11), chain.getArg(1) == null, flags, false) : null;
+                return access.inRequest(chain, request);
+            });
+            hook(group, access.lookup, chain -> {
                 Bind bind = access.current.get();
                 if (bind == null || bind.services != chain.getThisObject() || bind.lookedUp
                         || (bind.uid != Process.SYSTEM_UID && chain.getArg(0) != bind.intent)
@@ -156,22 +156,20 @@ final class BackgroundBindAccess {
                 try { return result != null && access.blocks(bind, result) ? null : result; }
                 catch (ReflectiveOperationException | RuntimeException failure) { return result; }
             });
-        } catch (RuntimeException failure) {
-            outer.unhook();
-            throw failure;
+            group.commit();
         }
         host.launchEvent("READY");
         try { access.installServiceStopDiagnostics(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("SERVICE_STOP_DIAGNOSTICS", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("SERVICE_STOP_DIAGNOSTICS", failure); }
         try { access.installStartService(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_START_SERVICE", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_START_SERVICE", failure); }
         try { access.installSyncScopes(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_SYNC", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_SYNC", failure); }
         try { access.installAccountPolicy(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_ACCOUNT_DIAGNOSTICS", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_ACCOUNT_DIAGNOSTICS", failure); }
     }
 
-    private void installServiceStopDiagnostics(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installServiceStopDiagnostics(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> service = target(loader, "am.ServiceRecord");
         Method stop = method(bind.getDeclaringClass(), "bringDownServiceLocked", void.class, service, boolean.class, int.class);
         Method bound = method(service, "hasAutoCreateConnections", boolean.class);
@@ -209,7 +207,7 @@ final class BackgroundBindAccess {
         return "other";
     }
 
-    private void installAccountPolicy(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installAccountPolicy(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         var manager = target(loader, "accounts.AccountManagerService");
         var session = target(loader, "accounts.AccountManagerService$Session");
         var expectedUi = field(session, "mExpectActivityLaunch", boolean.class);
@@ -226,7 +224,7 @@ final class BackgroundBindAccess {
             String[].class, boolean.class, Bundle.class);
         var contextBind = method(type(loader, "android.app.ContextImpl"), "bindServiceAsUser", boolean.class,
             Intent.class, ServiceConnection.class, Context.BindServiceFlags.class, UserHandle.class);
-        var hooks = new java.util.ArrayList<io.github.libxposed.api.XposedInterface.HookHandle>();
+        var hooks = new java.util.ArrayList<Hooks.HookHandle>();
         try {
             for (Method entry : new Method[]{token, features, accounts, add, addAsUser, addSession}) {
                 hooks.add(hook(module, entry, chain -> {
@@ -256,14 +254,14 @@ final class BackgroundBindAccess {
                 try { return chain.proceed(); }
                 finally { if (previous == null) accountBind.remove(); else accountBind.set(previous); }
             }));
-        } catch (RuntimeException failure) {
-            for (var handle : hooks) handle.unhook();
+        } catch (RuntimeException | LinkageError failure) {
+            Hooks.rollback(hooks);
             throw failure;
         }
         host.launchEvent("ACCOUNT_POLICY_READY");
     }
 
-    private void installSyncScopes(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installSyncScopes(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         var handler = target(loader, "content.SyncManager$SyncHandler");
         var operation = target(loader, "content.SyncOperation");
         var dispatch = method(handler, "dispatchSyncOperation", boolean.class, operation);
@@ -286,26 +284,28 @@ final class BackgroundBindAccess {
         var probe = method(target(loader, "content.SyncManager"), "sendOnUnsyncableAccount", void.class, Context.class,
             type(loader, "android.content.pm.RegisteredServicesCache$ServiceInfo"), int.class,
             target(loader, "content.SyncManager$OnReadyCallback"));
-        var dispatchHook = hook(module, dispatch, chain -> {
-            Object op = chain.getArg(0);
-            SyncRequest request = null;
-            try {
-                boolean automatic = host.coldPolicyReady() && user.getInt(endpoint.get(op)) == 0
-                    && periodicSync(periodic.getBoolean(op), reason.getInt(op), source.getInt(op), parent.getInt(op),
-                        retries.getInt(op), exemption.getInt(op), expediteFallback.getBoolean(op)
-                            || (Boolean) expedited.invoke(op) || (Boolean) expeditedJob.invoke(op) || (Boolean) init.invoke(op),
-                        (Bundle) extras.invoke(op));
-                request = new SyncRequest(automatic ? SyncRoute.PERIODIC : SyncRoute.OTHER,
-                    owningUid.getInt(op), (String) owningPkg.get(op));
-            } catch (ReflectiveOperationException | RuntimeException ignored) { /* Preserve native dispatch. */ }
-            return inSync(chain, request);
-        });
-        try { hook(module, probe, chain -> inSync(chain, new SyncRequest(SyncRoute.PROBE, -1, null))); }
-        catch (RuntimeException failure) { dispatchHook.unhook(); throw failure; }
+        try (var group = module.group()) {
+            hook(group, dispatch, chain -> {
+                Object op = chain.getArg(0);
+                SyncRequest request = null;
+                try {
+                    boolean automatic = host.coldPolicyReady() && user.getInt(endpoint.get(op)) == 0
+                        && periodicSync(periodic.getBoolean(op), reason.getInt(op), source.getInt(op), parent.getInt(op),
+                            retries.getInt(op), exemption.getInt(op), expediteFallback.getBoolean(op)
+                                || (Boolean) expedited.invoke(op) || (Boolean) expeditedJob.invoke(op) || (Boolean) init.invoke(op),
+                            (Bundle) extras.invoke(op));
+                    request = new SyncRequest(automatic ? SyncRoute.PERIODIC : SyncRoute.OTHER,
+                        owningUid.getInt(op), (String) owningPkg.get(op));
+                } catch (ReflectiveOperationException | RuntimeException ignored) { /* Preserve native dispatch. */ }
+                return inSync(chain, request);
+            });
+            hook(group, probe, chain -> inSync(chain, new SyncRequest(SyncRoute.PROBE, -1, null)));
+            group.commit();
+        }
         host.launchEvent("SYNC_READY");
     }
 
-    private Object inSync(io.github.libxposed.api.XposedInterface.Chain chain, SyncRequest request) throws Throwable {
+    private Object inSync(Hooks.Chain chain, SyncRequest request) throws Throwable {
         SyncRequest previous = sync.get();
         sync.set(request);
         try { return chain.proceed(); }
@@ -320,7 +320,7 @@ final class BackgroundBindAccess {
             && !extras.getBoolean("ignore_backoff") && !extras.getBoolean("upload");
     }
 
-    private void installStartService(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installStartService(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> thread = type(loader, "android.app.IApplicationThread");
         Class<?> privileges = type(loader, "android.app.BackgroundStartPrivileges");
         Object noPrivileges = field(privileges, "NONE", privileges).get(null);
@@ -340,7 +340,7 @@ final class BackgroundBindAccess {
         });
     }
 
-    private Object inRequest(io.github.libxposed.api.XposedInterface.Chain chain, Bind request) throws Throwable {
+    private Object inRequest(Hooks.Chain chain, Bind request) throws Throwable {
         Bind previous = current.get();
         if (request == null) current.remove(); else current.set(request);
         try { return chain.proceed(); }

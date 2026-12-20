@@ -23,7 +23,7 @@ final class WindowServerTargets {
         }
         return instance(method,task);
     }
-    record StartUnchecked(Method method,int task,int flags,int count) {}
+    record StartUnchecked(Method method,int task,int realCallingUid,int count) {}
     static StartUnchecked startUnchecked(ClassLoader loader,Class<?> starter)throws Exception{
         String[] names={"com.android.server.wm.ActivityRecord","com.android.server.wm.ActivityRecord",
             "android.service.voice.IVoiceInteractionSession","com.android.internal.app.IVoiceInteractor",null,

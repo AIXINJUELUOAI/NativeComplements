@@ -7,8 +7,8 @@ import android.os.Bundle;
 
 /** No UI or window conversion here: SystemUI selects the foreground after this finishes. */
 public final class WindowShortcutActivity extends Activity {
-    static final String ID="current_window",ACTION=Wire.PKG+".FLOAT_CURRENT";
-    static boolean isCurrent(String pkg,String id){return Wire.PKG.equals(pkg)&&ID.equals(id);}
+    static final String ID="current_window",ACTION=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName()+".FLOAT_CURRENT";
+    static boolean isCurrent(String pkg,String id){return dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName().equals(pkg)&&ID.equals(id);}
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
         if(Intent.ACTION_CREATE_SHORTCUT.equals(getIntent().getAction())){

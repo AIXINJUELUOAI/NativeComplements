@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -12,8 +13,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -29,7 +28,7 @@ import java.util.function.Consumer;
 /** Optional legacy-shade helper, installed by the existing SystemUI entry only. */
 public final class LandscapeShade {
     private static final List<WeakReference<Object>> panels = new ArrayList<>();
-    private static final List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+    private static final List<Hooks.HookHandle> hooks = new ArrayList<>();
     private static volatile boolean ready, enabled;
     private static boolean attempted;
     private static Context context;
@@ -41,7 +40,7 @@ public final class LandscapeShade {
     private static boolean configLogged;
     private LandscapeShade() {}
 
-    public static synchronized void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
+    public static synchronized void install(Hooks module, ClassLoader loader, Consumer<String> log) {
         if (attempted) return;
         attempted = true;
         logger = log;
@@ -89,27 +88,26 @@ public final class LandscapeShade {
         } catch (Throwable failure) {
             ready = false;
             enabled = false;
-            for (XposedInterface.HookHandle hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
-            hooks.clear();
+            Hooks.rollback(hooks);
             note("SHADE_UNAVAILABLE " + failure);
         }
     }
 
-    private static boolean installCompose(XposedModule module, ClassLoader loader) {
-        List<XposedInterface.HookHandle> composeHooks = new ArrayList<>();
+    private static boolean installCompose(Hooks module, ClassLoader loader) {
+        List<Hooks.HookHandle> composeHooks = new ArrayList<>();
         try {
             ComposeShadeLayout.install(module, loader, composeHooks,
                     value -> ready && forceSplit(enabled, new Configuration(value.getConfiguration())));
             hooks.addAll(composeHooks);
             return true;
         } catch (Throwable unavailable) {
-            for (XposedInterface.HookHandle hook : composeHooks) try { hook.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(composeHooks);
             note("SHADE_COMPOSE_UNAVAILABLE " + unavailable.getClass().getSimpleName());
             return false;
         }
     }
 
-    private static void installLegacy(XposedModule module, ClassLoader loader, Class<?> controller,
+    private static void installLegacy(Hooks module, ClassLoader loader, Class<?> controller,
                                       Method shouldUse) throws Exception {
             Class<?> panel = Class.forName("com.android.systemui.shade.NotificationPanelViewController", false, loader);
             updateResources = panel.getDeclaredMethod("updateResources");
@@ -125,13 +123,13 @@ public final class LandscapeShade {
                     || !controllerType || resources.getType() != Resources.class)
                 throw new NoSuchMethodException("legacy shade signatures");
             updateResources.setAccessible(true);
-            hooks.add(module.hook(updateResources).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(updateResources).intercept(chain -> {
                 Object result = chain.proceed();
                 remember(chain.getThisObject());
                 return result;
             }));
             for (Constructor<?> constructor : panel.getDeclaredConstructors()) {
-                hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                hooks.add(module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
                     Object instance = chain.getThisObject();
                     // Constructor work must finish before a queued refresh can run.
@@ -139,7 +137,7 @@ public final class LandscapeShade {
                     return result;
                 }));
             }
-            hooks.add(module.hook(shouldUse).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(shouldUse).intercept(chain -> {
                 // Always run native code first; disabled/portrait/small configurations keep its result.
                 Object original = chain.proceed();
                 Resources value = (Resources) chain.getArg(0);
@@ -174,7 +172,7 @@ public final class LandscapeShade {
         "shade.transition.LargeScreenShadeInterpolatorImpl",
         "statusbar.AbstractLockscreenShadeTransitionController", "statusbar.policy.RemoteInputQuickSettingsDisabler"
     };
-    private static void deoptimizeCallers(XposedModule module, ClassLoader loader) throws Exception {
+    private static void deoptimizeCallers(Hooks module, ClassLoader loader) throws Exception {
         for (int i = 0; i < CALLERS.length; i++) {
             String[] caller = CALLERS[i];
             try {

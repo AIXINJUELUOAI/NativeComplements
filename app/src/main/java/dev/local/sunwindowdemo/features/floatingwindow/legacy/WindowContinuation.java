@@ -1,8 +1,8 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.os.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.function.Consumer;
@@ -49,8 +49,8 @@ final class WindowContinuation {
             }
         }
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    static void install(Hooks module,FrameworkAccess a,WindowEngine engine,List<Hooks.HookHandle> installed,Consumer<String> log){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> fragment=Class.forName("com.android.server.wm.TaskFragment",false,a.task.getClassLoader());
             Set<Method> sleep=new HashSet<>(),possible=new HashSet<>();
@@ -62,26 +62,32 @@ final class WindowContinuation {
             for(Method method:possible)if(method.getReturnType()!=boolean.class)throw new NoSuchMethodException("sleep completion");
             if(visible.getReturnType()!=boolean.class)throw new NoSuchMethodException("visibility predicate");
             a.field(Class.forName("com.android.server.wm.ActivityTaskManagerService",false,a.task.getClassLoader()),"mShuttingDown");
-            for(Method method:sleep)hooks.add(module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            for(Method method:sleep)hooks.add(module.hook(method).intercept(chain->{
                 if(engine.continueHiddenTask(chain.getThisObject()))return false;return chain.proceed();
             }));
-            for(Method method:possible)hooks.add(module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            for(Method method:possible)hooks.add(module.hook(method).intercept(chain->{
                 if(engine.continueHiddenTask(chain.getThisObject()))return true;return chain.proceed();
             }));
-            hooks.add(module.hook(visible).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(visible).intercept(chain->{
                 boolean nativeVisible=(Boolean)chain.proceed();
                 return nativeVisible?!engine.parkHiddenActivity(chain.getThisObject()):engine.continueHiddenActivity(chain.getThisObject());
             }));
             // Callers may already contain ART-inlined visibility checks.
-            module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class));
-            engine.continuationReady();log.accept("EDGE_CONTINUATION_READY hooks="+hooks.size());
+            if(!module.deoptimize(a.method(a.activity,"updateAndCheckVisibility",boolean.class,boolean.class)))
+                throw new IllegalStateException("visibility caller deoptimize");
+            boolean passive=false;
             try{
                 Class<?> helper=Class.forName("com.android.server.wm.EnsureActivitiesVisibleHelper",false,a.task.getClassLoader());
                 Method check=a.method(helper,"setActivityVisibilityState",a.activity,a.activity,boolean.class);
-                if(check.getReturnType()==void.class&&module.deoptimize(check))engine.passiveHiddenReady();
+                passive=check.getReturnType()==void.class&&module.deoptimize(check);
             }catch(Exception|LinkageError unavailable){log.accept("EDGE_BACKGROUND_UNAVAILABLE "+FrameworkAccess.reason(unavailable));}
+            installed.addAll(hooks);
+            log.accept("EDGE_CONTINUATION_READY hooks="+hooks.size());
+            engine.continuationReady();
+            if(passive)engine.passiveHiddenReady();
         }catch(Throwable failure){
-            for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
+            installed.removeAll(hooks);
+            Hooks.rollback(hooks);
             log.accept("EDGE_CONTINUATION_UNAVAILABLE "+FrameworkAccess.reason(failure));
         }
     }

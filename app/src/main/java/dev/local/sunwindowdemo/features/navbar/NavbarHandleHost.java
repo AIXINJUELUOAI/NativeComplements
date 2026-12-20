@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.KeyguardManager;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
@@ -18,8 +19,6 @@ import android.view.Surface;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -32,7 +31,7 @@ final class NavbarHandleHost {
     private static final int NAVIGATION_BAR_PANEL = 2024;
     private static final int FLAG_SLIPPERY = 0x20000000;
     private static final String NAVIGATION = "com.android.systemui.navigationbar.";
-    private final XposedModule module;
+    private final Hooks module;
     private final Class<?> handleType;
     private final Field barView, currentView, imeVisible, bottom, radius, panel, handlePaint, transientShown;
     private Field orientationHandle;
@@ -40,7 +39,7 @@ final class NavbarHandleHost {
     private final Method overviewEnabled, panelExpanded, updateSlippery;
     private int handleId;
 
-    private NavbarHandleHost(XposedModule module, ClassLoader loader, Class<?> bar) throws ReflectiveOperationException {
+    private NavbarHandleHost(Hooks module, ClassLoader loader, Class<?> bar) throws ReflectiveOperationException {
         this.module = module;
         handleType = Class.forName(NAVIGATION + "gestural.NavigationHandle", false, loader);
         Class<?> barViewType = Class.forName(NAVIGATION + "views.NavigationBarView", false, loader);
@@ -70,8 +69,8 @@ final class NavbarHandleHost {
             throw new NoSuchMethodException("Navigation input state");
     }
 
-    static NavbarHandleHost install(XposedModule module, ClassLoader loader, Class<?> bar, NavbarHost host) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    static NavbarHandleHost install(Hooks module, ClassLoader loader, Class<?> bar, NavbarHost host) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             var handles = new NavbarHandleHost(module, loader, bar);
             Method locations = bar.getDeclaredMethod("getButtonLocations", boolean.class, boolean.class);
@@ -86,7 +85,7 @@ final class NavbarHandleHost {
             Method slippery = handles.updateSlippery.getDeclaringClass().getDeclaredMethod("setSlippery", boolean.class);
             if (slippery.getReturnType() != void.class || !module.deoptimize(handles.updateSlippery))
                 throw new IllegalStateException("Nav gesture transfer caller");
-            hooks.add(module.hook(slippery).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(slippery).intercept(chain -> {
                 if (Looper.myLooper() == Looper.getMainLooper() && (boolean) chain.getArg(0)) {
                     var owner = host.ownerOf((View) chain.getThisObject(), handles);
                     if (owner != null && host.immersive(owner) && handles.touchHandle(owner) != null)
@@ -94,7 +93,7 @@ final class NavbarHandleHost {
                 }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(locations).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(locations).intercept(chain -> {
                 Region region = (Region) chain.proceed();
                 Object owner = chain.getThisObject();
                 // Only the native window-local touch-region request. Screen-space calls publish buttons to Launcher.
@@ -103,7 +102,7 @@ final class NavbarHandleHost {
                     handles.reserveTouch(owner, region);
                 return region;
             }));
-            hooks.add(module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(draw).intercept(chain -> {
                 View view = (View) chain.getThisObject();
                 if (Looper.myLooper() != Looper.getMainLooper() || !host.bottomStyle()) return chain.proceed();
                 Object owner = host.handleOwner(view, handles, false);
@@ -126,14 +125,14 @@ final class NavbarHandleHost {
             NavbarHost.log(module, "IMMERSIVE_HANDLE_READY", null);
             return handles;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_HANDLE_UNAVAILABLE", failure);
             return null;
         }
     }
 
     private void installRedrawHooks(Class<?> bar, NavbarHost host) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Method reorient = currentView.getDeclaringClass().getDeclaredMethod("reorient");
             Method windowState = bar.getDeclaredMethod("setWindowState", int.class, int.class, int.class);
@@ -147,7 +146,7 @@ final class NavbarHandleHost {
                     String.class, java.lang.reflect.Array.newInstance(letterbox, 0).getClass());
             for (Method event : new Method[]{reorient, windowState, show, hide, attributes}) {
                 if (event.getReturnType() != void.class) throw new NoSuchMethodException(event.getName());
-                hooks.add(module.hook(event).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                hooks.add(module.hook(event).intercept(chain -> {
                     Object result = chain.proceed();
                     if (Looper.myLooper() != Looper.getMainLooper() || !host.bottomStyle()
                             || (event != reorient && (int) chain.getArg(0) != Display.DEFAULT_DISPLAY)) return result;
@@ -157,7 +156,7 @@ final class NavbarHandleHost {
                 }));
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_HANDLE_REDRAW_UNAVAILABLE", failure);
         }
     }
@@ -176,7 +175,7 @@ final class NavbarHandleHost {
                 throw new NoSuchMethodException("Orientation handle drawing");
             nativeBounds.setAccessible(true);
             orientationHandle = secondary;
-            module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(draw).intercept(chain -> {
                 View view = (View) chain.getThisObject();
                 if (Looper.myLooper() != Looper.getMainLooper() || !host.bottomStyle()
                         || host.handleOwner(view, this, true) == null) return chain.proceed();

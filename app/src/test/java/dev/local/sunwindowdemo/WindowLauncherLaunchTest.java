@@ -80,7 +80,7 @@ public class WindowLauncherLaunchTest {
     Root root;Task task;Activity request,started;Starter starter;Supervisor supervisor;
     final Map<String,XposedInterface.Hooker> hooks=new HashMap<>();
     final List<String> logs=new ArrayList<>();
-    final List<XposedInterface.HookHandle> handles=new ArrayList<>();
+    final List<dev.local.sunwindowdemo.hook.bridge.Hooks.HookHandle> handles=new ArrayList<>();
     int nativeCalls,optionCalls,deopts,installed,unhooked,failAt=-1;boolean deoptAllowed=true,failLog;
     private static void set(Object owner,String name,Object value)throws Exception {
         Field field=owner.getClass().getDeclaredField(name);field.setAccessible(true);field.set(owner,value);
@@ -99,7 +99,7 @@ public class WindowLauncherLaunchTest {
         set(engine,"root",root);set(engine,"lock",new Object());set(engine,"sessions",List.of(mini));set(engine,"pinned",mini);
         access=new WindowLauncherLaunch(a,engine,Starter.class,Options.class,Object.class,line->{logs.add(line);if(failLog)throw new Error("private sink contents");});
     }
-    private XposedModule module() {
+    private dev.local.sunwindowdemo.hook.bridge.Hooks module() {
         XposedModule module=new XposedModule(){};
         module.attachFramework((XposedInterface)Proxy.newProxyInstance(getClass().getClassLoader(),new Class[]{XposedInterface.class},(p,m,args)->{
             if(m.getName().equals("deoptimize")){deopts++;return deoptAllowed;}
@@ -119,7 +119,7 @@ public class WindowLauncherLaunchTest {
                 });
             }
             throw new AssertionError(m);
-        }));return module;
+        }));return new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module);
     }
     private boolean install()throws Exception {
         return access.installRecents(module(),Supervisor.class.getMethod("startActivityFromRecents",int.class,int.class,int.class,SafeOptions.class),

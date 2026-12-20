@@ -78,14 +78,14 @@ final class SuggestionDrag {
             WindowManager.LayoutParams p=new WindowManager.LayoutParams(-1,-1,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT);
             p.gravity=Gravity.TOP|Gravity.LEFT;p.setFitInsetsTypes(0);p.windowAnimations=0;
-            p.setTitle("NativeComplements-suggestion-dismiss");SystemUiHost.trust(p);wm.addView(layer,p);
+            p.setTitle("NativeComplements-suggestion-dismiss");SystemUiOverlay.trust(p);wm.addView(layer,p);
             // Alpha preserves pointer ownership while the original remains laid out.
             button.setAlpha(0);button.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);updateTarget();return true;
         }catch(RuntimeException failure){cancel();return false;}
     }
 
     private void updateTarget(){
-        boolean inside=MiniMagnet.contains(Math.round(dismissBounds.left),Math.round(dismissBounds.top),Math.round(dismissBounds.right),Math.round(dismissBounds.bottom),rawX,rawY,1);
+        boolean inside=dev.local.sunwindowdemo.contracts.HitTest.circle(Math.round(dismissBounds.left),Math.round(dismissBounds.top),Math.round(dismissBounds.right),Math.round(dismissBounds.bottom),rawX,rawY,1);
         if(inside&&!entered)source.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE);
         entered=inside;layer.invalidate();
     }

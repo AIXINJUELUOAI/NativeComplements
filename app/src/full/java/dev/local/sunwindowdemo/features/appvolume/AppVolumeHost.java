@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.BroadcastOptions;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -16,12 +17,11 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.HashMap;
-import java.util.Map;
+import dev.local.sunwindowdemo.audio.runtime.AppLevels;
+import dev.local.sunwindowdemo.foundation.Operation;
+import java.util.function.Supplier;
 import java.util.function.Consumer;
 
 /** SystemUI-only AAudio attenuation, sharing the window/call multiplier owner. */
@@ -30,16 +30,22 @@ public final class AppVolumeHost {
     private static final String SYSTEM_UI="com.android.systemui";
     private final Context context;
     private final Handler worker;
-    private final WindowAudioGain audio;
+    private final PlaybackPorts.Volume audio;
     private final AudioManager manager;
     private final int systemUiUid;
-    private final Map<Integer,Rule> rules=new HashMap<>();
+    private final AppLevels rules=new AppLevels();
+    private Operation births;
     private IBinder owner;
     private IBinder.DeathRecipient death;
     private final Runnable retry=this::sync;
-    private record Rule(String packageName,int level) {}
+    private boolean restoring;
+    private final java.util.concurrent.atomic.AtomicBoolean pendingBirth=new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable born=()->{
+        pendingBirth.set(false);
+        if(restoring||!rules.isEmpty())sync();
+    };
 
-    AppVolumeHost(Context context,Handler worker,WindowAudioGain audio)throws Exception{
+    AppVolumeHost(Context context,Handler worker,PlaybackPorts.Volume audio)throws Exception{
         this.context=context;this.worker=worker;this.audio=audio;
         manager=context.getSystemService(AudioManager.class);
         if(manager==null)throw new IllegalStateException("AudioManager missing");
@@ -47,7 +53,21 @@ public final class AppVolumeHost {
         if((info.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))==0
                 ||info.uid/100000!=Process.myUid()/100000)throw new SecurityException("SystemUI owner");
         systemUiUid=info.uid;
-        audio.onAppBorn=()->worker.post(this::sync);
+    }
+
+    private void playerBorn(){
+        if(pendingBirth.compareAndSet(false,true)&&!worker.post(born))pendingBirth.set(false);
+    }
+
+    private void observePlayers(){
+        if(!rules.isEmpty()){
+            if(births==null)births=audio.onAppPlayer(this::playerBorn);
+        }else if(births!=null){
+            births.close();
+            births=null;
+            worker.removeCallbacks(born);
+            pendingBirth.set(false);
+        }
     }
 
     public static boolean media(AudioAttributes attributes){
@@ -58,7 +78,7 @@ public final class AppVolumeHost {
         catch(ReflectiveOperationException|RuntimeException unavailable){return false;}
     }
 
-    public static void install(XposedModule module,ClassLoader loader,Consumer<String> note){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> note,Supplier<PlaybackPorts.Volume> playback){
         if(Build.VERSION.SDK_INT!=37||!"dada".equals(Build.DEVICE))return;
         try{
             Class<?> service=Class.forName("com.android.server.audio.AudioService",false,loader);
@@ -70,30 +90,52 @@ public final class AppVolumeHost {
                     ||field.getType()!=Context.class||Modifier.isStatic(field.getModifiers()))throw new NoSuchMethodException("audio context");
             field.setAccessible(true);
             if(!module.deoptimize(phase))throw new IllegalStateException("audio boot caller deoptimize");
-            WindowAudioGain.install(module,loader,note);
-            WindowAudioGain gain=WindowAudioGain.installed();
+            PlaybackPorts.Volume gain=playback.get();
             if(gain==null)return;
-            module.hook(ready).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            var connected=new java.util.concurrent.atomic.AtomicBoolean();
+            module.hook(ready).intercept(chain->{
                 Object result=chain.proceed();
+                if(!connected.compareAndSet(false,true))return result;
                 try{
-                    Context context=(Context)field.get(chain.getThisObject());
-                    var thread=new HandlerThread("NativeComplements-AppVolume");thread.start();
-                    var handler=new Handler(thread.getLooper());
-                    var host=new AppVolumeHost(context,handler,gain);
-                    context.getSystemService(AudioManager.class).registerAudioPlaybackCallback(
-                            new AudioManager.AudioPlaybackCallback(){
-                                @Override public void onPlaybackConfigChanged(java.util.List<AudioPlaybackConfiguration> configs){host.sync();}
-                            },handler);
-                    context.registerReceiver(new BroadcastReceiver(){
-                        @Override public void onReceive(Context c,Intent intent){
-                            setResultCode(host.receive(getSentFromUid(),intent)?1:0);
-                        }
-                    },new IntentFilter(ACTION),null,handler,Context.RECEIVER_EXPORTED);
+                    connect((Context)field.get(chain.getThisObject()),gain);
                     note.accept("APP_VOLUME_GAIN_CONNECTED");
-                }catch(Exception failure){note.accept("APP_VOLUME_GAIN_CONNECT_FAILED "+failure.getClass().getSimpleName());}
+                }catch(Exception | LinkageError failure){
+                    connected.set(false);
+                    note.accept("APP_VOLUME_GAIN_CONNECT_FAILED "+failure.getClass().getSimpleName());
+                }
                 return result;
             });
         }catch(Exception failure){note.accept("APP_VOLUME_GAIN_UNAVAILABLE "+failure.getClass().getSimpleName());}
+    }
+
+    static void connect(Context context,PlaybackPorts.Volume gain)throws Exception{
+        var thread=new HandlerThread("NativeComplements-AppVolume");
+        thread.start();
+        try{
+            var handler=new Handler(thread.getLooper());
+            var host=new AppVolumeHost(context,handler,gain);
+            var callback=new AudioManager.AudioPlaybackCallback(){
+                @Override public void onPlaybackConfigChanged(java.util.List<AudioPlaybackConfiguration> configs){
+                    if(host.restoring||!host.rules.isEmpty())host.sync();
+                }
+            };
+            boolean observing=false;
+            try{
+                host.manager.registerAudioPlaybackCallback(callback,handler);
+                observing=true;
+                context.registerReceiver(new BroadcastReceiver(){
+                    @Override public void onReceive(Context c,Intent intent){
+                        setResultCode(host.receive(getSentFromUid(),intent)?1:0);
+                    }
+                },new IntentFilter(ACTION),null,handler,Context.RECEIVER_EXPORTED);
+            }catch(RuntimeException | LinkageError failure){
+                if(observing)try{host.manager.unregisterAudioPlaybackCallback(callback);}catch(RuntimeException ignored){}
+                throw failure;
+            }
+        }catch(Exception | LinkageError failure){
+            thread.quit();
+            throw failure;
+        }
     }
 
     boolean receive(int sender,Intent intent){
@@ -105,16 +147,15 @@ public final class AppVolumeHost {
             boolean reset=intent.getBooleanExtra("reset",false);
             int uid=intent.getIntExtra("uid",-1),level=intent.getIntExtra("level",-1);
             String pkg=intent.getStringExtra("package");
-            if(!reset&&(level<0||level>100||uid<10000||uid/100000!=Process.myUid()/100000
-                    ||!owns(uid,pkg)||!rules.containsKey(uid)&&rules.size()>=512))return false;
+            if(!reset&&(uid<10000||uid/100000!=Process.myUid()/100000
+                    ||!rules.accepts(uid,level)||!owns(uid,pkg)))return false;
             if(!token.equals(owner)){
                 clearOwner();
                 death=()->worker.post(()->{if(token.equals(owner))clearOwner();});
                 token.linkToDeath(death,0);owner=token;
             }
             if(reset)rules.clear();
-            else if(level==100)rules.remove(uid);
-            else rules.put(uid,new Rule(pkg,level));
+            else rules.update(uid,pkg,level);
             return sync();
         }catch(Exception failure){return false;}
     }
@@ -125,25 +166,38 @@ public final class AppVolumeHost {
     }
 
     private void clearOwner(){
-        if(owner!=null){owner.unlinkToDeath(death,0);owner=null;}
+        if(owner!=null){
+            try{owner.unlinkToDeath(death,0);}catch(java.util.NoSuchElementException ignored){}
+            owner=null;death=null;
+        }
         rules.clear();sync();
     }
 
     private boolean sync(){
         worker.removeCallbacks(retry);
+        restoring=true;
         boolean complete=true;
         java.util.List<AudioPlaybackConfiguration> configs;
-        try{configs=manager.getActivePlaybackConfigurations();if(configs==null)throw new IllegalStateException("audio snapshot");}
+        try{
+            observePlayers();
+            configs=manager.getActivePlaybackConfigurations();
+            if(configs==null)throw new IllegalStateException("audio snapshot");
+        }
         catch(RuntimeException unavailable){worker.postDelayed(retry,1000);return false;}
         for(AudioPlaybackConfiguration config:configs)try{
             if(!audio.isAAudio(config))continue;
-            int uid=(Integer)AudioPlaybackConfiguration.class.getMethod("getClientUid").invoke(config);
-            Rule rule=rules.get(uid);
-            float level=rule!=null&&owns(uid,rule.packageName())&&media(config.getAudioAttributes())?rule.level()/100f:1f;
-            if(!audio.known(config)){if(level!=1f)complete=false;continue;}
-            audio.appGain(config,level);
+            // One birth owns both the usage check and the write. Playback snapshots may
+            // contain a parcel copy or a stale entry after an interface ID was recycled.
+            var player=audio.appPlayer(config);
+            int uid=player!=null?player.uid():audio.clientUid(config);
+            String expected=rules.packageName(uid);
+            float level=expected!=null&&owns(uid,expected)
+                    &&media(player!=null?player.attributes():config.getAudioAttributes())?rules.gain(uid):1f;
+            if(player==null){if(level!=1f)complete=false;continue;}
+            player.gain(level);
         }catch(Throwable failure){complete=false;}
         if(!complete)worker.postDelayed(retry,1000);
+        restoring=!complete;
         return complete;
     }
 

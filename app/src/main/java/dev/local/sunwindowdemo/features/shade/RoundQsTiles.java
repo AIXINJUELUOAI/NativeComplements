@@ -1,8 +1,8 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.util.Log;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.Collections;
@@ -13,9 +13,9 @@ import java.util.WeakHashMap;
 final class RoundQsTiles {
     private static final String TAG = "PixelOSControlCenter";
     private static final String SYSTEM_UI = ShadeStore.SYSTEM_UI;
-    private final XposedInterface module;
+    private final Hooks module;
 
-    RoundQsTiles(XposedInterface module) { this.module = module; }
+    RoundQsTiles(Hooks module) { this.module = module; }
     void setEnabled(boolean value) { enabled = ready && value; }
     private static final String TILE_PACKAGE = SYSTEM_UI + ".qs.panels.ui.compose.infinitegrid.";
     private static final int TILE_ICON_ONLY = 2;
@@ -27,7 +27,7 @@ final class RoundQsTiles {
 
     @SuppressWarnings("DiscouragedApi")
     void install(Context context, ClassLoader loader, boolean legacy) {
-        try {
+        try (var group = module.group()) {
             var resources = context.getResources();
             int id = resources.getIdentifier("common_tile_default_tile_height", "dimen", SYSTEM_UI);
             if (id == 0 && !legacy) return;
@@ -48,7 +48,7 @@ final class RoundQsTiles {
             var viewModelPackage = SYSTEM_UI + ".qs.panels.ui.viewmodel.";
             var viewModel = loader.loadClass(viewModelPackage + "TileViewModel");
             var function = loader.loadClass("kotlin.jvm.functions.Function0");
-            var tile = Arrays.stream(tiles.getDeclaredMethods()).filter(method -> {
+            var tile = QsTargets.unique(tiles, method -> {
                 var parameters = method.getParameterTypes();
                 if (!method.getName().equals("Tile") || method.getReturnType() != void.class
                         || !java.lang.reflect.Modifier.isStatic(method.getModifiers())
@@ -60,8 +60,8 @@ final class RoundQsTiles {
                         && (composerIndex == 11 || parameters[11] == boolean.class)
                         && parameters[composerIndex] == composer && parameters[composerIndex + 1] == int.class
                         && parameters[composerIndex + 2] == int.class && parameters[composerIndex + 3] == int.class;
-            }).findFirst().orElseThrow(NoSuchMethodException::new);
-            var tileExpandable = Arrays.stream(tiles.getDeclaredMethods()).filter(method -> {
+            });
+            var tileExpandable = QsTargets.unique(tiles, method -> {
                 var parameters = method.getParameterTypes();
                 return method.getName().equals("TileExpandable") && method.getReturnType() == void.class
                         && java.lang.reflect.Modifier.isStatic(method.getModifiers()) && parameters.length == 9
@@ -70,26 +70,26 @@ final class RoundQsTiles {
                         && parameters[1] == function && parameters[2].getName().equals("androidx.compose.ui.graphics.Shape")
                         && parameters[3] == function && parameters[TILE_MODIFIER] == modifier
                         && parameters[7] == composer && parameters[8] == int.class;
-            }).findFirst().orElseThrow(NoSuchMethodException::new);
+            });
             if (!modifier.isInstance(emptyModifier) || !modifier.isInstance(center) || then.getReturnType() != modifier
                     || heightIn.getReturnType() != modifier || ratio.getReturnType() != modifier
                     || animateShape.getReturnType() != loader.loadClass("androidx.compose.runtime.MutableState"))
                 throw new NoSuchMethodException("QS tile shape helpers");
 
-            module.hook(animateShape).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(animateShape).intercept(chain -> {
                 if (!Boolean.TRUE.equals(roundShape.get()) || !"QSTileCornerRadius".equals(chain.getArg(1))) {
                     return chain.proceed();
                 }
                 return chain.proceed(new Object[] {diameterDp / 2f, chain.getArg(1), chain.getArg(2), chain.getArg(3)});
             });
-            module.hook(tile).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(tile).intercept(chain -> {
                 if (!enabled) return chain.proceed();
                 var previous = roundShape.get();
                 roundShape.set(Boolean.TRUE.equals(chain.getArg(TILE_ICON_ONLY)));
                 try { return chain.proceed(); }
                 finally { if (previous == null) roundShape.remove(); else roundShape.set(previous); }
             });
-            module.hook(tileExpandable).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(tileExpandable).intercept(chain -> {
                 var supplied = chain.getArg(TILE_MODIFIER);
                 var original = supplied == null ? emptyModifier : originalModifiers.getOrDefault(supplied, supplied);
                 if (!enabled && (supplied == null || original == supplied)) return chain.proceed();
@@ -105,6 +105,7 @@ final class RoundQsTiles {
                 args[TILE_MODIFIER] = square;
                 return chain.proceed(args);
             });
+            group.commit();
             ready = true;
             Log.i(TAG, "Native circular quick settings tiles registered");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -113,9 +114,7 @@ final class RoundQsTiles {
     }
 
     private Method findMangled(Class<?> owner, String prefix, Class<?>... parameters) throws NoSuchMethodException {
-        for (var method : owner.getDeclaredMethods()) {
-            if (method.getName().startsWith(prefix) && Arrays.equals(method.getParameterTypes(), parameters)) return method;
-        }
-        throw new NoSuchMethodException(owner.getName() + "." + prefix);
+        return QsTargets.unique(owner, method -> method.getName().startsWith(prefix)
+                && Arrays.equals(method.getParameterTypes(), parameters));
     }
 }

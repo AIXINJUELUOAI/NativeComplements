@@ -35,7 +35,7 @@ fun AppPickerScreen(controller: WindowController, bottomInset: Dp = 0.dp, window
             .sortedWith(compareBy<LaunchableApp> { dev.local.sunwindowdemo.AppCatalog.sectionForLabel(it.label) }
                 .thenBy { it.label }.thenBy { it.packageName })
     }
-    dev.local.sunwindowdemo.features.gamemode.AppListPicker(catalog, "已选择 ${excluded.size} 个应用", bottomInset,
+    dev.local.sunwindowdemo.core.ui.AppListPicker(catalog, "已选择 ${excluded.size} 个应用", bottomInset,
         modifier = Modifier.widthIn(max = 680.dp), loaded = controller.catalogLoaded && (!(windowExclusions && showSystemApps) || systemApps != null)) { app ->
         val checked = app.packageName in excluded
         IconToggleRow(app.label, app.packageName, checked, onChange = { enabled ->

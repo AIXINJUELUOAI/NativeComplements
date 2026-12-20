@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -17,7 +18,6 @@ import android.view.Display;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import io.github.libxposed.api.*;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -37,7 +37,7 @@ public final class NavbarTaskbarHost {
     private final Map<Object, WeakReference<Object>> backgrounds = new WeakHashMap<>();
     private final Field context, destroyed, dragLayer, renderer, ownerControllers, navButtons, transitions, background, windowManager, windowLayout;
     private final Method refreshInsets, gestureNav, providerType, setInsetsSize;
-    private XposedModule module;
+    private Hooks module;
     private Application application;
     private Handler reader;
     private boolean enabled, bottomStyle, observing, transientNavigation;
@@ -72,8 +72,8 @@ public final class NavbarTaskbarHost {
         setInsetsSize = provider.getMethod("setInsetsSize", Insets.class);
     }
 
-    static NavbarTaskbarHost install(XposedModule module, ClassLoader loader) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    static NavbarTaskbarHost install(Hooks module, ClassLoader loader) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Class<?> controller = Class.forName("com.android.launcher3.taskbar.TaskbarInsetsController", false, loader);
             Class<?> provider = Class.forName("android.view.InsetsFrameProvider", false, loader);
@@ -90,14 +90,14 @@ public final class NavbarTaskbarHost {
             if (!module.deoptimize(host.refreshInsets) || !module.deoptimize(dispatchDraw))
                 throw new IllegalStateException("Taskbar native caller deoptimize failed");
             int gravityArgument = setter.getParameterCount() - 2;
-            hooks.add(module.hook(setter).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(setter).intercept(chain -> {
                 Object result = chain.proceed();
                 host.onProvider(chain.getThisObject(), chain.getArg(0),
                         (int) chain.getArg(gravityArgument), (int) chain.getArg(gravityArgument + 1));
                 return result;
             }));
             for (Method draw : new Method[]{rendererDraw, backgroundDraw}) {
-                hooks.add(module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                hooks.add(module.hook(draw).intercept(chain -> {
                     if (!host.hideBackground(chain.getThisObject())) return chain.proceed();
                     Canvas canvas = (Canvas) chain.getArg(0);
                     int save = canvas.save();
@@ -108,7 +108,7 @@ public final class NavbarTaskbarHost {
                 }));
             }
             hooks.add(module.hook(Instrumentation.class.getDeclaredMethod("callApplicationOnCreate", Application.class))
-                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    .intercept(chain -> {
                         Object result = chain.proceed();
                         host.connect((Application) chain.getArg(0));
                         return result;
@@ -122,7 +122,7 @@ public final class NavbarTaskbarHost {
             NavbarHost.log(module, "IMMERSIVE_TASKBAR_READY hooks=" + hooks.size(), null);
             return host;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_TASKBAR_INSTALL_FAILED", error);
             return null;
         }
@@ -189,7 +189,7 @@ public final class NavbarTaskbarHost {
         try {
             Method update = context.getType().getDeclaredMethod("updateSysuiStateFlags", long.class, boolean.class);
             if (update.getReturnType() != void.class) throw new NoSuchMethodException("Taskbar SysUI flags");
-            module.hook(update).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(update).intercept(chain -> {
                 Object result = chain.proceed();
                 Display display = ((Context) chain.getThisObject()).getDisplay();
                 if (Looper.myLooper() == Looper.getMainLooper() && display != null

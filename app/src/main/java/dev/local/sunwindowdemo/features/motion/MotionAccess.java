@@ -1,12 +1,12 @@
 package dev.local.sunwindowdemo.features.motion;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
 import android.database.ContentObserver;
 import android.os.*;
 import dev.local.sunwindowdemo.BuildConfig;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -29,7 +29,7 @@ public final class MotionAccess {
         this.log=log;HandlerThread thread=new HandlerThread("NativeComplements-Motion",android.os.Process.THREAD_PRIORITY_BACKGROUND);
         thread.start();worker=new Handler(thread.getLooper());
     }
-    public static void install(XposedModule module,ClassLoader loader,Consumer<String> log){
+    public static void install(Hooks module,ClassLoader loader,Consumer<String> log){
         try{
             Class<?> activity=Class.forName("com.android.server.wm.ActivityRecord",false,loader);
             Class<?> state=Class.forName(activity.getName()+"$State",false,loader);
@@ -39,7 +39,7 @@ public final class MotionAccess {
             if(changed.getReturnType()!=void.class||uid.getReturnType()!=int.class||pid.getReturnType()!=int.class||focused.getReturnType()!=boolean.class)
                 throw new NoSuchMethodException("motion foreground signatures");
             MotionAccess access=new MotionAccess(log);
-            module.hook(changed).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(changed).intercept(chain->{
                 // RESUMED is set before the client resume transaction. Same-UID page switches do not renew the deadline.
                 Object result=chain.proceed();
                 try{if("RESUMED".equals(String.valueOf(chain.getArg(0)))&&(Boolean)focused.invoke(chain.getThisObject())){

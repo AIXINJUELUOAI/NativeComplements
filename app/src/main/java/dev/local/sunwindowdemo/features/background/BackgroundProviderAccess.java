@@ -1,9 +1,9 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.pm.ApplicationInfo;
 import android.os.Binder;
 import android.os.IBinder;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -41,7 +41,7 @@ final class BackgroundProviderAccess {
         unfreeze = method(am, "unfreezeTemporarily", void.class, app, int.class);
     }
 
-    static void install(XposedModule module, ClassLoader loader, BackgroundHost host)
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         var access = new BackgroundProviderAccess(loader, host);
         Method report = method(target(loader, "am.ContentProviderHelper"), "unstableProviderDied",

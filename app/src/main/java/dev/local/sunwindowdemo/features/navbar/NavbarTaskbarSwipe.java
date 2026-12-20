@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.KeyguardManager;
 import android.animation.ValueAnimator;
 import android.content.Context;
@@ -20,13 +21,12 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import io.github.libxposed.api.XposedModule;
 
 /** Stationary landscape handle; dismissed as soon as Quickstep owns an upward gesture. */
 final class NavbarTaskbarSwipe implements DisplayManager.DisplayListener {
     private static final int NAVIGATION_BAR_PANEL = 2024;
     private final NavbarTaskbarHost host;
-    private final XposedModule module;
+    private final Hooks module;
     private final NavbarTaskbarSampling sampling;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable sync = this::syncResting;
@@ -56,13 +56,13 @@ final class NavbarTaskbarSwipe implements DisplayManager.DisplayListener {
         return context.getApplicationContext().createWindowContext(display, NAVIGATION_BAR_PANEL, null);
     }
 
-    NavbarTaskbarSwipe(XposedModule module, NavbarTaskbarHost host, ClassLoader loader) {
+    NavbarTaskbarSwipe(Hooks module, NavbarTaskbarHost host, ClassLoader loader) {
         this.host = host;
         this.module = module;
         sampling = NavbarTaskbarSampling.resolve(module, loader);
     }
 
-    static NavbarTaskbarSwipe install(XposedModule module, ClassLoader loader, NavbarTaskbarHost host) {
+    static NavbarTaskbarSwipe install(Hooks module, ClassLoader loader, NavbarTaskbarHost host) {
         return new NavbarTaskbarSwipe(module, host, loader);
     }
 

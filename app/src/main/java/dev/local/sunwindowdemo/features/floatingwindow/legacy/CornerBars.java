@@ -1,12 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -47,8 +46,8 @@ final class CornerBars {
         return handler.postDelayed(()->{if(!confirmed(stream))replay.run();},WAIT_MS);
     }
 
-    void install(XposedModule module,ClassLoader loader,List<XposedInterface.HookHandle> parent,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    void install(Hooks module,ClassLoader loader,List<Hooks.HookHandle> parent,Consumer<String> log){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             String wm="com.android.server.wm.";
             Class<?> pointer=Class.forName(wm+"SystemGesturesPointerEventListener",false,loader);
@@ -64,7 +63,7 @@ final class CornerBars {
             Field screenWidth=field(pointer,"screenWidth",int.class),screenHeight=field(pointer,"screenHeight",int.class);
             Field handler=field(policy,"mHandler",Handler.class),lock=field(policy,"mLock",Object.class);
             Field focused=field(policy,"mFocusedWindow",window);
-            hooks.add(module.hook(onPointer).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(onPointer).intercept(chain->{
                 MotionEvent event=(MotionEvent)chain.getArg(0);
                 Object owner=chain.getThisObject();
                 Touch touch=observe(owner,event,displayId);
@@ -72,7 +71,7 @@ final class CornerBars {
                 dispatching.set(touch);
                 try{return chain.proceed();}finally{dispatching.remove();}
             }));
-            hooks.add(module.hook(request).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(request).intercept(chain->{
                 Touch touch=dispatching.get();
                 Object owner=chain.getThisObject(),target=chain.getArg(0);
                 if(touch==null||target==null||listener.get(owner)!=touch.listener()
@@ -100,7 +99,8 @@ final class CornerBars {
             parent.addAll(hooks);
             log.accept("CORNER_BARS_READY");
         }catch(Throwable unavailable){
-            for(XposedInterface.HookHandle hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
+            parent.removeAll(hooks);
+            Hooks.rollback(hooks);
             log.accept("CORNER_BARS_UNAVAILABLE "+unavailable.getClass().getSimpleName());
         }
     }

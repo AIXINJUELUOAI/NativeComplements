@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.manualhbm;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -12,8 +13,6 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Display;
-import io.github.libxposed.api.XposedModule;
-import io.github.libxposed.api.XposedInterface;
 import java.util.function.Consumer;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -37,13 +36,13 @@ public final class ManualHbmModule {
 
     private ManualHbmModule() {}
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT == 37 && "dada".equals(Build.DEVICE)) {
             new ManualHbmModule().installHooks(module, loader, note);
         }
     }
 
-    private void installHooks(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    private void installHooks(Hooks module, ClassLoader loader, Consumer<String> note) {
         try {
             Class<?> dpc = Class.forName("com.android.server.display.DisplayPowerController", false, loader);
             Field id = dpc.getField("mDisplayId");
@@ -63,7 +62,7 @@ public final class ManualHbmModule {
             lowPower = hbm.getField("mIsBlockedByLowPowerMode");
 
             // Preserve the native mode calculation and change only the manual eligibility gate.
-            module.hook(allowed).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(allowed).intercept(chain -> {
                 boolean original = (Boolean) chain.proceed();
                 if (original) return true;
                 DisplaySession session = display;
@@ -76,7 +75,7 @@ public final class ManualHbmModule {
             module.deoptimize(range.getType().getMethod("getCurrentBrightnessMax"));
 
             for (var constructor : dpc.getConstructors()) {
-                module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
                     try {
                         Object instance = chain.getThisObject();

@@ -1,10 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.ActivityOptions;
 import android.content.Intent;
 import dev.local.sunwindowdemo.core.LauncherTargets;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -41,8 +40,8 @@ final class WindowLauncherLaunch {
         instance(a.method(optionsType,"getLaunchTaskFragmentToken"),android.os.IBinder.class);
         instance(a.method(optionsType,"getLaunchBounds"),android.graphics.Rect.class);
     }
-    static WindowLauncherLaunch install(XposedModule module,FrameworkAccess a,WindowEngine engine,
-            List<XposedInterface.HookHandle> handles,Consumer<String> log) {
+    static WindowLauncherLaunch install(Hooks module,FrameworkAccess a,WindowEngine engine,
+            List<Hooks.HookHandle> handles,Consumer<String> log) {
         try {
             ClassLoader loader=a.task.getClassLoader();
             Class<?> starter=Class.forName("com.android.server.wm.ActivityStarter",false,loader);
@@ -59,18 +58,18 @@ final class WindowLauncherLaunch {
             return null;
         }
     }
-    boolean installRecents(XposedModule module,Method fromRecents,Method options,List<XposedInterface.HookHandle> handles) {
+    boolean installRecents(Hooks module,Method fromRecents,Method options,List<Hooks.HookHandle> handles) {
         return installRecents(module,fromRecents,options,null,handles);
     }
-    boolean installRecents(XposedModule module,Method fromRecents,Method options,Method post,List<XposedInterface.HookHandle> handles) {
-        List<XposedInterface.HookHandle> local=new ArrayList<>();
+    boolean installRecents(Hooks module,Method fromRecents,Method options,Method post,List<Hooks.HookHandle> handles) {
+        List<Hooks.HookHandle> local=new ArrayList<>();
         try {
             // The verified supervisor is the direct native caller of getOptions(supervisor).
             if(!module.deoptimize(fromRecents)||!module.deoptimize(options))throw new IllegalStateException("recents deopt");
             hook(module,fromRecents,options,local);
             if(post!=null){
                 if(!module.deoptimize(post))throw new IllegalStateException("recents completion deopt");
-                local.add(module.hook(post).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                local.add(module.hook(post).intercept(chain->{
                     Object result=chain.proceed();
                     // Native has passed credential checks and moved the task, but still defers layout.
                     // Prepare the cover here, not after continueWindowLayout exposes the new geometry.
@@ -88,7 +87,8 @@ final class WindowLauncherLaunch {
             handles.addAll(local);ready=true;note("MINI_LAUNCH_NATIVE_READY");return true;
         }catch(Throwable failure) {
             ready=false;
-            for(XposedInterface.HookHandle handle:local)try{handle.unhook();}catch(Throwable ignored){}
+            try{handles.removeAll(local);}catch(Throwable ignored){}
+            Hooks.rollback(local);
             note("MINI_LAUNCH_NATIVE_UNAVAILABLE "+failure.getClass().getSimpleName());return false;
         }
     }
@@ -152,8 +152,8 @@ final class WindowLauncherLaunch {
             observed=safe==null;
         }
     }
-    void hook(XposedModule module,Method fromRecents,Method options,List<XposedInterface.HookHandle> handles)throws Throwable {
-        handles.add(module.hook(options).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+    void hook(Hooks module,Method fromRecents,Method options,List<Hooks.HookHandle> handles)throws Throwable {
+        handles.add(module.hook(options).intercept(chain->{
             Object result=chain.proceed(); // Preserve even a native null, result identity and original Throwable.
             Recent scope=recent.get();
             try {
@@ -164,7 +164,7 @@ final class WindowLauncherLaunch {
             }catch(Throwable failure){if(scope!=null)scope.allowed=false;note("MINI_RECENTS_OPTIONS_UNAVAILABLE");}
             return result;
         }));
-        handles.add(module.hook(fromRecents).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        handles.add(module.hook(fromRecents).intercept(chain->{
             Recent previous=recent.get(),scope=null;
             try {
                 recent.remove();

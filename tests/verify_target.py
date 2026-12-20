@@ -73,8 +73,6 @@ for cls,kind,name,sig in [
 assert any(f['name']=='mAppCompatController' and f['type']=='Lcom/android/server/wm/AppCompatController;'
            for f in classes['Lcom/android/server/wm/ActivityRecord;']['fields'])
 print('PASS: native floating size-compat cache release members; on-device restored layout remains unverified')
-import runpy
-runpy.run_path(str(root/'tests/verify_icon_target.py'),run_name='__main__')
 
 # Additional target signatures are preserved separately to retain original inventories.
 rotation=json.loads((root/'tests/target/rotation-members.json').read_text())
@@ -250,3 +248,7 @@ for cls,name,descriptor in [
  ('Lcom/android/server/audio/PlaybackActivityMonitor;','mPlayerLock','Ljava/lang/Object;')]:
  assert any(f['name']==name and f['type']==descriptor and not f['access']&8 for f in audio_gain['classes'][cls]['fields']),(cls,name,descriptor)
 print('PASS: archived AAudio birth, native multiplier and player release boundary; live MMAP silence/restoration remains unverified')
+
+# Keep the external device archive check mandatory, after all repository inventories.
+import runpy
+runpy.run_path(str(root/'tests/verify_icon_target.py'),run_name='__main__')

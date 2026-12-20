@@ -2,7 +2,7 @@ package dev.local.sunwindowdemo.features.barrage;
 
 import android.content.*;
 import android.os.Bundle;
-import dev.local.sunwindowdemo.Rules;
+import dev.local.sunwindowdemo.contracts.PackageNames;
 import java.util.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,10 +37,8 @@ public final class BarrageStore {
     public static void color(Context c,int value){migrate(c);prefs(c).edit().putInt("color",color(value)).apply();changed(c);}
     public static void speed(Context c,int value){migrate(c);prefs(c).edit().putInt("speed",speed(value)).apply();changed(c);}
     public static void size(Context c,int value){migrate(c);prefs(c).edit().putInt("size",size(value)).apply();changed(c);}
-    /** The game-mode page owns the selection; barrage reloads when that list changes. */
-    public static void gamesChanged(Context c){changed(c);}
     public static void select(Context c,String pkg,boolean selected){
-        if(!Rules.validPackage(pkg))throw new IllegalArgumentException("barrage package");
+        if(!PackageNames.valid(pkg))throw new IllegalArgumentException("barrage package");
         migrate(c);Set<String> apps=new HashSet<>(prefs(c).getStringSet("apps",Set.of()));
         if(selected)apps.add(pkg);else apps.remove(pkg);
         if(apps.size()>512)throw new IllegalArgumentException("barrage app limit");
@@ -53,7 +51,7 @@ public final class BarrageStore {
         JSONArray array=history(c);ArrayList<Bundle> result=new ArrayList<>();
         for(int i=0;i<array.length();i++){
             JSONObject item=array.optJSONObject(i);if(item==null)continue;
-            String pkg=item.optString("package","");if(!Rules.validPackage(pkg))continue;
+            String pkg=item.optString("package","");if(!PackageNames.valid(pkg))continue;
             Bundle entry=new Bundle();
             entry.putString("package",pkg);
             entry.putLong("time",item.optLong("time",0));
@@ -66,7 +64,7 @@ public final class BarrageStore {
     }
 
     public static boolean addHistory(Context c,Bundle entry){
-        String pkg=entry.getString("package","");if(!Rules.validPackage(pkg))throw new IllegalArgumentException("barrage history package");
+        String pkg=entry.getString("package","");if(!PackageNames.valid(pkg))throw new IllegalArgumentException("barrage history package");
         long time=entry.getLong("time",0);if(time<=0)time=System.currentTimeMillis();
         String app=trim(entry.getString("app",""),80),source=trim(entry.getString("source",""),80),text=trim(entry.getString("text",""),240);
         if(source.isEmpty()&&text.isEmpty())throw new IllegalArgumentException("barrage history content");

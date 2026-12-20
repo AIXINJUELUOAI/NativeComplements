@@ -33,7 +33,7 @@ class SuggestionHostTest {
             }
         }
         Shadows.shadowOf(context.packageManager).addResolveInfoForIntent(intent, info)
-        val host = SuggestionHost(context)
+        val host = SuggestionHost(context, SystemUiLaunchers::suggestion, Wire::inputDigits)
         val settings = Bundle().apply { putBoolean("enabled", true); putBoolean("window", false) }
         ReflectionHelpers.setField(host, "settings", settings)
         val open = SuggestionHost::class.java.getDeclaredMethod("open", Intent::class.java, String::class.java, Runnable::class.java).apply { isAccessible = true }
@@ -47,7 +47,7 @@ class SuggestionHostTest {
             settings.putBoolean("window", true)
             open.invoke(host, intent, "example.target", Runnable { completed++ })
             assertEquals(1, completed)
-            val attempt = ReflectionHelpers.getField<dev.local.sunwindowdemo.features.suggestions.SuggestionRules.Attempt>(host, "opening")
+            val attempt = ReflectionHelpers.getField<dev.local.sunwindowdemo.foundation.LatestOperation>(host, "opening")
             assertFalse(attempt.running())
             assertNull(Shadows.shadowOf(context).nextStartedActivity)
         } finally {

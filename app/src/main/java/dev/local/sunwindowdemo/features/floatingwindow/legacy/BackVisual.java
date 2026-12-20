@@ -1,10 +1,10 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.*;
 import android.graphics.RectF;
 import android.os.*;
 import android.view.SurfaceControl;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 
 /** Optional Launcher preview handoff. Only SystemUI can read or claim a fresh task pose. */
@@ -31,15 +31,15 @@ final class BackVisual {
             return true;
         }
     };
-    static void install(XposedModule module,ClassLoader loader){
-        java.util.List<XposedInterface.HookHandle> hooks=new java.util.ArrayList<>();
+    static void install(Hooks module,ClassLoader loader){
+        java.util.List<Hooks.HookHandle> hooks=new java.util.ArrayList<>();
         try{
             Class<?> type=Class.forName("com.android.quickstep.LauncherBackAnimationController",false,loader);
             Field target=field(type,"mBackTarget"),launcher=field(type,"mLauncher"),startRect=field(type,"mStartRect");
             Class<?> targetType=target.getType();Field id=field(targetType,"taskId"),leash=field(targetType,"leash");
             Method transform=type.getDeclaredMethod("applyTransform",RectF.class,float.class);transform.setAccessible(true);
             Method finish=type.getDeclaredMethod("onCancelFinished");finish.setAccessible(true);
-            hooks.add(module.hook(transform).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(transform).intercept(chain->{
                 Object result=chain.proceed();
                 try{Object value=target.get(chain.getThisObject());
                     if(value!=null){int task=id.getInt(value);SurfaceControl surface=(SurfaceControl)leash.get(value);
@@ -54,7 +54,7 @@ final class BackVisual {
                     }
                 }catch(Throwable ignored){}return result;
             }));
-            hooks.add(module.hook(finish).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(finish).intercept(chain->{
                 Object value=target.get(chain.getThisObject());
                 boolean ours=value!=null&&claimed==id.getInt(value)&&SystemClock.elapsedRealtime()-claimedAt<2500;
                 Object result=chain.proceed();
@@ -79,7 +79,7 @@ final class BackVisual {
                 }
                 return result;
             }));
-        }catch(Throwable unavailable){for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}android.util.Log.w("NativeComplements","BACK_VISUAL_UNAVAILABLE");}
+        }catch(Throwable unavailable){Hooks.rollback(hooks);android.util.Log.w("NativeComplements","BACK_VISUAL_UNAVAILABLE");}
     }
     static void publish(Context c){
         try{systemUiUid=c.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;

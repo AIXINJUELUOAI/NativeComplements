@@ -1,11 +1,10 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.AtomicFile;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
@@ -70,36 +69,35 @@ final class BackgroundFreezerAccess {
         if ((Integer) binder.invoke(freezer, pid, false, 0) != 0) throw new IOException("Binder recovery failed");
     }
 
-    static BackgroundFreezerAccess install(XposedModule module, ClassLoader loader, BackgroundHost host,
+    static BackgroundFreezerAccess install(Hooks module, ClassLoader loader, BackgroundHost host,
                                            Eligibility eligibility, Eligibility blockFreeze) throws ReflectiveOperationException {
         BackgroundFreezerAccess access = new BackgroundFreezerAccess(loader, host, eligibility);
         Class<?> process = target(loader, "am.ProcessRecord");
         Method freeze = method(target(loader, "am.CachedAppOptimizer$FreezeHandler"), "freezeProcess", void.class, process);
         Method apply = method(target(loader, "am.Freezer"), "setProcessFrozen", void.class, int.class, int.class, boolean.class);
         Method cleanup = method(target(loader, "am.CachedAppOptimizer"), "onCleanupApplicationRecordLocked", void.class, process);
-        var context = hook(module, freeze, chain -> {
-            Object app = chain.getArg(0);
-            Object manager = host.manager();
-            if (manager != null) {
-                synchronized (access.procLock.get(manager)) {
-                    if (blockFreeze.shouldFreeze(app)) {
-                        access.thaw.invoke(access.optimizerOwner.get(chain.getThisObject()), app, 0);
-                        return null;
+        try (var group = module.group()) {
+            hook(group, freeze, chain -> {
+                Object app = chain.getArg(0);
+                Object manager = host.manager();
+                if (manager != null) {
+                    synchronized (access.procLock.get(manager)) {
+                        if (blockFreeze.shouldFreeze(app)) {
+                            access.thaw.invoke(access.optimizerOwner.get(chain.getThisObject()), app, 0);
+                            return null;
+                        }
                     }
                 }
-            }
-            if (!host.enabled() || !eligibility.shouldFreeze(app)) return chain.proceed();
-            Target previous = access.target.get();
-            access.target.set(new Target(access.optimizerOwner.get(chain.getThisObject()), app,
-                (Integer) access.pid.invoke(app), (Long) access.sequence.invoke(app)));
-            try { return chain.proceed(); }
-            finally { if (previous == null) access.target.remove(); else access.target.set(previous); }
-        });
-        XposedInterface.HookHandle applyHandle = null;
-        try {
+                if (!host.enabled() || !eligibility.shouldFreeze(app)) return chain.proceed();
+                Target previous = access.target.get();
+                access.target.set(new Target(access.optimizerOwner.get(chain.getThisObject()), app,
+                    (Integer) access.pid.invoke(app), (Long) access.sequence.invoke(app)));
+                try { return chain.proceed(); }
+                finally { if (previous == null) access.target.remove(); else access.target.set(previous); }
+            });
             // A thaw failure must reach Android's failure handling, which keeps the frozen record for recovery.
-            applyHandle = module.hook(apply).setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH).intercept(access::apply);
-            hook(module, cleanup, chain -> {
+            group.hook(apply).propagate().intercept(access::apply);
+            hook(group, cleanup, chain -> {
                 Object result = chain.proceed();
                 Object app = chain.getArg(0);
                 for (Owned previous : access.owned.values()) {
@@ -107,16 +105,13 @@ final class BackgroundFreezerAccess {
                 }
                 return result;
             });
-        } catch (RuntimeException failure) {
-            context.unhook();
-            if (applyHandle != null) applyHandle.unhook();
-            throw failure;
+            group.commit();
         }
         host.freezerEvent("V2_READY");
         return access;
     }
 
-    private Object apply(XposedInterface.Chain chain) throws Throwable {
+    private Object apply(Hooks.Chain chain) throws Throwable {
         int pid = (Integer) chain.getArg(0), uid = (Integer) chain.getArg(1);
         if (!(Boolean) chain.getArg(2)) return thawOwned(chain, pid);
         Target app = target.get();
@@ -135,7 +130,7 @@ final class BackgroundFreezerAccess {
         }
     }
 
-    private Object thawOwned(XposedInterface.Chain chain, int pid) throws Throwable {
+    private Object thawOwned(Hooks.Chain chain, int pid) throws Throwable {
         Owned previous = owned.get(pid);
         if (previous == null) return chain.proceed();
         if (!sameProcess(previous)) {

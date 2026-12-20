@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.callblocking;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.content.Context;
 import android.database.ContentObserver;
 import android.net.Uri;
@@ -11,12 +13,11 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import dev.local.sunwindowdemo.BuildConfig;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 
 /** Android 17 Telecom filtering, independent of window hooks and the default screening app. */
-public final class CallBlockingModule extends XposedModule {
+public final class CallBlockingModule extends HookModule {
     private boolean eligible,attempted;
     private volatile Bundle config=Bundle.EMPTY;
     private Context context;
@@ -34,11 +35,11 @@ public final class CallBlockingModule extends XposedModule {
     private long lastFailure;
     private HostSnapshot snapshot;
 
-    @Override public void onModuleLoaded(ModuleLoadedParam p){eligible=p.isSystemServer();}
-    @Override public void onSystemServerStarting(SystemServerStartingParam p){
+    @Override public void onModuleLoaded(ProcessInfo p){eligible=p.isSystemServer();}
+    @Override public void onSystemServerStarting(Server p){
         if(!eligible||attempted)return;
         attempted=true;
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             ClassLoader loader=p.getClassLoader();
             Class<?> manager=Class.forName("com.android.server.telecom.CallsManager",false,loader);
@@ -69,13 +70,13 @@ public final class CallBlockingModule extends XposedModule {
                 throw new NoSuchMethodException("Telecom filter signatures");
             // All reflection is resolved before installing anything. A missing API disables only this feature.
             for(Constructor<?> constructor:manager.getDeclaredConstructors()){
-                hooks.add(hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                hooks.add(nativeHooks.hook(constructor).intercept(chain->{
                     Object out=chain.proceed();
                     try{connect((Context)managerContext.invoke(chain.getThisObject()));}catch(Throwable e){failure(e);}
                     return out;
                 }));
             }
-            hooks.add(hook(filtering).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(nativeHooks.hook(filtering).intercept(chain->{
                 Object replacement=null;Bundle entry=null;
                 try{
                     Object original=chain.getArg(1);
@@ -99,7 +100,7 @@ public final class CallBlockingModule extends XposedModule {
             }));
             note("CALL_BLOCKING_HOOK_READY hooks="+hooks.size()+" version="+BuildConfig.VERSION_NAME);
         }catch(Throwable e){
-            for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             note("CALL_BLOCKING_DISABLED "+e.getClass().getSimpleName());
         }
     }
@@ -266,5 +267,5 @@ public final class CallBlockingModule extends XposedModule {
         note("CALL_BLOCKING_ERROR type="+e.getClass().getSimpleName()+" cause="+root.getClass().getSimpleName()+" at="+where
             +" elapsed="+now+" thread="+Thread.currentThread().getName());
     }
-    private void note(String text){try{log(android.util.Log.INFO,"NativeComplements",text);}catch(Throwable ignored){}}
+    private void note(String text){try{nativeHooks.log(android.util.Log.INFO,"NativeComplements",text);}catch(Throwable ignored){}}
 }

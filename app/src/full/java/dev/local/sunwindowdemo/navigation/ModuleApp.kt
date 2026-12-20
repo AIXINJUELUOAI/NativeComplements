@@ -33,6 +33,7 @@ import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchScreen
 import dev.local.sunwindowdemo.features.floatingwindow.ui.*
 import dev.local.sunwindowdemo.features.barrage.BarrageHistoryScreen
 import dev.local.sunwindowdemo.features.barrage.BarrageScreen
+import dev.local.sunwindowdemo.features.barrage.BarrageRow
 import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
 import dev.local.sunwindowdemo.features.background.BackgroundAppActions
 import dev.local.sunwindowdemo.features.background.BackgroundAppScreen
@@ -146,11 +147,12 @@ fun ModuleApp(
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
-            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
+            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() },
+                navigationOptions = { dev.local.sunwindowdemo.features.navbar.NavbarOptions() })
             Page.SystemControls -> ShadeScreen(bottomInset, section = ShadeSection.Controls)
             Page.Motion -> MotionScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.GameMode -> GameModeScreen(controller.apps, controller.catalogLoaded, bottomInset,
-                onQuick = { navigate(Page.GameQuick) }, onBarrage = { navigate(Page.Barrage) }, onCorner = { navigate(Page.GameCorner) },
+                onQuick = { navigate(Page.GameQuick) }, barrageRow = { BarrageRow { navigate(Page.Barrage) } }, onCorner = { navigate(Page.GameCorner) },
                 onHandle = { navigate(Page.GameHandle) })
             Page.GameHandle -> GameHandlePositionScreen(bottomInset)
             Page.GameCorner -> GameCornerScreen(bottomInset)
@@ -199,7 +201,7 @@ fun ModuleApp(
                             enablePrompt = controller.enablePrompt, enableChecking = controller.enableChecking,
                             dismissEnablePrompt = controller::dismissEnablePrompt, confirmEnablePrompt = controller::confirmEnablePrompt)
                     }
-                    Page.Suggestions -> SuggestionScreen(controller, onSupportedApps = { navigate(Page.SuggestionApps) })
+                    Page.Suggestions -> SuggestionScreen(controller.apps, controller.catalogLoaded) { navigate(Page.SuggestionApps) }
                     Page.SuggestionApps -> SuggestionAppsScreen()
                     Page.Gestures -> GestureScreen(controller.preferences, controller::boolean, controller::number)
                     Page.Behavior -> BehaviorScreen(controller.preferences, controller::boolean, controller::number)

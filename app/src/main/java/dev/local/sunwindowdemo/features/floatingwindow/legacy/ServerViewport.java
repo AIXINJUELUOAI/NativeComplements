@@ -1,9 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.res.Configuration;
 import android.os.IBinder;
 import android.graphics.Rect;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 
@@ -70,7 +70,13 @@ final class ServerViewport {
         Object mapped=mapper.map(outgoing);
         if(mapped!=outgoing)a.call(outgoing,"set",new Class<?>[]{outgoing.getClass(),boolean.class},mapped,true);
     }
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,List<XposedInterface.HookHandle> handles)throws Exception{
+    private record Binding(Executable target,Hooks.Hooker callback) {}
+    @FunctionalInterface interface Prepared {
+        void install(Hooks module,List<Hooks.HookHandle> handles);
+    }
+    /** Resolve every outgoing configuration and insets path before intercepting any of them. */
+    static Prepared prepare(FrameworkAccess a,WindowEngine engine)throws Exception{
+        List<Binding> bindings=new ArrayList<>();
         ServerViewport policy=new ServerViewport(a);
         String[] names={"LaunchActivityItem","ActivityRelaunchItem","ActivityConfigurationChangeItem","MoveToDisplayItem","WindowStateResizeItem"};
         for(String name:names){
@@ -83,7 +89,7 @@ final class ServerViewport {
                 for(int i=1;i<types.length;i++)if(types[i]==Configuration.class)lastConfiguration=i;
                 final int overrideIndex=lastConfiguration;
                 constructor.setAccessible(true);
-                handles.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                bindings.add(new Binding(constructor,chain->{
                     Object owner=window?engine.clientOwner(chain.getArg(0)):null;
                     boolean owned=window?owner!=null:engine.ownsActivityToken((IBinder)chain.getArg(0));
                     boolean entry=name.equals("LaunchActivityItem")||name.equals("ActivityRelaunchItem");
@@ -113,7 +119,7 @@ final class ServerViewport {
         Field itemConfig=a.field(item,"mConfiguration"),itemDevice=a.field(item,"mDeviceId");
         Constructor<?> newItem=item.getDeclaredConstructor(Configuration.class,int.class);newItem.setAccessible(true);
         Method schedule=a.method(process,"scheduleClientTransactionItem",Class.forName("android.app.IApplicationThread"),Class.forName("android.app.servertransaction.ClientTransactionItem"));
-        handles.add(module.hook(schedule).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        bindings.add(new Binding(schedule,chain->{
             Object outgoing=chain.getArg(1),source=configActivity.get(chain.getThisObject());
             if(!engine.idle()&&item.isInstance(outgoing)&&source!=null&&engine.owns(a.call(source,"getTask"))){
                 Configuration original=(Configuration)itemConfig.get(outgoing);
@@ -150,7 +156,7 @@ final class ServerViewport {
             if(client<0||attributes<0||(result<0&&returnedRelayout==null))continue;
             final int clientIndex=client,resultIndex=result,attributesIndex=attributes;
             final Field addRelayout=returnedRelayout,addCode=returnedCode;method.setAccessible(true);
-            handles.add(module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            bindings.add(new Binding(method,chain->{
                 // Revoke before a same-window secure/bouncer flag update can enter native layout.
                 boolean security=engine.audioWindowAttributesChanging((android.view.WindowManager.LayoutParams)chain.getArg(attributesIndex));
                 Object value;
@@ -176,11 +182,14 @@ final class ServerViewport {
         Class<?> state=Class.forName("android.view.InsetsState");
         Class<?> controls=Class.forName("android.view.InsetsSourceControl$Array");
         Method notify=a.method(proxy,"insetsControlChanged",state,controls);
-        handles.add(module.hook(notify).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        bindings.add(new Binding(notify,chain->{
             Object owner=engine.clientOwner(chain.getThisObject());
             if(owner==null)return chain.proceed();
             return chain.proceed(new Object[]{engine.ownerInsets(owner,chain.getArg(0)),chain.getArg(1)});
         }));
-        module.log(4,"SunWindowDemo5","VIEWPORT_READY system-side launch/process/activity/add/resize/relayout logical-display");
+        return (module,handles)->{
+            for(Binding binding:bindings)handles.add(module.hook(binding.target()).intercept(binding.callback()));
+            module.log(4,"SunWindowDemo5","VIEWPORT_READY system-side launch/process/activity/add/resize/relayout logical-display");
+        };
     }
 }

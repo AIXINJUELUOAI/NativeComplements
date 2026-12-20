@@ -1,5 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.contracts.BackgroundProtection;
+import dev.local.sunwindowdemo.window.runtime.WindowRouting;
+
 import android.app.KeyguardManager;
 import android.app.ActivityOptions;
 import android.content.*;
@@ -21,6 +25,15 @@ import org.json.*;
  * No global freeform override or system configuration writes. Explicit suggestion input is isolated.
  */
 final class WindowEngine {
+    /** Exact ActivityRecord identity stays in WM. Only changed() enters the timing policy. */
+    static final class LaunchCover extends LaunchCoverFlow {
+        private Object target;
+        LaunchCover(long now){super(now);}
+        void target(Object value,long now){
+            if(active()&&value!=null&&target!=value){target=value;changed(now);}
+        }
+        @Override void finish(){target=null;super.finish();}
+    }
     final FrameworkAccess a;
     private final AndroidWindowPresentation presentation;
     private final Consumer<String> log;
@@ -31,13 +44,15 @@ final class WindowEngine {
     void launchRoutingReady(){launchRoutingReady=true;}
     private Context context;
     private Object wms, root, lock, atm;
-    private Handler handler;
+    private volatile Handler handler;
     private Choreographer frames,swipeFrames;
     private WindowAudio audio;
+    private PlaybackPorts.Mute playback;
+    void windowPlayback(PlaybackPorts.Mute playback){this.playback=playback;}
     private TaskCleanupGuard cleanup;
-    void installCleanupGuard(io.github.libxposed.api.XposedModule module,ClassLoader loader){
+    void installCleanupGuard(Hooks module,ClassLoader loader,java.util.List<Hooks.HookHandle> handles){
         TaskCleanupGuard guard=new TaskCleanupGuard(log);
-        if(guard.install(module,loader))cleanup=guard;
+        if(guard.install(module,loader,handles))cleanup=guard;
     }
     private boolean visibleResumeReady;
     void visibleResumeReady(){visibleResumeReady=true;}
@@ -138,6 +153,10 @@ final class WindowEngine {
     private boolean controlUid(int uid){return uid>=0&&(uid==clientUid||uid==uiUid);}
     private volatile boolean hideRecents;
     private long frameSequence;
+    private static final java.util.Set<String> CONTROLS=java.util.Set.of(
+        "CONTACT_SURFACE","CONTACTS","RESIZE","END_RESIZE","CANCEL_RESIZE","MOVE","RELEASE","DOCK",
+        "MINI","NORMAL","FULL","CLOSE","MINI_SIZE","MUTE","RESTORE_MINI","MINI_DRAG","MINI_DRAG_CANCEL",
+        "EDGE_DRAG","EDGE_DOCK","EDGE_BAR_DRAG","EDGE_BAR_DOCK","EDGE_DRAG_CANCEL");
     static final String HISTORY=Wire.PKG+".HISTORY",HISTORY_QUERY=Wire.PKG+".HISTORY_QUERY";
     private final WindowHistory history=new WindowHistory();
     private final AtomicFile historyFile=new AtomicFile(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.systemFile("sunwindow-hidden-tasks.json"));
@@ -147,11 +166,11 @@ final class WindowEngine {
     private final Binder controlChannel=new Binder(){
         @Override protected boolean onTransact(int code,Parcel data,Parcel reply,int flags) throws RemoteException {
             if(code==Wire.CORNER_BAR_CLAIM){
-                if(uiUid<0||Binder.getCallingUid()!=uiUid||handler==null)return false;
+                Handler queue=handler;
+                if(uiUid<0||Binder.getCallingUid()!=uiUid||queue==null)return false;
                 data.enforceInterface(Wire.CHANNEL);
                 IBinder lease=data.readStrongBinder();int device=data.readInt();long down=data.readLong();data.enforceNoDataAvail();
-                handler.post(()->{if(uiReady&&lease!=null&&lease==uiLease&&lease.isBinderAlive())cornerBars.confirm(device,down);});
-                return true;
+                return queue.post(()->{if(uiReady&&lease!=null&&lease==uiLease&&lease.isBinderAlive())cornerBars.confirm(device,down);});
             }
             if(code==Wire.PREPARE_BACK||code==Wire.CANCEL_BACK||code==Wire.FINISH_BACK||code==Wire.PREPARE_SWIPE){
                 if(uiUid<0||Binder.getCallingUid()!=uiUid)return false;
@@ -162,7 +181,11 @@ final class WindowEngine {
                     boolean accepted=prepareBack(task,pkg,token,card,radius,null,true);
                     if(reply!=null){reply.writeNoException();reply.writeBoolean(accepted);}return true;
                 }
-                if(code==Wire.CANCEL_BACK){String token=data.readString();data.enforceNoDataAvail();handler.post(()->cancelBackPreparation(token));return true;}
+                if(code==Wire.CANCEL_BACK){
+                    String token=data.readString();data.enforceNoDataAvail();
+                    Handler queue=handler;
+                    return queue!=null&&queue.post(()->cancelBackPreparation(token));
+                }
                 if(code==Wire.FINISH_BACK){
                     String token=data.readString();data.enforceNoDataAvail();if(reply==null)return false;
                     try(android.view.SurfaceControl.Transaction mask=backFinishMask(token)){
@@ -171,9 +194,10 @@ final class WindowEngine {
                 }
                 int task=data.readInt();String pkg=data.readString(),token=data.readString();
                 android.graphics.RectF pose=data.readTypedObject(android.graphics.RectF.CREATOR);float radius=data.readFloat();
-                android.view.SurfaceControl leash=data.readTypedObject(android.view.SurfaceControl.CREATOR);data.enforceNoDataAvail();
-                boolean accepted=prepareBack(task,pkg,token,pose,radius,leash,false);
-                if(leash!=null)leash.release();
+                android.view.SurfaceControl leash=data.readTypedObject(android.view.SurfaceControl.CREATOR);
+                boolean accepted;
+                try{data.enforceNoDataAvail();accepted=prepareBack(task,pkg,token,pose,radius,leash,false);}
+                finally{if(leash!=null)leash.release();}
                 if(reply!=null){reply.writeNoException();reply.writeBoolean(accepted);}return true;
             }
             if(code!=Wire.MESSAGE)return super.onTransact(code,data,reply,flags);
@@ -182,16 +206,27 @@ final class WindowEngine {
             Intent i=Intent.CREATOR.createFromParcel(data);data.enforceNoDataAvail();
             String op=i.getStringExtra("op");
             if(("CONTACTS".equals(op)||"CONTACT_SURFACE".equals(op))&&Binder.getCallingUid()!=uiUid)return false;
-            if(!java.util.Set.of("CONTACT_SURFACE","CONTACTS","RESIZE","END_RESIZE","CANCEL_RESIZE","MOVE","RELEASE","DOCK","MINI","NORMAL","FULL","CLOSE","MINI_SIZE","MUTE","RESTORE_MINI","MINI_DRAG","MINI_DRAG_CANCEL","EDGE_DRAG","EDGE_DOCK","EDGE_BAR_DRAG","EDGE_BAR_DOCK","EDGE_DRAG_CANCEL").contains(op==null?"":op))return false;
-            handler.post(()->enqueueControl(i));return true;
+            if(op==null||!CONTROLS.contains(op))return false;
+            Handler queue=handler;
+            if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&queue!=null&&queue.post(()->enqueueControl(i)))return true;
+            if("CONTACT_SURFACE".equals(op))discardContactSurface(i);
+            return false;
         }
     };
+    private static void discardContactSurface(Intent request){
+        SurfaceControl incoming=request.getParcelableExtra("contactSurface",SurfaceControl.class);
+        if(incoming!=null){request.removeExtra("contactSurface");incoming.release();}
+    }
     private void enqueueControl(Intent i){
-        if(i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
-        Session s=controlled(i);
-        if(s==null||s.restoring)return;
-        String op=i.getStringExtra("op");
-        command(i);
+        try{
+            if(i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
+            Session s=controlled(i);
+            if(s==null||s.restoring)return;
+            command(i);
+        }finally{
+            // An admitted transfer can lose its session before the worker runs.
+            if("CONTACT_SURFACE".equals(i.getStringExtra("op")))discardContactSurface(i);
+        }
     }
     private volatile Session active,pinned;
     private record NavigationSwipe(int uid,long id,int task,Session session){}
@@ -412,7 +447,8 @@ final class WindowEngine {
     }
     private Session controlled(Intent i){
         int id=i.getIntExtra("taskId",-1);
-        Session s=id<0?active:sessions.stream().filter(v->v.taskId==id).findFirst().orElse(null);
+        Session s=id<0?active:null;
+        if(id>=0)for(Session candidate:sessions)if(candidate.taskId==id){s=candidate;break;}
         return visible(s)&&s.token.equals(i.getStringExtra("token"))?s:null;
     }
     private void completeOpen(Intent request,boolean success){completeOpen(request,success,false);}
@@ -450,13 +486,13 @@ final class WindowEngine {
         new java.util.concurrent.atomic.AtomicReference<>();
     private volatile boolean refreshQueued;
     private String last = "后端正在初始化";
-    private boolean attached;
+    private volatile boolean attached;
     private volatile boolean hooksReady;
     void preflightReady(){hooksReady=true;}
 
     static final class Session {
         Session returnTo;
-        LaunchCoverFlow launchFlow;
+        LaunchCover launchFlow;
         boolean explicitWindow,shortcutReturnMain,returnMainPending;
         boolean parked,restoreForeground,endOnClose,surfaceHidden;
         TaskVisibilityGuard startMask,rotationMask;
@@ -524,104 +560,136 @@ final class WindowEngine {
     private static final int MAX_LINKED_TASKS=8;
     private record SwitchStart(Session from,Session target,boolean created,long generation) {}
     private record OwnedStart(Session target) {}
+    private final BackgroundProtection background;
     WindowEngine(FrameworkAccess access, Consumer<String> logger) {
+        this(access,logger,BackgroundProtection.UNAVAILABLE);
+    }
+    WindowEngine(FrameworkAccess access, Consumer<String> logger, BackgroundProtection background) {
+        this.background=background;
         a=access;log=logger;trace=new EntryTrace(a,logger);presentation=new AndroidWindowPresentation(this);
     }
 
     void attach(Object service) {
         if (attached) return;
+        HandlerThread worker = new HandlerThread("SunWindowDemo5",android.os.Process.THREAD_PRIORITY_DISPLAY);
+        WindowReceivers inputs = null;
         try {
             wms = service; context = (Context) a.field(wms, "mContext");
             dev.local.sunwindowdemo.features.diagnostics.Diagnostics.initialize(context,"system");
             root = a.field(wms, "mRoot"); lock = a.field(wms, "mGlobalLock"); atm = a.field(wms, "mAtmService");
             trace.attach(lock);
-            HandlerThread worker = new HandlerThread("SunWindowDemo5",android.os.Process.THREAD_PRIORITY_DISPLAY); worker.start();
+            worker.start();
             handler = new Handler(worker.getLooper());
-            if(cleanup!=null)cleanup.connect(context,handler,this::cleanupVisible);
-            handler.post(()->{
-                try{dev.local.sunwindowdemo.features.iconlayers.IconAssets.connect(context);}
-                catch(RuntimeException unavailable){log.accept("ICON_ASSETS_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
-                audio=WindowAudio.create(context,handler,log);
-                if(audioContinuation!=null)audioContinuation.attach(context);
-                swipeFrames=Choreographer.getInstance();
-                try{frames=(Choreographer)Choreographer.class.getDeclaredMethod("getSfInstance").invoke(null);}
-                catch(Exception e){frames=Choreographer.getInstance();log.accept("SF_CLOCK_FALLBACK "+e.getClass().getSimpleName());}
-            });
-            context.registerReceiver(new BroadcastReceiver() {
-                @Override public void onReceive(Context c, Intent i) {
-                    if (!Wire.COMMAND.equals(i.getAction())) return;
-                    // Permission is enforced by registerReceiver; validate the originating UID too.
-                    try {
-                        int expected = context.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid;
-                        clientUid=expected;uiUid=context.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
-                        if("CONTACT_SURFACE".equals(i.getStringExtra("op")))return; // Surface capabilities use only the authenticated Binder channel.
-                        if(!controlUid(getSentFromUid())||("CONTACTS".equals(i.getStringExtra("op"))||i.hasExtra("contactToken"))&&getSentFromUid()!=uiUid)return;
-                        if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&i.hasExtra("windowExcludedPackages")){
-                            java.util.ArrayList<String> excluded=i.getStringArrayListExtra("windowExcludedPackages");
-                            java.util.HashSet<String> valid=new java.util.HashSet<>();
-                            if(excluded!=null)for(String pkg:excluded)if(Rules.validPackage(pkg))valid.add(pkg);
-                            windowExcludedPackages=java.util.Set.copyOf(valid);
-                        }
-                        Bundle extras=i.getExtras();
-                        if(getSentFromUid()==uiUid&&i.getIntExtra("protocol",0)==Wire.PROTOCOL&&extras!=null){
-                            if(uiLease!=extras.getBinder("lease")||!i.getBooleanExtra("hostReady",false)
-                                ||keepEdgeAwake!=i.getBooleanExtra("keepEdgeAwake",false))revokeAudioContinuation();
-                            uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
-                            uiReady=i.getBooleanExtra("hostReady",false);
-                            cornerBars.update(i.getIntExtra("cornerBarWidth",0),i.getIntExtra("cornerBarHeight",0),
-                                uiReady&&uiLease!=null?i.getIntExtra("cornerBarHeat",0):0);
-                            uiContactPackages=i.getIntExtra("contactPackages",0)&3;
-                            landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
-                            autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);
-                            updateEndOnClose(i.getBooleanExtra("endOnClose",false));keepEdgeAwake=i.getBooleanExtra("keepEdgeAwake",false);
-                            windowDim=Rules.clamp(i.getIntExtra("windowDim",Config.DEFAULT_WINDOW_DIM),0,100);
-                            requestContinuationUpdate();
-                            uiTouch=i.getStringExtra("lastTouch");
-                            if(extras.getBinder("frameChannel")!=null)frameSink=extras.getBinder("frameChannel");
-                        }
-                    } catch (Exception e) { return; }
-                    String op=i.getStringExtra("op");
-                    if("RESIZE".equals(op)||"END_RESIZE".equals(op)||"MOVE".equals(op)||"RELEASE".equals(op)||"DOCK".equals(op))enqueueControl(i);
-                    else command(i);
-                }
-            }, new IntentFilter(Wire.COMMAND), null, handler, Context.RECEIVER_EXPORTED);
-            context.registerReceiver(new BroadcastReceiver(){public void onReceive(Context c,Intent i){
-                try{if(dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(context,getSentFromUid()))pushHistory();}
+            inputs = new WindowReceivers(context,handler);
+            inputs.listen(new IntentFilter(Wire.COMMAND),Context.RECEIVER_EXPORTED,this::receiveCommand);
+            inputs.listen(new IntentFilter(HISTORY_QUERY),Context.RECEIVER_EXPORTED,(uid,i)->{
+                try{if(dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(context,uid))pushHistory();}
                 catch(Exception ignored){}
-            }},new IntentFilter(HISTORY_QUERY),null,handler,Context.RECEIVER_EXPORTED);
-            context.registerReceiver(new BroadcastReceiver(){public void onReceive(Context c,Intent i){
-                if((active==null&&navigationSwipe==null)||i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
-                int uid=getSentFromUid();
+            });
+            inputs.listen(new IntentFilter(NativeSwipe.ACTION),Context.RECEIVER_EXPORTED,(uid,i)->{
+                if(active==null&&navigationSwipe==null)return;
                 try{
-                    if(dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(context,uid))nativeSwipe(i,uid);
+                    if(dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(context,uid)
+                        &&i.getIntExtra("protocol",0)==Wire.PROTOCOL)nativeSwipe(i,uid);
                 }catch(Exception|LinkageError failure){log.accept("WINDOW_NATIVE_SWIPE "+FrameworkAccess.reason(failure));}
-            }},new IntentFilter(NativeSwipe.ACTION),null,handler,Context.RECEIVER_EXPORTED);
-            try{continuation=new WindowContinuation(context,log);}catch(Exception e){log.accept("EDGE_CONTINUATION_UNAVAILABLE "+FrameworkAccess.reason(e));}
-            attached = true;
+            });
             IntentFilter screen=new IntentFilter(Intent.ACTION_SCREEN_OFF);
             screen.addAction(Intent.ACTION_SCREEN_ON);screen.addAction(Intent.ACTION_USER_PRESENT);
             screen.addAction("android.intent.action.USER_SWITCHED");
-            context.registerReceiver(new BroadcastReceiver(){
-                @Override public void onReceive(Context c,Intent i){
-                    revokeAudioContinuation();
-                    if(Intent.ACTION_SCREEN_OFF.equals(i.getAction()))cancelRecoveryOpen(null);
-                    if(screenBlocked())synchronized(lock){
-                        // A sleeping display may stop delivering vsync callbacks entirely.
-                        for(Session s:new java.util.ArrayList<>(coverTasks.values()))if(s.cover!=null)try{s.cover.step(false,false);}
-                        catch(Exception error){log.accept("COVER_SUSPEND_FAILED "+FrameworkAccess.reason(error));endCover(s);}
-                    }
-                    for(Session s:sessions)if(visible(s)&&!s.restoring){
-                        try{synchronized(lock){updateScreenState(s);}}catch(Exception e){failure(s,e);}
-                    }
+            inputs.listen(screen,Context.RECEIVER_NOT_EXPORTED,(uid,i)->screenChanged(i));
+            try{continuation=new WindowContinuation(context,log);}catch(Exception|LinkageError e){log.accept("EDGE_CONTINUATION_UNAVAILABLE "+FrameworkAccess.reason(e));}
+            WindowReceivers ready = inputs;
+            attached = true;
+            if(!handler.post(()->{
+                try{initializeWorker(ready);}
+                catch(RuntimeException|LinkageError failure){
+                    abortAttachment(worker,ready,failure);
+                    return;
                 }
-            },screen,null,handler,Context.RECEIVER_NOT_EXPORTED);
-            handler.post(() -> {
-                try{orientations.load();}catch(Exception error){log.accept("ORIENTATION_MEMORY_LOAD_FAILED "+FrameworkAccess.reason(error));}
-                loadHistory();historyTick();pushHistory();
-                note("READY: Android " + Build.VERSION.SDK_INT + "；仅系统框架；默认无窗口改动\n" + capabilities());
-                if (journal.getBaseFile().exists()) recover("初始化恢复");
-            });
-        } catch (Throwable e) { log.accept("ATTACH_FAILED " + FrameworkAccess.reason(e)); }
+                try{restoreWorker();}
+                catch(RuntimeException|LinkageError failure){log.accept("WINDOW_RESTORE_FAILED "+FrameworkAccess.reason(failure));}
+            }))throw new IllegalStateException("Window worker stopped");
+        } catch (Throwable e) {
+            abortAttachment(worker,inputs,e);
+        }
+    }
+
+    private void abortAttachment(HandlerThread worker,WindowReceivers inputs,Throwable failure){
+        if(inputs!=null)inputs.close();
+        if(worker.isAlive())worker.quit();
+        handler=null;
+        attached=false;
+        log.accept("ATTACH_FAILED "+FrameworkAccess.reason(failure));
+    }
+
+    private void initializeWorker(WindowReceivers inputs){
+        try{dev.local.sunwindowdemo.features.iconlayers.IconAssets.connect(context);}
+        catch(RuntimeException|LinkageError unavailable){log.accept("ICON_ASSETS_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
+        audio=WindowAudio.create(context,handler,log,playback);
+        if(audioContinuation!=null)audioContinuation.attach(context);
+        swipeFrames=Choreographer.getInstance();
+        try{frames=(Choreographer)Choreographer.class.getDeclaredMethod("getSfInstance").invoke(null);}
+        catch(Exception|LinkageError e){frames=swipeFrames;log.accept("SF_CLOCK_FALLBACK "+e.getClass().getSimpleName());}
+        if(cleanup!=null)cleanup.connect(context,handler,this::cleanupVisible);
+        inputs.activate();
+    }
+
+    private void restoreWorker(){
+        try{orientations.load();}catch(Exception error){log.accept("ORIENTATION_MEMORY_LOAD_FAILED "+FrameworkAccess.reason(error));}
+        loadHistory();historyTick();pushHistory();
+        note("READY: Android " + Build.VERSION.SDK_INT + "；仅系统框架；默认无窗口改动\n" + capabilities());
+        if (journal.getBaseFile().exists()) recover("初始化恢复");
+    }
+
+    private void receiveCommand(int senderUid,Intent i){
+        if (!Wire.COMMAND.equals(i.getAction())) return;
+        // Only the two verified package UIDs below can submit commands.
+        try {
+            int expected = context.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid;
+            clientUid=expected;uiUid=context.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid;
+            if(!controlUid(senderUid))return;
+            if("CONTACT_SURFACE".equals(i.getStringExtra("op")))return; // Surface capabilities use only the authenticated Binder channel.
+            if(("CONTACTS".equals(i.getStringExtra("op"))||i.hasExtra("contactToken"))&&senderUid!=uiUid)return;
+            if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&i.hasExtra("windowExcludedPackages")){
+                java.util.ArrayList<String> excluded=i.getStringArrayListExtra("windowExcludedPackages");
+                java.util.HashSet<String> valid=new java.util.HashSet<>();
+                if(excluded!=null)for(String pkg:excluded)if(Rules.validPackage(pkg))valid.add(pkg);
+                windowExcludedPackages=java.util.Set.copyOf(valid);
+            }
+            Bundle extras=i.getExtras();
+            if(senderUid==uiUid&&i.getIntExtra("protocol",0)==Wire.PROTOCOL&&extras!=null){
+                if(uiLease!=extras.getBinder("lease")||!i.getBooleanExtra("hostReady",false)
+                    ||keepEdgeAwake!=i.getBooleanExtra("keepEdgeAwake",false))revokeAudioContinuation();
+                uiLease=extras.getBinder("lease");uiSeen=SystemClock.elapsedRealtime();
+                uiReady=i.getBooleanExtra("hostReady",false);
+                cornerBars.update(i.getIntExtra("cornerBarWidth",0),i.getIntExtra("cornerBarHeight",0),
+                    uiReady&&uiLease!=null?i.getIntExtra("cornerBarHeat",0):0);
+                uiContactPackages=i.getIntExtra("contactPackages",0)&3;
+                landscapeShareWindow=i.getBooleanExtra("landscapeShareWindow",false);
+                autoMinimizeOnOpen=i.getBooleanExtra("autoMinimizeOnOpen",true);
+                updateEndOnClose(i.getBooleanExtra("endOnClose",false));keepEdgeAwake=i.getBooleanExtra("keepEdgeAwake",false);
+                windowDim=Rules.clamp(i.getIntExtra("windowDim",Config.DEFAULT_WINDOW_DIM),0,100);
+                requestContinuationUpdate();
+                uiTouch=i.getStringExtra("lastTouch");
+                if(extras.getBinder("frameChannel")!=null)frameSink=extras.getBinder("frameChannel");
+            }
+        } catch (Exception e) { return; }
+        String op=i.getStringExtra("op");
+        if("RESIZE".equals(op)||"END_RESIZE".equals(op)||"MOVE".equals(op)||"RELEASE".equals(op)||"DOCK".equals(op))enqueueControl(i);
+        else command(i);
+    }
+
+    private void screenChanged(Intent i){
+        revokeAudioContinuation();
+        if(Intent.ACTION_SCREEN_OFF.equals(i.getAction()))cancelRecoveryOpen(null);
+        if(screenBlocked())synchronized(lock){
+            // A sleeping display may stop delivering vsync callbacks entirely.
+            for(Session s:new java.util.ArrayList<>(coverTasks.values()))if(s.cover!=null)try{s.cover.step(false,false);}
+            catch(Exception error){log.accept("COVER_SUSPEND_FAILED "+FrameworkAccess.reason(error));endCover(s);}
+        }
+        for(Session s:sessions)if(visible(s)&&!s.restoring){
+            try{synchronized(lock){updateScreenState(s);}}catch(Exception e){failure(s,e);}
+        }
     }
 
     private volatile String staticCapabilities;
@@ -663,7 +731,7 @@ final class WindowEngine {
                 }
                 openGeneration++;cancelRecoveryOpen(null);cancelStart("open");trace.stop();open(new Intent(i).putExtra("generation",openGeneration),0);return;
             }
-            if ("CONTACT_SURFACE".equals(op)||"CONTACTS".equals(op)||"CLOSE".equals(op)||"NORMAL".equals(op)||"MINI".equals(op)||"FULL".equals(op)||"RESIZE".equals(op)||"END_RESIZE".equals(op)||"CANCEL_RESIZE".equals(op)||"RELEASE".equals(op)||"MOVE".equals(op)||"DOCK".equals(op)||"MINI_SIZE".equals(op)||"MUTE".equals(op)||"RESTORE_MINI".equals(op)||"MINI_DRAG".equals(op)||"MINI_DRAG_CANCEL".equals(op)||"EDGE_DRAG".equals(op)||"EDGE_DOCK".equals(op)||"EDGE_BAR_DRAG".equals(op)||"EDGE_BAR_DOCK".equals(op)||"EDGE_DRAG_CANCEL".equals(op)) {
+            if (op!=null&&CONTROLS.contains(op)) {
                 control(i); return;
             }
             if ("RESTORE".equals(op)) {
@@ -724,7 +792,7 @@ final class WindowEngine {
                 s.explicitWindow=true;
                 s.shortcutReturnMain=shortcutReturnsMain(i,s.pkg);
                 s.shortcutSource=previous;
-                s.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
+                s.launchFlow=new LaunchCover(SystemClock.elapsedRealtime());
                 s.launchFlow.target(a.call(s.task,"topRunningActivity"),SystemClock.elapsedRealtime());
             }
             s.entryFade=i.getBooleanExtra("predictiveEntry",false)||!i.getBooleanExtra("morphEntry",false);
@@ -905,11 +973,12 @@ final class WindowEngine {
                     ticket.foreground=nativeForeground();
                     ticket.state.explicitWindow=request.getBooleanExtra("explicitWindow",false);
                     pendingShortcutLaunch.set(ticket);
-                    int result=ShortcutStarter.send(shortcutLaunch,context,request.getParcelableExtra("launchFillIn",Intent.class),(pi,intent,code,data,extras)->{
+                    var send=ShortcutStarter.prepare(shortcutLaunch,context,request.getParcelableExtra("launchFillIn",Intent.class),(pi,intent,code,data,extras)->{
                         synchronized(ticket){
                             if(pendingShortcutLaunch.get()==ticket&&ticket.state.generation==openGeneration)ticket.state.dispatched(openGeneration);
                         }
                     },handler,options);
+                    int result=ShortcutStarter.dispatch(request,ticket.state,send);
                     if(result==ShortcutStarter.START_CANCELED&&request.hasExtra("contactToken")
                         &&!ticket.state.dispatched&&ticket.state.taskId<0){
                         clearShortcutLaunch(generation);completeOpen(request,false,true);return;
@@ -1171,15 +1240,18 @@ final class WindowEngine {
             if(recovering||pendingStart!=null||anyRestoring()
                 ||screenBlocked())return null;
             source=launchSource(request,source,realCallingUid);if(source==null)return null;
-            if((Boolean)a.call(request,"isResolverOrDelegateActivity")||a.integer(request,"getUid")<10000)return null;
+            if((Boolean)a.call(request,"isResolverOrDelegateActivity"))return null;
+            int targetUid=a.integer(request,"getUid");
+            if(targetUid<10000)return null;
             String pkg=(String)a.field(request,"packageName");
-            if(excludedNewWindow(pkg)||!Wire.allowedPackage(pkg)||Wire.PKG.equals(pkg)||BackBridge.PACKAGE.equals(pkg)
-                ||dev.local.sunwindowdemo.core.LauncherTargets.isLauncher(pkg)||!UserHandle.getUserHandleForUid(a.integer(request,"getUid")).equals(android.os.Process.myUserHandle()))return null;
+            if(!WindowRouting.target(excludedNewWindow(pkg),Wire.allowedPackage(pkg),reservedSharePackage(pkg),
+                UserHandle.getUserHandleForUid(targetUid).equals(android.os.Process.myUserHandle())))return null;
             Intent intent=(Intent)a.field(request,"intent");boolean chooser=(Boolean)a.call(source,"isResolverOrDelegateActivity");
             String sourcePkg=(String)a.field(source,"packageName");
-            if(!chooser&&(a.integer(source,"getUid")<10000||Wire.PKG.equals(sourcePkg)||BackBridge.PACKAGE.equals(sourcePkg)||dev.local.sunwindowdemo.core.LauncherTargets.isLauncher(sourcePkg)))return null;
+            if(!WindowRouting.source(chooser,chooser?-1:a.integer(source,"getUid"),!chooser&&reservedSharePackage(sourcePkg)))return null;
             if(pkg.equals(a.call(context.getPackageManager(),"getPermissionControllerPackageName")))return null;
-            if(!ShareWindow.eligibleIntent(intent,chooser)||(intent.getFlags()&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0||pkg.equals(a.field(source,"packageName")))return null;
+            if(intent==null||!WindowRouting.share(ShareWindow.eligibleIntent(intent,chooser),
+                (intent.getFlags()&Intent.FLAG_ACTIVITY_CLEAR_TASK)!=0,pkg,sourcePkg))return null;
             Object sourceTask=a.call(source,"getTask");
             if(sourceTask==null||sourceTask!=a.focused.invoke(root)||!a.bool(sourceTask,"isVisibleRequested")
                 ||a.integer(sourceTask,"getWindowingMode")!=1)return null;
@@ -1189,13 +1261,16 @@ final class WindowEngine {
             if(options!=null){int mode=(Integer)a.call(options,"getLaunchWindowingMode");if(mode!=0&&mode!=1)return null;}
             NativeForeground before=launchForeground.get();
             if(before!=null&&keepNativeForeground(before,before.task,pkg,
-                a.integer(request,"getUid")/100000,display))return null;
+                targetUid/100000,display))return null;
             boolean horizontal=initialLandscape(request,pkg,0);
             Geometry.Placement p=Geometry.place(Math.min(bounds.width(),bounds.height()),horizontal,0,0,bounds.width(),bounds.height(),0);
             ActivityOptions next=ShareWindow.launchOptions(options,new Rect(0,0,p.width(),p.height()));
             log.accept("SHARE_WINDOW_PREPARE package="+pkg+" landscape="+horizontal);
             return new ShareLaunch(request,next,uiLease,sourceTask,false);
         }
+    }
+    private static boolean reservedSharePackage(String pkg){
+        return Wire.PKG.equals(pkg)||BackBridge.PACKAGE.equals(pkg)||dev.local.sunwindowdemo.core.LauncherTargets.isLauncher(pkg);
     }
     void shareTarget(Object request,Object task)throws Exception{
         ShareLaunch launch=shareLaunch.get();
@@ -1215,7 +1290,7 @@ final class WindowEngine {
         if(retained!=null){
             // Native ActivityStarter has already delivered the real Intent/grants/result chain.
             // Re-present that exact task; never substitute the package's launcher page.
-            if(retained.launchFlow==null||!retained.launchFlow.continuing(SystemClock.elapsedRealtime()))retained.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
+            if(retained.launchFlow==null||!retained.launchFlow.continuing(SystemClock.elapsedRealtime()))retained.launchFlow=new LaunchCover(SystemClock.elapsedRealtime());
             else retained.launchFlow.target(started,SystemClock.elapsedRealtime());
             if("normal".equals(retained.frame)&&!retained.parked)beginCover(retained,retained.placement,retained.placement,false);
             return new ShareReused(retained);
@@ -1234,7 +1309,7 @@ final class WindowEngine {
             s.lastNonFullscreenBounds=history==null?null:new Rect(history);
         }
         s.entryFade=true;
-        s.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());
+        s.launchFlow=new LaunchCover(SystemClock.elapsedRealtime());
         try{bindAndSave(s,launch.lease);}catch(Exception error){releaseToFullscreen(task,launch);throw error;}
         Session previous=active,previousPinned=pinned,displaced=normalOccupied()?previous:null;
         if(displaced==null){if(previous!=null)pinned=previous;active=null;}
@@ -1593,7 +1668,7 @@ final class WindowEngine {
             next.explicitWindow=s.explicitWindow;
             next.shortcutReturnMain=s.shortcutReturnMain&&s.pkg.equals(next.pkg);
             next.shortcutSource=s.shortcutSource;
-            next.launchFlow=s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime())?s.launchFlow:new LaunchCoverFlow(SystemClock.elapsedRealtime());
+            next.launchFlow=s.launchFlow!=null&&s.launchFlow.continuing(SystemClock.elapsedRealtime())?s.launchFlow:new LaunchCover(SystemClock.elapsedRealtime());
             next.launchFlow.changed(SystemClock.elapsedRealtime());
             SwitchStart ticket=new SwitchStart(s,next,fresh,openGeneration);
             pendingStart=ticket;
@@ -2563,6 +2638,7 @@ final class WindowEngine {
     private void bindContacts(Session s,Intent request)throws Exception{
         SurfaceControl surface=request.getParcelableExtra("contactSurface",SurfaceControl.class);
         try{
+            request.removeExtra("contactSurface");
             if(s.userId!=0||!ContactSwitchBar.wanted(s.pkg)||s.lease!=uiLease
                 ||request.getExtras().getBinder("lease")!=uiLease||a.integer(a.call(s.task,"getDisplayContent"),"getDisplayId")!=0)return;
             boolean show=request.getBooleanExtra("contactShown",false);
@@ -4491,7 +4567,7 @@ final class WindowEngine {
                 Object focused=a.focused.invoke(root),top=focused==null?null:a.call(focused,"topRunningActivity");
                 if(top!=null&&a.integer(top,"getUid")==pending.uid())return;
             }
-            if(dev.local.sunwindowdemo.features.background.BackgroundHost.protectsFromCleanup(pending.uid()))return;
+            if(background.protectsFromCleanup(pending.uid()))return;
             // Native AMS rechecks process importance under its own locks. A package force-stop
             // would also kill a newly foreground app after our WM check, and mark it stopped.
             context.getSystemService(android.app.ActivityManager.class).killBackgroundProcesses(key.pkg());
@@ -4592,10 +4668,9 @@ final class WindowEngine {
             .putExtra("safeRight",s.safeBounds.right).putExtra("safeBottom",s.safeBounds.bottom).putExtra("placementMargin",s.placementMargin);
     }
     private boolean passiveHiddenForBackground(Session s){
-        if(!passiveHiddenReady||keepEdgeAwake||recovering||pendingStart!=null||s==null||!s.edgeHidden
-            ||!"mini".equals(s.frame)||s.transitioning||s.entering||s.restoring||s.closing||s.fullTransition
-            ||s.parked||s.userId!=0||!visible(s)
-            ||!dev.local.sunwindowdemo.features.background.BackgroundHost.canParkHiddenWindow(s.uid))return false;
+        if(s==null||!WindowRouting.park(passiveHiddenReady,keepEdgeAwake,recovering,pendingStart!=null,
+            s.edgeHidden,s.frame,s.transitioning,s.entering,s.restoring,s.closing,s.fullTransition,s.parked,s.userId)||!visible(s)
+            ||background.parking(s.uid)!=BackgroundProtection.Eligibility.ALLOWED)return false;
         try{
             if(s.lease==null||!s.lease.isBinderAlive()||find(s.taskId)!=s.task||!a.bool(s.task,"isAttached")
                 ||a.bool(s.task,"isFocused")||a.call(s.task,"getDisplayContent")!=a.call(root,"getDefaultDisplay")
@@ -4650,15 +4725,30 @@ final class WindowEngine {
         }catch(Exception unavailable){return false;}
     }
     private void syncBackgroundProtection(){
-        java.util.HashSet<Integer> owners=new java.util.HashSet<>();
-        int uid=active!=null&&sessions.contains(active)?backgroundProtectedUid(active):-1;if(uid>=10000)owners.add(uid);
-        uid=pinned!=null&&sessions.contains(pinned)?backgroundProtectedUid(pinned):-1;if(uid>=10000)owners.add(uid);
-        if(pendingStart!=null){
-            if(pendingStart.from!=null&&pendingStart.from.uid>=10000)owners.add(pendingStart.from.uid);
-            if(pendingStart.target!=null&&pendingStart.target.uid>=10000)owners.add(pendingStart.target.uid);
+        var group=sessions;
+        Session normal=active,mini=pinned;
+        var starting=pendingStart;
+        int first=normal!=null&&group.contains(normal)?backgroundProtectedUid(normal):-1;
+        int second=mini!=null&&group.contains(mini)?backgroundProtectedUid(mini):-1;
+        // Most animation frames have at most two owners. Build a union only during transitions.
+        java.util.HashSet<Integer> owners=null;
+        if(starting!=null){
+            owners=new java.util.HashSet<>();
+            if(starting.from!=null&&starting.from.uid>=10000)owners.add(starting.from.uid);
+            if(starting.target!=null&&starting.target.uid>=10000)owners.add(starting.target.uid);
         }
-        for(Session retained:sessions)if(retained.restoring&&retained.restoreForeground&&retained.uid>=10000)owners.add(retained.uid);
-        dev.local.sunwindowdemo.features.background.BackgroundHost.visibleWindows(owners.stream().mapToInt(Integer::intValue).toArray());
+        for(Session retained:group)if(retained.restoring&&retained.restoreForeground&&retained.uid>=10000){
+            if(owners==null)owners=new java.util.HashSet<>();
+            owners.add(retained.uid);
+        }
+        if(owners==null){
+            if(first<10000)background.replace(second<10000?java.util.Set.of():java.util.Set.of(second));
+            else background.replace(second<10000||first==second?java.util.Set.of(first):java.util.Set.of(first,second));
+            return;
+        }
+        if(first>=10000)owners.add(first);
+        if(second>=10000)owners.add(second);
+        background.replace(owners);
     }
     private void fillVisibleFrames(Intent result){
         syncBackgroundProtection();

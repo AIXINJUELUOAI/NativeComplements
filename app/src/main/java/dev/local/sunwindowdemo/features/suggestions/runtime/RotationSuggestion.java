@@ -1,12 +1,13 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.os.Looper;
 import android.view.View;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
+import dev.local.sunwindowdemo.contracts.RotationPresentation;
 
 /** Replace presentation only; retain the native proposal, timeout and click policy. */
 final class RotationSuggestion {
@@ -14,7 +15,7 @@ final class RotationSuggestion {
 
     private static android.os.IBinder launcherProposal;
     private static Object systemUiProposalOwner;
-    static void connect(android.app.Application app) {
+    static void connect(android.app.Application app, Supplier<RotationPresentation> presentation) {
         RotationDiagnostics.connect(app);
         dev.local.sunwindowdemo.features.diagnostics.Diagnostics.initialize(app,dev.local.sunwindowdemo.features.diagnostics.Diagnostics.SYSTEM_UI);
         app.registerReceiver(new android.content.BroadcastReceiver(){
@@ -23,12 +24,13 @@ final class RotationSuggestion {
                     if(!dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(app,getSentFromUid()))return;
                     if(intent.hasExtra("hook")){
                         RotationDiagnostics.update("launcher_hook",intent.getStringExtra("hook"));
-                        if(SystemUiHost.live!=null)SystemUiHost.live.publishRotationSettings();return;
+                        var current=presentation.get();
+                        if(current!=null)current.publishRotationSettings();return;
                     }
                     android.os.IBinder proposal=intent.getExtras()==null?null:intent.getExtras().getBinder("proposal");
                     if(proposal==null)return;
                     boolean shown=intent.getBooleanExtra("shown",false);
-                    SystemUiHost host=SystemUiHost.live;
+                    var host=presentation.get();
                     RotationDiagnostics.update("request",shown?"Launcher显示请求已命中":"Launcher撤销请求已命中");
                     if(host==null){RotationDiagnostics.update("host","SystemUI宿主未启动");return;}
                     if(!shown){if(launcherProposal==proposal){launcherProposal=null;host.rotationSuggestion(null,null);}return;}
@@ -36,7 +38,11 @@ final class RotationSuggestion {
                     Runnable restore=()->{if(launcherProposal==proposal){launcherProposal=null;LauncherRotationSuggestion.send(proposal,3);}};
                     launcherProposal=proposal;
                     proposal.linkToDeath(()->new android.os.Handler(Looper.getMainLooper()).post(()->{
-                        if(launcherProposal==proposal){launcherProposal=null;if(SystemUiHost.live!=null)SystemUiHost.live.rotationSuggestion(null,null);}
+                        if(launcherProposal==proposal){
+                            launcherProposal=null;
+                            var current=presentation.get();
+                            if(current!=null)current.rotationSuggestion(null,null);
+                        }
                     }),0);
                     if(host.rotationSuggestion(click,restore)){
                         systemUiProposalOwner=null;
@@ -54,7 +60,7 @@ final class RotationSuggestion {
         method.setAccessible(true);return method;
     }
 
-    static void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
+    static void install(Hooks module, ClassLoader loader, Consumer<String> log, Supplier<RotationPresentation> presentation) {
         try {
             Class<?> controller = Class.forName("com.android.systemui.shared.rotation.RotationButtonController", false, loader);
             Method state = controller.getDeclaredMethod("setRotateSuggestionButtonState", boolean.class, boolean.class);
@@ -68,8 +74,8 @@ final class RotationSuggestion {
             Field cancel = controller.getDeclaredField("mCancelPendingRotationProposal");
             state.setAccessible(true); button.setAccessible(true); current.setAccessible(true); proposal.setAccessible(true);
             pending.setAccessible(true); handler.setAccessible(true); cancel.setAccessible(true);
-            module.hook(state).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                SystemUiHost host = SystemUiHost.live;
+            module.hook(state).intercept(chain -> {
+                var host = presentation.get();
                 RotationDiagnostics.update("request", (Boolean)chain.getArg(0) ? "显示请求已命中" : "原生撤销请求已命中");
                 if (host == null || Looper.myLooper() != Looper.getMainLooper()) {
                     RotationDiagnostics.update("host",host==null?"SystemUI宿主未启动":"请求不在主线程");

@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.smsblocking;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.content.Context;
 import android.database.ContentObserver;
 import android.os.*;
@@ -9,7 +11,6 @@ import android.telephony.SubscriptionManager;
 import dev.local.sunwindowdemo.BuildConfig;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.features.diagnostics.Diagnostics;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 
@@ -18,7 +19,7 @@ import java.util.*;
  * blocked-number path, so the row is permanently dropped and nothing is broadcast to the default
  * SMS app; this module never writes the Telephony provider by itself.
  */
-public final class SmsBlockingModule extends XposedModule {
+public final class SmsBlockingModule extends HookModule {
     private static final String PHONE = "com.android.phone";
     /** BlockedNumberContract.STATUS_BLOCKED_IN_LIST; any non zero status means "blocked". */
     private static final int STATUS_BLOCKED_IN_LIST = 1;
@@ -47,12 +48,12 @@ public final class SmsBlockingModule extends XposedModule {
     private HostSnapshot snapshot;
     private long lastFailure;
 
-    @Override public void onModuleLoaded(ModuleLoadedParam p) {
+    @Override public void onModuleLoaded(ProcessInfo p) {
         String name = p.getProcessName();
         eligible = !p.isSystemServer() && PHONE.equals(name);
     }
 
-    @Override public void onPackageLoaded(PackageLoadedParam p) {
+    @Override public void onPackageLoaded(LoadedPackage p) {
         if (!eligible || attempted || !PHONE.equals(p.getPackageName())) return;
         attempted = true;
         install(p.getDefaultClassLoader());
@@ -62,7 +63,7 @@ public final class SmsBlockingModule extends XposedModule {
     // still validated here and a missing one installs nothing.
     @android.annotation.SuppressLint("BlockedPrivateApi")
     private void install(ClassLoader loader) {
-        List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+        List<Hooks.HookHandle> hooks = new ArrayList<>();
         try {
             Class<?> handler = Class.forName("com.android.internal.telephony.InboundSmsHandler", false, loader);
             Class<?> tracker = Class.forName("com.android.internal.telephony.InboundSmsTracker", false, loader);
@@ -104,10 +105,10 @@ public final class SmsBlockingModule extends XposedModule {
             Class<?> delivering = Class.forName(handler.getName() + "$DeliveringState", false, loader);
             Method process = delivering.getDeclaredMethod("processMessage", Message.class);
             if (blocked.getReturnType() != boolean.class || process.getReturnType() != boolean.class
-                    || !deoptimize(process) || !deoptimize(part) || !deoptimize(blocked) || !deoptimize(delete))
+                    || !nativeHooks.deoptimize(process) || !nativeHooks.deoptimize(part) || !nativeHooks.deoptimize(blocked) || !nativeHooks.deoptimize(delete))
                 throw new IllegalStateException("SMS native callers deoptimize");
             for (Method caller : handler.getDeclaredMethods()) {
-                if (caller.getName().equals("-$$Nest$mprocessMessagePart") && !deoptimize(caller))
+                if (caller.getName().equals("-$$Nest$mprocessMessagePart") && !nativeHooks.deoptimize(caller))
                     throw new IllegalStateException("SMS native bridge deoptimize");
             }
             // All reflection is resolved before installing anything. A missing API disables only this feature.
@@ -115,7 +116,7 @@ public final class SmsBlockingModule extends XposedModule {
             // the first message instead of waiting for a message that would already have been allowed.
             for (Constructor<?> constructor : handler.getDeclaredConstructors()) {
                 try {
-                    hooks.add(hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    hooks.add(nativeHooks.hook(constructor).intercept(chain -> {
                         Object out = chain.proceed();
                         try {
                             Object value = handlerContext.get(chain.getThisObject());
@@ -127,7 +128,7 @@ public final class SmsBlockingModule extends XposedModule {
                     // disable blocking altogether.
                 } catch (Throwable ignored) { }
             }
-            hooks.add(hook(part).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(nativeHooks.hook(part).intercept(chain -> {
                 Pending previous = pending.get();
                 Blocked decision = null;
                 try { decision = evaluate(chain.getThisObject(), chain.getArg(0)); }
@@ -136,7 +137,7 @@ public final class SmsBlockingModule extends XposedModule {
                 try { return chain.proceed(); }
                 finally { if (previous == null) pending.remove(); else pending.set(previous); }
             }));
-            hooks.add(hook(status).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(nativeHooks.hook(status).intercept(chain -> {
                 Pending current = pending.get();
                 Object nativeStatus = chain.proceed();
                 if (current == null || current.decision == null || !Integer.valueOf(0).equals(nativeStatus)) return nativeStatus;
@@ -147,7 +148,7 @@ public final class SmsBlockingModule extends XposedModule {
                 current.consulted = true;
                 return STATUS_BLOCKED_IN_LIST;
             }));
-            hooks.add(hook(filter).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(nativeHooks.hook(filter).intercept(chain -> {
                 Pending current = pending.get();
                 // Keep the assembled excerpt on this call only, before the native blocked/deletion path resumes.
                 if (current != null && current.decision != null && current.consulted
@@ -166,7 +167,7 @@ public final class SmsBlockingModule extends XposedModule {
                         && Boolean.FALSE.equals(out)) current.nativeConsumed = true;
                 return out;
             }));
-            hooks.add(hook(delete).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(nativeHooks.hook(delete).intercept(chain -> {
                 Pending previous = deleting.get();
                 Pending current = pending.get();
                 boolean matches = false;
@@ -180,7 +181,7 @@ public final class SmsBlockingModule extends XposedModule {
                 try { return chain.proceed(); }
                 finally { if (previous == null) deleting.remove(); else deleting.set(previous); }
             }));
-            hooks.add(hook(resolverDelete).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(nativeHooks.hook(resolverDelete).intercept(chain -> {
                 Pending current = deleting.get();
                 Object out = chain.proceed();
                 // Only an exact synchronous native permanent deletion with affected rows is evidence.
@@ -203,7 +204,7 @@ public final class SmsBlockingModule extends XposedModule {
             }));
             note("SMS_BLOCKING_HOOK_READY hooks=" + hooks.size() + " version=" + BuildConfig.VERSION_NAME);
         } catch (Throwable e) {
-            for (XposedInterface.HookHandle h : hooks) try { h.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(hooks);
             note("SMS_BLOCKING_DISABLED " + e.getClass().getSimpleName());
         }
     }
@@ -411,6 +412,6 @@ public final class SmsBlockingModule extends XposedModule {
     }
 
     private void note(String text) {
-        try { log(android.util.Log.INFO, "NativeComplements", text); } catch (Throwable ignored) {}
+        try { nativeHooks.log(android.util.Log.INFO, "NativeComplements", text); } catch (Throwable ignored) {}
     }
 }

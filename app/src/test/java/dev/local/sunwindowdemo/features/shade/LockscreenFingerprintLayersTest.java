@@ -59,12 +59,17 @@ public class LockscreenFingerprintLayersTest {
                 if(bm.getName().equals("setExceptionMode"))return bp;
                 if(bm.getName().equals("intercept")){
                     if(method.equals("setDisplayListProperties"))properties=(XposedInterface.Hooker)ba[0];
-                    else parentClipping=(XposedInterface.Hooker)ba[0];return null;
+                    else parentClipping=(XposedInterface.Hooker)ba[0];
+                    return new XposedInterface.HookHandle(){
+                        public java.lang.reflect.Executable getExecutable(){return (java.lang.reflect.Executable)a[0];}
+                        public void unhook(){}
+                    };
                 }
                 throw new AssertionError(bm);
             });
         });
-        ReflectionHelpers.callInstanceMethod(layers,"installSizeHook",from(XposedInterface.class,module));
+        ReflectionHelpers.callInstanceMethod(layers,"installSizeHook",from(dev.local.sunwindowdemo.hook.bridge.Hooks.class,
+                new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module)));
         assertNotNull(properties);ReflectionHelpers.setField(layers,"available",true);
         ReflectionHelpers.callInstanceMethod(layers,"trackEntry",from(android.view.ViewGroup.class,entry));
     }

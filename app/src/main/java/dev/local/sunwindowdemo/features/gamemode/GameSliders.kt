@@ -31,8 +31,8 @@ internal fun gameBrightnessProgress(linear: Float): Int {
 }
 
 internal fun gameSliderIcon(context: Context, name: String): android.graphics.drawable.Drawable? = runCatching {
-    val module = context.createPackageContext(Wire.PKG, 0)
-    val id = module.resources.getIdentifier(name, "drawable", Wire.PKG)
+    val module = context.createPackageContext(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(), 0)
+    val id = module.resources.getIdentifier(name, "drawable", dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName())
     if (id == 0) null else module.getDrawable(id)
 }.getOrNull()
 

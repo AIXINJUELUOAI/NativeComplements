@@ -34,14 +34,16 @@ public class NavbarTaskbarHostTest {
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     public void gestureSuppressionSurvivesNativeClipChangesAndPanelDismissal() throws Exception {
         var owner = owner();
-        var host = controller(owner).host;
+        // The real taskbar retains its controller. The host intentionally tracks it weakly.
+        var controller = controller(owner);
+        var host = controller.host;
         host.applySettings(true, true, NavbarStore.DEFAULT_SIZE, NavbarStore.DEFAULT_OPACITY);
         owner.getResources().getConfiguration().orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE;
         var view = owner.mDragLayer;
         view.setBackground(new ColorDrawable(Color.BLACK));
         view.setClipToOutline(false);
         owner.mControllers.stashedHandleViewController.mStashedHandleView = view;
-        var constructor = NavbarTaskbarHandleHost.class.getDeclaredConstructor(io.github.libxposed.api.XposedModule.class,
+        var constructor = NavbarTaskbarHandleHost.class.getDeclaredConstructor(dev.local.sunwindowdemo.hook.bridge.Hooks.class,
                 NavbarTaskbarHost.class, Class.class, Class.class, Class.class, Class.class);
         constructor.setAccessible(true);
         var handles = constructor.newInstance(null, host, Layer.class, Owner.class, Controllers.class, TouchInfo.class);
@@ -62,6 +64,7 @@ public class NavbarTaskbarHostTest {
         outline.invoke(handles, view, new android.graphics.Outline());
         view.getBackground().draw(new Canvas(bitmap));
         assertEquals(Color.BLACK, bitmap.getPixel(0, 0));
+        java.lang.ref.Reference.reachabilityFence(controller);
     }
 
     @Test public void confirmedSwipeHidesUntilCancelledOrLauncherActuallyStops() throws Exception {

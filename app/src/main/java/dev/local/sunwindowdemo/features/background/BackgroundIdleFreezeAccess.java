@@ -1,7 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.os.SystemClock;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Collections;
@@ -28,7 +28,7 @@ final class BackgroundIdleFreezeAccess {
     private final Set<Object> extended = Collections.newSetFromMap(new WeakHashMap<>());
     private boolean reported;
 
-    BackgroundIdleFreezeAccess(XposedModule module, ClassLoader loader, BackgroundHost host)
+    BackgroundIdleFreezeAccess(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         this.host = host;
         Class<?> am = target(loader, "am.ActivityManagerService");

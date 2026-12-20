@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -10,16 +11,15 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Objects;
-import io.github.libxposed.api.XposedInterface;
 import static dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option.*;
 
 /** Supplies the grid dimensions to the existing SystemUI repositories. */
 final class NativeQsGrid {
-    private final XposedInterface module;
+    private final Hooks module;
     private final QsGridPreferences preferences;
     private final ThreadLocal<String> secondaryLabel = new ThreadLocal<>();
 
-    NativeQsGrid(XposedInterface module, QsGridPreferences preferences) {
+    NativeQsGrid(Hooks module, QsGridPreferences preferences) {
         this.module = module;
         this.preferences = preferences;
     }
@@ -30,14 +30,15 @@ final class NativeQsGrid {
         var systemUi = ShadeStore.SYSTEM_UI;
         int columns = resources.getIdentifier("quick_settings_infinite_grid_num_columns", "integer", systemUi);
         int splitColumns = resources.getIdentifier("quick_settings_split_shade_num_columns", "integer", systemUi);
-        int dualColumns = legacy ? 0 : resources.getIdentifier("quick_settings_dual_shade_num_columns", "integer", systemUi);
+        int dualColumns = resources.getIdentifier("quick_settings_dual_shade_num_columns", "integer", systemUi);
         int rows = resources.getIdentifier("quick_settings_paginated_grid_num_rows", "integer", systemUi);
         int compactRows = resources.getIdentifier("quick_qs_paginated_grid_num_rows", "integer", systemUi);
         if (columns == 0 || rows == 0 || compactRows == 0 || (!legacy && (splitColumns == 0 || dualColumns == 0))) return;
-        try {
+        try (var group = module.group()) {
             var getInteger = Resources.class.getMethod("getInteger", int.class);
-            if (!legacy) preflightStockGrid(loader);
-            module.hook(getInteger).setPriority(100).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (!legacy || dualColumns != 0) preflightStockGrid(loader);
+            if (legacy && dualColumns == 0) installGridRepositories(group, loader, resources);
+            group.hook(getInteger).setPriority(100).intercept(chain -> {
                 int id = (Integer) chain.getArg(0);
                 if (id == 0 || (id != columns && id != rows && id != compactRows && id != splitColumns && id != dualColumns)) {
                     return chain.proceed();
@@ -49,11 +50,12 @@ final class NativeQsGrid {
                         : value(caller, PORTRAIT_COLUMNS, LANDSCAPE_COLUMNS);
                 return value > 0 ? value : chain.proceed();
             });
+            group.commit();
             Log.i("PixelOSControlCenter", "Native Quick Settings grid settings registered");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i("PixelOSControlCenter", "Native Quick Settings grid unavailable", error);
+            return;
         }
-        if (legacy) installGridRepositories(loader, resources);
     }
 
     private static final String QS = ShadeStore.SYSTEM_UI + ".qs.panels.";
@@ -94,21 +96,24 @@ final class NativeQsGrid {
     }
 
     /** Also handles builds where ART inlines resource reads into the grid configuration flows. */
-    private void installGridRepositories(ClassLoader loader, Resources resources) {
+    private void installGridRepositories(Hooks parent, ClassLoader loader, Resources resources) throws ReflectiveOperationException {
         var prefix = ShadeStore.SYSTEM_UI + ".qs.panels.data.repository.";
-        try {
+        try (var group = parent.group()) {
             var columns = loader.loadClass(prefix + "QSColumnsRepository$$ExternalSyntheticLambda0")
                     .getDeclaredMethod("invoke", Object.class);
-            module.hook(columns).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                Object result = chain.proceed();
-                int count = value(resources, PORTRAIT_COLUMNS, LANDSCAPE_COLUMNS);
-                return count > 0 && result instanceof Integer ? count : result;
-            });
             var collector = loader.loadClass("kotlinx.coroutines.flow.FlowCollector");
             var continuation = loader.loadClass("kotlin.coroutines.Continuation");
             var rows = loader.loadClass(prefix + "QuickQuickSettingsRowRepository$special$$inlined$map$1")
                     .getDeclaredMethod("collect", collector, continuation);
-            module.hook(rows).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (!collector.isInterface() || columns.getReturnType() != Object.class || rows.getReturnType() != Object.class
+                    || Modifier.isStatic(columns.getModifiers()) || Modifier.isStatic(rows.getModifiers()))
+                throw new NoSuchMethodException("QS grid flow readers");
+            group.hook(columns).intercept(chain -> {
+                Object result = chain.proceed();
+                int count = value(resources, PORTRAIT_COLUMNS, LANDSCAPE_COLUMNS);
+                return count > 0 && result instanceof Integer ? count : result;
+            });
+            group.hook(rows).intercept(chain -> {
                 var downstream = chain.getArg(0);
                 var adjusted = Proxy.newProxyInstance(loader, new Class<?>[] {collector}, (instance, method, args) -> {
                     if (method.getName().equals("emit")) {
@@ -120,13 +125,12 @@ final class NativeQsGrid {
                 });
                 return chain.proceed(new Object[] {adjusted, chain.getArg(1)});
             });
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            Log.d("PixelOSControlCenter", "Additional Quick Settings grid hooks unavailable", error);
+            group.commit();
         }
     }
 
     void installLabels(ClassLoader loader, boolean legacy) {
-        try {
+        try (var group = module.group()) {
             var tilePackage = QS + "ui.compose.infinitegrid.";
             var tiles = loader.loadClass(tilePackage + "CommonTileKt");
             var composer = loader.loadClass("androidx.compose.runtime.Composer");
@@ -146,22 +150,20 @@ final class NativeQsGrid {
                     || !Modifier.isStatic(label.getModifiers()) || !Modifier.isStatic(labels.getModifiers()))
                 throw new NoSuchMethodException("QS tile label ABI");
 
-            module.hook(labels).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(labels).intercept(chain -> {
                 var previous = secondaryLabel.get();
                 secondaryLabel.set((String) chain.getArg(1));
                 try { return chain.proceed(); }
                 finally { if (previous == null) secondaryLabel.remove(); else secondaryLabel.set(previous); }
             });
-            module.hook(label).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(label).intercept(chain -> {
                 int scale = preferences.get(Objects.equals(secondaryLabel.get(), chain.getArg(0))
                         ? SECONDARY_LABEL_SIZE : LABEL_SIZE);
                 if (scale == 100) return chain.proceed();
                 var original = chain.getArg(2);
                 long encoded = fontSize.getLong(span.get(original));
-                float size = Float.intBitsToFloat((int) encoded);
-                long unit = encoded >>> 32;
-                if ((unit != 1 && unit != 2) || !Float.isFinite(size) || size <= 0) return chain.proceed();
-                long resized = (unit << 32) | Integer.toUnsignedLong(Float.floatToRawIntBits(size * scale / 100f));
+                long resized = QsLayoutPolicy.labelSize(encoded, scale);
+                if (resized == encoded) return chain.proceed();
                 // Both copies default all native attributes except fontSize (Kotlin bit 1).
                 var copyArgs = copyStyle.getParameterCount() == 15
                         ? new Object[] {original, 0L, resized, null, null, null, 0L, null, 0, 0, 0L, null, null, 0, ~2}
@@ -170,6 +172,7 @@ final class NativeQsGrid {
                 args[2] = copyStyle.invoke(null, copyArgs);
                 return chain.proceed(args);
             });
+            group.commit();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i("PixelOSControlCenter", "Native Quick Settings label sizing unavailable", error);
         }

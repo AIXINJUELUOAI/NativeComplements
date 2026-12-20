@@ -1,9 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Intent;
 import android.os.*;
 import android.view.MotionEvent;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicReference;
@@ -22,21 +22,21 @@ final class LinkedBack {
     private final AtomicReference<Pending> pending=new AtomicReference<>();
     private record Pending(WindowEngine.BackRoot root,long committed,long expires,Object owner) {}
 
-    static void install(XposedModule module,FrameworkAccess a,WindowEngine engine,
-                        List<XposedInterface.HookHandle> handles,Consumer<String> log){
-        List<XposedInterface.HookHandle> added=new ArrayList<>();
+    static void install(Hooks module,FrameworkAccess a,WindowEngine engine,
+                        List<Hooks.HookHandle> handles,Consumer<String> log){
+        List<Hooks.HookHandle> added=new ArrayList<>();
         try{
             LinkedBack route=new LinkedBack(a,engine,log);
-            added.add(module.hook(route.callbackSetter).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            added.add(module.hook(route.callbackSetter).intercept(chain->{
                 Object original=chain.getArg(0),callback=original;
                 try{callback=route.wrap(original);}catch(Exception e){log.accept("LINKED_BACK_WRAP_FAILED "+FrameworkAccess.reason(e));}
                 return callback==original?chain.proceed():chain.proceed(new Object[]{callback});
             }));
-            added.add(module.hook(route.backPressed).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            added.add(module.hook(route.backPressed).intercept(chain->{
                 if(route.consume((IBinder)chain.getArg(0),"root-back"))return null;
                 return chain.proceed();
             }));
-            added.add(module.hook(route.finishActivity).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            added.add(module.hook(route.finishActivity).intercept(chain->{
                 // A real result still belongs to Android. A switched, live Activity
                 // must receive false so Activity.finish does not set mFinished=true.
                 if((Integer)chain.getArg(1)==0&&chain.getArg(2)==null
@@ -45,7 +45,8 @@ final class LinkedBack {
             }));
             handles.addAll(added);log.accept("LINKED_ROOT_BACK_HOOK_READY hooks="+added.size());
         }catch(Throwable e){
-            for(XposedInterface.HookHandle handle:added)try{handle.unhook();}catch(Throwable ignored){}
+            handles.removeAll(added);
+            Hooks.rollback(added);
             log.accept("LINKED_ROOT_BACK_HOOK_UNAVAILABLE "+FrameworkAccess.reason(e));
         }
     }

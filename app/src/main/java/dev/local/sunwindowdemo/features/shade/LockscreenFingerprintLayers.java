@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.graphics.RenderNode;
 import android.os.Build;
@@ -10,7 +11,6 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.FrameLayout;
 import android.view.Gravity;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -42,11 +42,11 @@ public final class LockscreenFingerprintLayers {
 
     private LockscreenFingerprintLayers() {}
 
-    public static void install(XposedInterface module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT == 37) INSTANCE.installHooks(module, loader, note);
     }
 
-    private void installHooks(XposedInterface module, ClassLoader loader, Consumer<String> note) {
+    private void installHooks(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (available) return;
         try {
             var entry = Class.forName(ShadeStore.SYSTEM_UI + ".keyguard.ui.view.DeviceEntryIconView", false, loader);
@@ -55,7 +55,7 @@ public final class LockscreenFingerprintLayers {
                 throw new NoSuchFieldException("device entry image layers");
             var constructor = entry.getDeclaredConstructor(Context.class, loader.loadClass(ShadeStore.SYSTEM_UI + ".log.TouchHandlingViewLogger"));
             installSizeHook(module);
-            module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(constructor).intercept(chain -> {
                 var result = chain.proceed();
                 trackEntry((ViewGroup) chain.getThisObject());
                 return result;
@@ -69,7 +69,7 @@ public final class LockscreenFingerprintLayers {
     }
 
     @android.annotation.SuppressLint("BlockedPrivateApi")
-    private void installSizeHook(XposedInterface module) {
+    private void installSizeHook(Hooks module) {
         try {
             var renderNode = View.class.getDeclaredField("mRenderNode");
             renderNode.setAccessible(true);
@@ -77,14 +77,14 @@ public final class LockscreenFingerprintLayers {
             var record = View.class.getDeclaredMethod("updateDisplayListIfDirty");
             var clipChildren = ViewGroup.class.getDeclaredMethod("setClipChildren", boolean.class);
             module.deoptimize(record);
-            module.hook(properties).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(properties).intercept(chain -> {
                 Object result = chain.proceed();
                 // View resets clipToBounds from its parent whenever a press/animation re-records it.
                 if (chain.getThisObject() instanceof View view && requiresUnclip(view))
                     ((RenderNode) chain.getArg(0)).setClipToBounds(false);
                 return result;
             });
-            module.hook(clipChildren).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(clipChildren).intercept(chain -> {
                 Object result = chain.proceed();
                 // Parent clipping changes write child RenderNodes directly, without re-recording them.
                 if (size > DEFAULT_SIZE && Boolean.TRUE.equals(chain.getArg(0))) {
@@ -181,7 +181,7 @@ public final class LockscreenFingerprintLayers {
         entry.invalidate();
     }
 
-    private void installProtection(XposedInterface module, ClassLoader loader) {
+    private void installProtection(Hooks module, ClassLoader loader) {
         try {
             var model = loader.loadClass(ShadeStore.SYSTEM_UI + ".keyguard.ui.viewmodel.DeviceEntryIconViewModel");
             var backgroundProtection = model.getDeclaredField("useBackgroundProtection");
@@ -231,7 +231,7 @@ public final class LockscreenFingerprintLayers {
                     Arrays.asList(candidate.getParameterTypes()).contains(scopeType)).findFirst()
                     .orElseThrow(NoSuchMethodException::new);
             int scopeIndex = Arrays.asList(constructor.getParameterTypes()).indexOf(scopeType);
-            module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(constructor).intercept(chain -> {
                 var result = chain.proceed();
                 var instance = chain.getThisObject();
                 var stock = backgroundProtection.get(instance);

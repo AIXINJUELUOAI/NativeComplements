@@ -1,12 +1,12 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.widget.ImageView;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -39,8 +39,8 @@ final class BiometricPromptFingerprintBackground {
 
     BiometricPromptFingerprintBackground(DoubleSupplier scale) { this.scale = scale; }
 
-    void install(XposedInterface module, ClassLoader loader, Consumer<String> note) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    void install(Hooks module, ClassLoader loader, Consumer<String> note) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             promptType = loader.loadClass(ShadeStore.SYSTEM_UI + ".biometrics.BiometricPromptLottieViewWrapper");
             var animation = loader.loadClass("com.airbnb.lottie.LottieAnimationView");
@@ -63,7 +63,7 @@ final class BiometricPromptFingerprintBackground {
                     || bounds.getType() != Rect.class || layerId.getType() != long.class || matrix.getReturnType() != Matrix.class)
                 throw new NoSuchMethodException("fingerprint circle animation");
 
-            hooks.add(module.hook(setAnimation).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(setAnimation).intercept(chain -> {
                 if (owned(chain.getThisObject())) {
                     var view = (ImageView) chain.getThisObject();
                     restoreClipping(view);
@@ -73,12 +73,12 @@ final class BiometricPromptFingerprintBackground {
                 }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(setComposition).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(setComposition).intercept(chain -> {
                 var spec = targets.get(chain.getThisObject());
                 if (spec != null && chain.getArg(0) != null) compositions.put(chain.getArg(0), spec);
                 return chain.proceed();
             }));
-            hooks.add(module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(draw).intercept(chain -> {
                 var image = (Drawable) chain.getThisObject();
                 if (image.getCallback() instanceof ImageView view && targets.containsKey(view)) {
                     var nativeComposition = composition.get(image);
@@ -100,7 +100,7 @@ final class BiometricPromptFingerprintBackground {
                 }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(matrix).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(matrix).intercept(chain -> {
                 var result = chain.proceed();
                 var binding = transforms.get(chain.getThisObject());
                 var view = binding == null ? null : binding.view().get();
@@ -114,7 +114,7 @@ final class BiometricPromptFingerprintBackground {
             }));
             note.accept("BIOMETRIC_FINGERPRINT_BACKGROUND_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            for (var hook : hooks) if (hook != null) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             targets.clear(); transforms.clear(); compositions.clear();
             note.accept("BIOMETRIC_FINGERPRINT_BACKGROUND_UNAVAILABLE " + unavailable.getClass().getSimpleName());
         }

@@ -40,7 +40,7 @@ public class LaunchCoverFlowTest {
         assertTrue(flow.ready(true,10_280));
     }
     @Test public void duplicateActivityObservationsDoNotPostponeReadiness(){
-        LaunchCoverFlow flow=new LaunchCoverFlow(0);Object page=new Object();
+        var flow=new WindowEngine.LaunchCover(0);Object page=new Object();
         flow.target(page,100);assertFalse(flow.ready(true,100));
         flow.target(page,170);assertTrue(flow.ready(true,180));
         flow.target(new Object(),1150);assertFalse(flow.ready(true,1150));

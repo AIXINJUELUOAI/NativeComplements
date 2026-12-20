@@ -1,12 +1,12 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Process;
 import android.service.notification.StatusBarNotification;
 import android.view.Display;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -41,11 +41,11 @@ final class NotificationWindow {
             ||Wire.PKG.equals(notice.getPackageName())||BackBridge.PACKAGE.equals(notice.getPackageName())||"android".equals(notice.getPackageName()))return null;
         return new Click(notice,pending);
     }
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    static void install(Hooks module,ClassLoader loader,Consumer<String> log){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             NotificationWindow route=new NotificationWindow(loader,log);
-            hooks.add(module.hook(route.run).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(route.run).intercept(chain->{
                 Object owner=chain.getThisObject();Click previous=route.current.get(),selected=null;boolean animated=false;
                 try{
                     selected=route.eligible(route.runEntry.get(owner),(PendingIntent)route.runPending.get(owner));
@@ -54,7 +54,7 @@ final class NotificationWindow {
                 try{return chain.proceed();}
                 finally{if(selected!=null){try{route.runAnimate.setBoolean(owner,animated);}catch(Exception error){log.accept("NOTIFICATION_WINDOW_RESTORE "+error.getClass().getSimpleName());}finally{if(previous==null)route.current.remove();else route.current.set(previous);}}}
             }));
-            hooks.add(module.hook(route.start).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(route.start).intercept(chain->{
                 Click selected=route.current.get();SystemUiHost host=SystemUiHost.live;Intent fill=null;boolean handoff=false;
                 try{
                     Object owner=chain.getThisObject();
@@ -73,7 +73,7 @@ final class NotificationWindow {
             module.deoptimize(route.run);
             log.accept("NOTIFICATION_WINDOW_READY hooks="+hooks.size());
         }catch(Throwable legacyUnavailable){
-            for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             installLineage(module,loader,log);
         }
     }
@@ -83,13 +83,13 @@ final class NotificationWindow {
      * NotificationEntry) after the native animation gate. Intercept that exact send and keep the
      * original PendingIntent/fill-in chain; the native fallback remains untouched on any mismatch.
      */
-    private static void installLineage(XposedModule module,ClassLoader loader,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    private static void installLineage(Hooks module,ClassLoader loader,Consumer<String> log){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> starter=Class.forName("com.android.systemui.statusbar.phone.StatusBarNotificationActivityStarter",false,loader);
             Class<?> entry=Class.forName("com.android.systemui.statusbar.notification.collection.NotificationEntry",false,loader);
             SystemUiWindowTargets.NotificationSend target=SystemUiWindowTargets.notificationSend(starter,entry);
-            hooks.add(module.hook(target.send()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(target.send()).intercept(chain->{
                 Click selected=null;SystemUiHost host=null;Intent fill=null;
                 try{
                     android.os.Bundle options=(android.os.Bundle)chain.getArg(2);
@@ -108,7 +108,7 @@ final class NotificationWindow {
             }));
             log.accept("NOTIFICATION_WINDOW_READY lineage hooks="+hooks.size());
         }catch(Throwable error){
-            for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             log.accept("NOTIFICATION_WINDOW_UNAVAILABLE "+error.getClass().getSimpleName());
         }
     }

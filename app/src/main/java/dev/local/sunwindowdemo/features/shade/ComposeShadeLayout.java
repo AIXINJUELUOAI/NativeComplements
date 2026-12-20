@@ -1,9 +1,8 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -77,23 +76,23 @@ final class ComposeShadeLayout {
         catch (NoSuchFieldException absent) { return false; }
     }
 
-    static void install(XposedModule module, ClassLoader loader, List<XposedInterface.HookHandle> hooks,
+    static void install(Hooks module, ClassLoader loader, List<Hooks.HookHandle> hooks,
                         Predicate<Resources> force) throws Exception {
         Targets targets = resolve(loader);
         hooks.add(module.hook(Resources.class.getDeclaredMethod("getBoolean", int.class))
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                .intercept(chain -> {
                     Object original = chain.proceed();
                     return readBoolean(original, (Resources) chain.getThisObject(), (Integer) chain.getArg(0), force);
                 }));
         if (targets.emit() != null) hooks.add(module.hook(targets.emit())
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                .intercept(chain -> {
             Boolean before = readingShadeConfig.get();
             readingShadeConfig.set(true);
             try { return chain.proceed(); }
             finally { restoreScope(before); }
         }));
         for (Constructor<?> constructor : targets.initial()) {
-            hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(constructor).intercept(chain -> {
                 Boolean before = readingShadeConfig.get();
                 readingShadeConfig.set(true);
                 try {
@@ -109,7 +108,7 @@ final class ComposeShadeLayout {
             if (!module.deoptimize(constructor)) throw new IllegalStateException("compose shade initial state deoptimize");
         }
         for (Constructor<?> constructor : targets.callbacks()) {
-            hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(constructor).intercept(chain -> {
                 Object result = chain.proceed();
                 synchronized (callbacks) { callbacks.add(new WeakReference<>(chain.getThisObject())); }
                 return result;

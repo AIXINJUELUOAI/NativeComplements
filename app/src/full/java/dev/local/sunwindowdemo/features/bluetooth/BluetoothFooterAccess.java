@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.bluetooth;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -7,7 +8,6 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.VectorDrawable;
 import dev.local.sunwindowdemo.BuildConfig;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.invoke.VarHandle;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -191,7 +191,7 @@ final class BluetoothFooterAccess {
                 && buttonIcon.get(securityButtonModel.get(button)) == bluetoothIcon;
     }
 
-    void installBluetoothLayout(XposedInterface module, Predicate<Object> ownedIcon)
+    void installBluetoothLayout(Hooks module, Predicate<Object> ownedIcon)
             throws ReflectiveOperationException {
         Class<?> modifier = type("androidx.compose.ui.Modifier");
         Class<?> composer = type("androidx.compose.runtime.Composer");
@@ -203,14 +203,14 @@ final class BluetoothFooterAccess {
         Method edges = method(padding, "padding-qDBjuR0$default",
                 modifier, float.class, float.class, float.class, float.class, int.class, Object.class);
         ThreadLocal<Boolean> bluetooth = new ThreadLocal<>();
-        module.hook(horizontal).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(horizontal).intercept(chain -> {
             if (!Boolean.TRUE.equals(bluetooth.get()) || (int) chain.getArg(3) != 2) return chain.proceed();
             Object[] args = chain.getArgs().toArray();
             // The native glyph is 20dp. A 10dp inset centers it in a 40dp circle.
             args[1] = Math.min(10f, (float) args[1]);
             return chain.proceed(args);
         });
-        module.hook(edges).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(edges).intercept(chain -> {
             if (!Boolean.TRUE.equals(bluetooth.get())) return chain.proceed();
             int defaults = (int) chain.getArg(5);
             int gap = defaults == 11 && (float) chain.getArg(3) == 12f ? 3
@@ -220,7 +220,7 @@ final class BluetoothFooterAccess {
             args[gap] = 4f;
             return chain.proceed(args);
         });
-        module.hook(content).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(content).intercept(chain -> {
             Boolean previous = bluetooth.get();
             boolean own = ownedIcon.test(chain.getArg(0));
             if (!own && previous == null) return chain.proceed();

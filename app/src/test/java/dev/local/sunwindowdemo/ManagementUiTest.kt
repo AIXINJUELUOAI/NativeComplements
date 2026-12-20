@@ -289,7 +289,7 @@ class ManagementUiTest {
                 ComplementsTheme(dynamic = false) {
                     Surface(color = MaterialTheme.colorScheme.background) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            SuggestionScreen(controller, onSupportedApps = {})
+                            SuggestionScreen(controller.apps, controller.catalogLoaded, onSupportedApps = {})
                         }
                     }
                 }

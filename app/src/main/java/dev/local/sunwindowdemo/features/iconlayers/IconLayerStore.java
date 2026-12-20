@@ -1,7 +1,7 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
 import android.content.Context;
-import android.content.Intent;
+import dev.local.sunwindowdemo.core.IconAppearance;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
@@ -15,12 +15,12 @@ public final class IconLayerStore {
     public static final String LINEAGE_LAUNCHER = dev.local.sunwindowdemo.core.LauncherTargets.LINEAGE;
     public static final String SYSTEM_UI = "com.android.systemui";
     public static final String SETTINGS = "com.android.settings";
-    public static final String REFRESH = dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.action("ICON_LAYERS_REFRESH");
+    public static final String REFRESH = IconAppearance.REFRESH;
     public static final String CONTROL = dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.controlPermission();
     public static final Uri URI = Uri.parse("content://"+dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.authority("iconlayers")+"/config");
 
     public static SharedPreferences prefs(Context c) {
-        return c.createDeviceProtectedStorageContext().getSharedPreferences("icon_layers", 0);
+        return c.createDeviceProtectedStorageContext().getSharedPreferences(IconAppearance.ICON_PREFS, 0);
     }
 
     public static Bundle read(Context c) {
@@ -45,8 +45,8 @@ public final class IconLayerStore {
         b.putLong("seen", p.getLong("seen", 0));
         // Launcher-reported system themed-icon state gates every Monet surface outside the desktop.
         b.putBoolean("systemThemed", systemThemed(c));
-        b.putBoolean("coverMonet", dev.local.sunwindowdemo.features.shade.ShadeStore.coverMonet(c));
-        b.putBoolean("windowMonet", dev.local.sunwindowdemo.features.shade.ShadeStore.windowMonet(c));
+        b.putBoolean("coverMonet", IconAppearance.coverMonet(c));
+        b.putBoolean("windowMonet", false); // Retired protocol field.
         return b;
     }
 
@@ -57,16 +57,10 @@ public final class IconLayerStore {
     }
 
     public static void refresh(Context c) {
-        broadcast(c,false);
+        IconAppearance.refresh(c,false);
     }
     public static void refreshAll(Context c) {
-        broadcast(c,true);
-    }
-    private static void broadcast(Context c,boolean all) {
-        var hosts = new java.util.ArrayList<>(dev.local.sunwindowdemo.core.LauncherTargets.targets(c));
-        hosts.addAll(java.util.List.of(SYSTEM_UI, SETTINGS, "android", dev.local.sunwindowdemo.BuildConfig.APPLICATION_ID));
-        for(String host:hosts)
-            c.sendBroadcast(new Intent(REFRESH).setPackage(host).putExtra("all",all).addFlags(Intent.FLAG_RECEIVER_FOREGROUND));
+        IconAppearance.refresh(c,true);
     }
 
     public static void enabled(Context c, boolean enabled) {
@@ -83,9 +77,7 @@ public final class IconLayerStore {
     }
 
     public static boolean systemThemed(Context c) {
-        String home = dev.local.sunwindowdemo.core.LauncherTargets.home(c);
-        return home != null && home.equals(prefs(c).getString("system_themed_home", ""))
-                && prefs(c).getBoolean("system_themed", false);
+        return IconAppearance.systemThemed(c);
     }
 
     static void report(Context c, Bundle b) {

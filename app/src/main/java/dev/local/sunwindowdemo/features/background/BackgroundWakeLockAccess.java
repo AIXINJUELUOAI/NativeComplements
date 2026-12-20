@@ -1,12 +1,11 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.media.AudioManager;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.WorkSource;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -55,7 +54,7 @@ final class BackgroundWakeLockAccess {
         updateDisabled = method(power, "updateWakeLockDisabledStatesLocked", void.class);
     }
 
-    static BackgroundWakeLockAccess install(XposedModule module, ClassLoader loader, BackgroundHost host)
+    static BackgroundWakeLockAccess install(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         Class<?> power = target(loader, "power.PowerManagerService");
         Class<?> wakeLock = target(loader, "power.PowerManagerService$WakeLock");
@@ -68,7 +67,7 @@ final class BackgroundWakeLockAccess {
         Method ready = method(power, "systemReady", void.class);
         // The native decision can inline the small WakeLock setter in a compiled system image.
         if (!module.deoptimize(decide)) throw new IllegalStateException("wake lock decision deoptimization unavailable");
-        var handles = new ArrayList<XposedInterface.HookHandle>();
+        var handles = new ArrayList<Hooks.HookHandle>();
         try {
             handles.add(hook(module, setDisabled, chain -> access.restrict.get() == chain.getThisObject()
                 ? chain.proceed(new Object[]{true}) : chain.proceed()));
@@ -93,8 +92,8 @@ final class BackgroundWakeLockAccess {
                 return result;
             }));
             return access;
-        } catch (RuntimeException failure) {
-            for (var handle : handles) handle.unhook();
+        } catch (RuntimeException | LinkageError failure) {
+            Hooks.rollback(handles);
             throw failure;
         }
     }
@@ -123,7 +122,7 @@ final class BackgroundWakeLockAccess {
         host.worker.post(refresh);
     }
 
-    private Object decide(XposedInterface.Chain chain) throws Throwable {
+    private Object decide(Hooks.Chain chain) throws Throwable {
         if (chain.getThisObject() != service || (!host.wakeLocksConfigured() && limited.isEmpty())) return chain.proceed();
         Object lock = chain.getArg(0);
         long now = SystemClock.elapsedRealtime();

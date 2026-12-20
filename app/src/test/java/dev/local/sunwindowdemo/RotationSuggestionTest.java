@@ -92,7 +92,7 @@ public class RotationSuggestionTest {
     }
     @Test public void lockedProposalIsConsumedWithoutNativeRestoreOrStaleClick()throws Exception {
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
-        SuggestionHost host=new SuggestionHost(activity);
+        SuggestionHost host=new SuggestionHost(activity,SystemUiLaunchers::suggestion,Wire::inputDigits);
         Bundle settings=new Bundle();settings.putBoolean("enabled",true);settings.putBoolean("rotate",true);
         AtomicInteger clicks=new AtomicInteger(),restores=new AtomicInteger();
         var keyguard=org.robolectric.Shadows.shadowOf(activity.getSystemService(android.app.KeyguardManager.class));
@@ -112,7 +112,7 @@ public class RotationSuggestionTest {
     }
     @Test public void onlyTakeOverWhenEnabledAndDrawableAndUseNativeClickOnce()throws Exception {
         Activity activity=Robolectric.buildActivity(Activity.class).setup().get();
-        SuggestionHost host=new SuggestionHost(activity);
+        SuggestionHost host=new SuggestionHost(activity,SystemUiLaunchers::suggestion,Wire::inputDigits);
         Bundle settings=new Bundle();settings.putBoolean("rotate",true);
         AtomicInteger clicks=new AtomicInteger();
         try {

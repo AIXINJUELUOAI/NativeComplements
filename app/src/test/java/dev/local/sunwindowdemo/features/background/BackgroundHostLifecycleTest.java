@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.contracts.BackgroundProtection.Eligibility;
+
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import java.lang.reflect.Constructor;
@@ -22,7 +24,41 @@ import static org.junit.Assert.*;
 public class BackgroundHostLifecycleTest {
     private static final int UID = 10123, OTHER = 10124;
     private BackgroundHost host;
+    private final dev.local.sunwindowdemo.contracts.BackgroundProtection windows = BackgroundHost.windowProtection();
     private Object previous;
+
+    private void visibleWindows(Integer... owners) {
+        windows.replace(new java.util.HashSet<>(java.util.Arrays.asList(owners)));
+    }
+
+    @Test public void missingActivityManagerCannotReplaceWorkingHost() throws Exception {
+        var messages = new java.util.ArrayList<String>();
+        var empty = new ClassLoader(null) {
+            @Override public Class<?> loadClass(String name) throws ClassNotFoundException {
+                throw new ClassNotFoundException(name);
+            }
+        };
+        BackgroundHost.install(null, empty, messages::add);
+        assertEquals(1, messages.size());
+        assertTrue(messages.get(0).contains("CONFIG"));
+        visibleWindows(UID);
+        assertTrue(host.foreground(UID));
+    }
+
+    @Test public void ownersReleaseOnlyTheirClaimsAndClosedHandlesStayClosed() {
+        var other = BackgroundHost.windowProtection();
+        visibleWindows(UID, OTHER);
+        other.replace(Set.of(UID));
+        windows.close();
+        assertTrue(host.foreground(UID));
+        assertFalse(host.foreground(OTHER));
+        windows.replace(Set.of(OTHER));
+        assertFalse(host.foreground(OTHER));
+        assertFalse(windows.protectsFromCleanup(UID));
+        assertEquals(Eligibility.UNKNOWN, windows.parking(UID));
+        other.close();
+        assertFalse(host.foreground(UID));
+    }
 
     private static void field(Object target, String name, Object value) throws Exception {
         Field field = BackgroundHost.class.getDeclaredField(name);
@@ -46,6 +82,7 @@ public class BackgroundHostLifecycleTest {
     }
 
     @After public void cleanup() throws Exception {
+        windows.close();
         field(null, "live", previous);
         host.worker.removeCallbacksAndMessages(null);
         host.worker.getLooper().quitSafely();
@@ -68,15 +105,15 @@ public class BackgroundHostLifecycleTest {
         host.gps(Set.of(OTHER));
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
         host.gps(Set.of());
-        BackgroundHost.visibleWindows(OTHER);
+        visibleWindows(OTHER);
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        BackgroundHost.visibleWindows();
+        visibleWindows();
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
         assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_FEATURES", true));
-        BackgroundHost.visibleWindows(UID);
+        visibleWindows(UID);
         assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_TOKEN", false));
-        BackgroundHost.visibleWindows();
+        visibleWindows();
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
         for (int i = 0; i < 3; i++) assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
         assertEquals("BLOCKED_ACCOUNT_RATE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
@@ -103,15 +140,15 @@ public class BackgroundHostLifecycleTest {
         assertEquals("ALLOWED_NATIVE", host.accountDecision(110123, target, "ACCOUNT_ADD", false));
         assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_ADD", false));
         assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_ADD", true));
-        BackgroundHost.visibleWindows(UID);
+        visibleWindows(UID);
         assertEquals("ALLOWED_ACCOUNT_VISIBLE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        BackgroundHost.visibleWindows();
+        visibleWindows();
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
         assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        BackgroundHost.visibleWindows(OTHER);
+        visibleWindows(OTHER);
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        BackgroundHost.visibleWindows();
+        visibleWindows();
         assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
         host.playback(Set.of(UID));
@@ -174,7 +211,7 @@ public class BackgroundHostLifecycleTest {
         assertTrue(host.coldPolicyReady());
         assertTrue(host.blocksColdStart(caller, target));
         field(host, "state", constructor.newInstance(saved, installed, Map.of()));
-        BackgroundHost.visibleWindows(UID);
+        visibleWindows(UID);
         assertFalse(host.blocksColdStart(caller, target));
         target.uid = UID;
         assertNull(host.bootAutostartRule(target)); // mismatched identity
@@ -203,38 +240,38 @@ public class BackgroundHostLifecycleTest {
     }
 
     @Test public void hiddenWindowNeedsKnownWorkSignalsAndAnIdleOwner() throws Exception {
-        assertTrue(BackgroundHost.canParkHiddenWindow(UID));
+        assertEquals(Eligibility.ALLOWED, windows.parking(UID));
         host.playback(Set.of(UID));
-        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+        assertEquals(Eligibility.DENIED, windows.parking(UID));
         host.playback(Set.of());
         host.gps(Set.of(UID));
-        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+        assertEquals(Eligibility.DENIED, windows.parking(UID));
         host.gps(Set.of());
         field(host, "gpsReady", false);
-        assertFalse(BackgroundHost.canParkHiddenWindow(UID));
+        assertEquals(Eligibility.UNKNOWN, windows.parking(UID));
     }
 
     @Test public void handoffProtectsBothOwnersAndReleasesOnlyTheFinishedOwner() {
-        BackgroundHost.visibleWindows(UID, OTHER, UID, -1, 1000, 110123);
+        visibleWindows(UID, OTHER, UID, -1, 1000, 110123);
         assertTrue(host.foreground(UID)); assertTrue(host.foreground(OTHER));
-        assertTrue(BackgroundHost.protectsFromCleanup(UID));
+        assertTrue(windows.protectsFromCleanup(UID));
         assertFalse(host.foreground(110123)); assertFalse(host.canLimitWakeLock(UID));
         long generation = host.foregroundChange(UID);
-        BackgroundHost.visibleWindows(OTHER);
+        visibleWindows(OTHER);
         assertFalse(host.foreground(UID)); assertTrue(host.foreground(OTHER));
-        assertFalse(BackgroundHost.protectsFromCleanup(UID));
+        assertFalse(windows.protectsFromCleanup(UID));
         assertTrue(host.canLimitWakeLock(UID)); assertTrue(host.foregroundChange(UID) > generation);
-        BackgroundHost.visibleWindows(); assertFalse(host.foreground(OTHER));
+        visibleWindows(); assertFalse(host.foreground(OTHER));
     }
 
     @Test public void repeatedFramesDoNotRestartTheBackgroundDeadline() {
-        BackgroundHost.visibleWindows(UID);
+        visibleWindows(UID);
         long generation = host.foregroundChange(UID);
-        BackgroundHost.visibleWindows(UID, UID);
+        visibleWindows(UID, UID);
         assertEquals(generation, host.foregroundChange(UID));
-        BackgroundHost.visibleWindows();
+        visibleWindows();
         generation = host.foregroundChange(UID);
-        BackgroundHost.visibleWindows(UID); BackgroundHost.visibleWindows();
+        visibleWindows(UID); visibleWindows();
         assertTrue(host.foregroundChange(UID) > generation);
     }
 

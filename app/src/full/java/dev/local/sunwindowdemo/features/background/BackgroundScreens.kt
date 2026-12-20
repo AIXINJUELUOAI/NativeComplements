@@ -38,7 +38,7 @@ import dev.local.sunwindowdemo.core.ui.SettingsGroup
 import dev.local.sunwindowdemo.core.ui.SliderRow
 import dev.local.sunwindowdemo.core.ui.ToggleRow
 import dev.local.sunwindowdemo.features.background.BackgroundPolicy.*
-import dev.local.sunwindowdemo.features.gamemode.AppListPicker
+import dev.local.sunwindowdemo.core.ui.AppListPicker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

@@ -36,7 +36,8 @@ class ShadeSectionsUiTest {
         compose.setContent {
             ComplementsTheme(dynamic = false) {
                 SettingsPage("设置") { bottomInset ->
-                    ShadeScreen(bottomInset, section = section.value)
+                    ShadeScreen(bottomInset, section = section.value,
+                        navigationOptions = { dev.local.sunwindowdemo.features.navbar.NavbarOptions() })
                 }
             }
         }

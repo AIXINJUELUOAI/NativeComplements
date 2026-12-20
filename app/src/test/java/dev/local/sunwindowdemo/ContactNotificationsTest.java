@@ -167,7 +167,7 @@ public class ContactNotificationsTest {
                 case "com.android.systemui.statusbar.notification.collection.notifcollection.NotifCollectionListener"->Listener.class;
                 default->super.loadClass(n);
             };}};
-            var notes=new ArrayList<String>();ContactNotifications.install(module,loader,notes::add);assertEquals(List.of("CONTACT_PIPELINE_READY"),notes);
+            var notes=new ArrayList<String>();ContactNotifications.install(new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module),loader,notes::add);assertEquals(List.of("CONTACT_PIPELINE_READY"),notes);
             var get=Pipeline.class.getDeclaredMethod("getAllNotifs");assertNotNull(hooks.get(get));assertNotNull(hooks.get(Pipeline.class.getDeclaredMethod("addCollectionListener",Listener.class)));
             assertNull(existing.listener);invokeHook(hooks.get(get),get,existing);org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertNotNull(existing.listener);assertEquals(1,existing.adds);

@@ -1,11 +1,11 @@
 package dev.local.sunwindowdemo.features.edgetouch;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.*;
 import android.os.*;
 import android.view.InputDevice;
 import android.view.InputEvent;
 import android.view.MotionEvent;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.ArrayList;
 import java.util.List;
@@ -56,8 +56,8 @@ public final class EdgeInputFilter {
 
     // Only called inside system_server after exact framework signature checks.
     @android.annotation.SuppressLint("BlockedPrivateApi")
-    public static void install(XposedModule module,ClassLoader loader,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    public static void install(Hooks module,ClassLoader loader,Consumer<String> log){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> manager=Class.forName("com.android.server.input.InputManagerService",false,loader);
             Field context=field(manager,"mContext"),nativeField=field(manager,"mNative"),lock=field(manager,"mInputFilterLock"),filter=field(manager,"mInputFilter");
@@ -69,7 +69,7 @@ public final class EdgeInputFilter {
             Method incoming=manager.getDeclaredMethod("filterInputEvent",InputEvent.class,int.class);incoming.setAccessible(true);
             Method setFilter=manager.getDeclaredMethod("setInputFilter",Class.forName("android.view.IInputFilter",false,loader));setFilter.setAccessible(true);
             java.util.concurrent.atomic.AtomicReference<EdgeInputFilter> host=new java.util.concurrent.atomic.AtomicReference<>();
-            hooks.add(module.hook(manager.getDeclaredMethod("start")).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(manager.getDeclaredMethod("start")).intercept(chain->{
                 Object result=chain.proceed();
                 if(host.get()==null)try{
                     EdgeInputFilter next=new EdgeInputFilter(chain.getThisObject(),context,nativeField,lock,filter,enable,inject,log);
@@ -79,12 +79,12 @@ public final class EdgeInputFilter {
                 }catch(Exception error){log.accept("EDGE_INPUT_CONNECT_FAILED "+error);}
                 return result;
             }));
-            hooks.add(module.hook(setFilter).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(setFilter).intercept(chain->{
                 Object result=chain.proceed();EdgeInputFilter h=host.get();
                 if(h!=null&&h.service==chain.getThisObject())h.sync();
                 return result;
             }));
-            hooks.add(module.hook(incoming).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(incoming).intercept(chain->{
                 EdgeInputFilter h=host.get();InputEvent input=(InputEvent)chain.getArg(0);
                 if(h==null||h.service!=chain.getThisObject()||!h.active||!(input instanceof MotionEvent event))return chain.proceed();
                 int action=event.getActionMasked(),displayId=(Integer)display.invoke(event);
@@ -121,7 +121,7 @@ public final class EdgeInputFilter {
             }));
             log.accept("EDGE_INPUT_READY");
         }catch(Throwable error){
-            for(XposedInterface.HookHandle hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             log.accept("EDGE_INPUT_UNAVAILABLE "+error);
         }
     }
@@ -157,14 +157,14 @@ public final class EdgeInputFilter {
 
     private void connect(){
         IntentFilter filter=new IntentFilter(EdgeTouchStore.REGIONS);filter.addAction(Intent.ACTION_SCREEN_OFF);
-        filter.addAction(dev.local.sunwindowdemo.features.gamemode.GameModeStore.CORNER_REGIONS);
+        filter.addAction(dev.local.sunwindowdemo.core.InputProtocol.CORNER_REGIONS);
         context.registerReceiver(new BroadcastReceiver(){
             @Override public void onReceive(Context c,Intent intent){
                 try{
                     if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction())){regions=new int[0];cornersActive=false;policy.clear();forwarded.clear();sync();return;}
                     int uid=context.getPackageManager().getApplicationInfo(EdgeTouchStore.SYSTEM_UI,0).uid;
                     if(getSentFromUid()!=uid)return;
-                    if(dev.local.sunwindowdemo.features.gamemode.GameModeStore.CORNER_REGIONS.equals(intent.getAction())){
+                    if(dev.local.sunwindowdemo.core.InputProtocol.CORNER_REGIONS.equals(intent.getAction())){
                         int width=intent.getIntExtra("width",0),height=intent.getIntExtra("height",0);
                         float percent=intent.getFloatExtra("percent",0);
                         int[] protectedRects=intent.getIntArrayExtra("protected");
@@ -173,7 +173,7 @@ public final class EdgeInputFilter {
                         for(int value:protectedRects)if(value<0||value>32768)return;
                         if(!Float.isFinite(percent)||width>0&&(height==0||percent<=0||percent>100))return;
                         cornerWidth=width;cornerHeight=height;cornerPackage=intent.getStringExtra("package");
-                        cornersActive=width>0&&height>0&&dev.local.sunwindowdemo.Rules.validPackage(cornerPackage);
+                        cornersActive=width>0&&height>0&&dev.local.sunwindowdemo.contracts.PackageNames.valid(cornerPackage);
                         policy.corners(cornersActive?width:0,cornersActive?height:0,percent,protectedRects);
                         cornerSeen=SystemClock.uptimeMillis();sync();
                         main.removeCallbacks(expireCorners);main.postDelayed(expireCorners,3000);return;

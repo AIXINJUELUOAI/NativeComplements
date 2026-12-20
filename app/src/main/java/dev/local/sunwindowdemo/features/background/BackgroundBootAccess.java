@@ -1,10 +1,10 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import android.os.Process;
-import io.github.libxposed.api.XposedModule;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -13,7 +13,7 @@ import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 final class BackgroundBootAccess {
     static final int BOOT_SAMPLE_LIMIT = 8;
 
-    static void install(XposedModule module, ClassLoader loader, BackgroundHost host)
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         Class<?> record = target(loader, "am.BroadcastRecord");
         var broadcastIntent = field(record, "intent", Intent.class);

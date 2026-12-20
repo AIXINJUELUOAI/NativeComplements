@@ -2,6 +2,7 @@
 *.bat text eol=crlf
 # Preserve immutable Demo8.2 runtime bytes, including existing CRLF endings.
 app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/*.java -text whitespace=cr-at-eol
+window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/*.java -text whitespace=cr-at-eol
 *.apk binary
 *.zip binary
 *.jar binary

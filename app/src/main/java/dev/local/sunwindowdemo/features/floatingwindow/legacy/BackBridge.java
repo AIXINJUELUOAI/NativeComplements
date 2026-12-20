@@ -1,16 +1,17 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.view.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 
 /** SystemUI host, corner input adapter, screenshot priority and independent edge-touch safety. */
-public final class BackBridge extends XposedModule {
-    static final String PACKAGE="com.android.systemui";
+public final class BackBridge extends HookModule {
+    static final String PACKAGE=HostProtocol.SYSTEM_UI;
     static final String CHANNEL=Wire.PKG+".backLong.v1";
     private boolean eligible,attempted;
     static volatile boolean cornerReady;
@@ -22,12 +23,12 @@ public final class BackBridge extends XposedModule {
     private Context context;
     private volatile IBinder sink;
     private final Handler main=new Handler(Looper.getMainLooper());
-    @Override public void onModuleLoaded(ModuleLoadedParam p){eligible=!p.isSystemServer()&&PACKAGE.equals(p.getProcessName());}
-    @Override public synchronized void onPackageLoaded(PackageLoadedParam p){
+    @Override public void onModuleLoaded(ProcessInfo p){eligible=!p.isSystemServer()&&PACKAGE.equals(p.getProcessName());}
+    @Override public synchronized void onPackageLoaded(LoadedPackage p){
         if(!eligible||attempted||!PACKAGE.equals(p.getPackageName()))return;attempted=true;
         try{
-            hook(Instrumentation.class.getDeclaredMethod("callApplicationOnCreate",Application.class))
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            nativeHooks.hook(Instrumentation.class.getDeclaredMethod("callApplicationOnCreate",Application.class))
+                .intercept(chain->{
                     Object result=chain.proceed();Application app=(Application)chain.getArg(0);
                     if(PACKAGE.equals(app.getPackageName()))main.post(()->{
                         ProductFeatures.connectSystemUi(app,this::note);
@@ -37,12 +38,12 @@ public final class BackBridge extends XposedModule {
                 });
         }catch(Exception e){note("HOST_BOOT_HOOK_FAILED "+e);}
         // Notification collection must attach before optional visual feature initialization.
-        ProductFeatures.installNotifications(this,p.getDefaultClassLoader(),this::note);
-        ProductFeatures.installSystemUi(this,p.getDefaultClassLoader(),this::note);
+        ProductFeatures.installNotifications(nativeHooks,p.getDefaultClassLoader(),this::note);
+        ProductFeatures.installSystemUi(nativeHooks,p.getDefaultClassLoader(),this::note);
         // Corner support is optional; missing pilfer ABI must not disable the independent blocker.
         installEdgeTouchAdmission(p.getDefaultClassLoader());
-        WindowTools.install(this,p.getDefaultClassLoader(),this::note);
-        NotificationWindow.install(this,p.getDefaultClassLoader(),this::note);
+        WindowTools.install(nativeHooks,p.getDefaultClassLoader(),this::note);
+        NotificationWindow.install(nativeHooks,p.getDefaultClassLoader(),this::note);
         installScreenshotHooks(p.getDefaultClassLoader());
     }
     // A transparent blocker consumes application touches, but native InputMonitor also sees DOWN.
@@ -82,10 +83,10 @@ public final class BackBridge extends XposedModule {
                 installEdgeCallback(direct,displays,cancel,eventDisplay,unit,compat,monitor,pilfer,active);
                 note("EDGE_BACK_ADMISSION_READY");
             }else{
-                List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+                List<Hooks.HookHandle> hooks=new ArrayList<>();
                 try{
                     for(EdgeBackHookTarget.ConstructorCallback target:EdgeBackHookTarget.constructors(displayHandler))
-                        hooks.add(hook(target.constructor()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                        hooks.add(nativeHooks.hook(target.constructor()).intercept(chain->{
                             Object result=chain.proceed();Object callback=chain.getArg(target.argument());
                             if(callback!=null)try{
                                 installEdgeCallback(EdgeBackHookTarget.captured(callback.getClass(),handler),displays,cancel,eventDisplay,unit,compat,monitor,pilfer,active);
@@ -95,7 +96,7 @@ public final class BackBridge extends XposedModule {
                             return result;
                         }));
                 }catch(Throwable failure){
-                    for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}
+                    Hooks.rollback(hooks);
                     throw failure;
                 }
                 // Constructor discovery alone is not evidence that the input callback was installed.
@@ -110,7 +111,7 @@ public final class BackBridge extends XposedModule {
                                      java.util.concurrent.atomic.AtomicBoolean active)throws Exception{
         Method invoke=target.invoke();Field owner=target.owner();
         if(edgeCallbacks.contains(invoke))return;
-        hook(invoke).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        nativeHooks.hook(invoke).intercept(chain->{
             Object argument=chain.getArg(0);
             if(cornerReady&&argument instanceof MotionEvent event)try{
                 if((Integer)eventDisplay.invoke(event)==Display.DEFAULT_DISPLAY){
@@ -123,12 +124,12 @@ public final class BackBridge extends XposedModule {
                             try{pilfer.invoke(monitor.get(compat.get(display)));}
                             catch(Exception error){throw new IllegalStateException("gesture pilfer",error);}
                         };
-                        int game=host.gameHandleInput(event,()->{
+                        var game=host.gameHandleInput(event,()->{
                             try{cancel.invoke(nativeHandler,event);}
                             catch(Exception error){throw new IllegalStateException("cancel native Back",error);}
                             takeInput.run();
                         });
-                        if(game==GameHandleSwipe.CONSUME||game==GameHandleSwipe.PASS&&host.cornerInput(event,takeInput))return unit;
+                        if(game==HostExtras.Input.CONSUME||game==HostExtras.Input.PASS&&host.cornerInput(event,takeInput))return unit;
                     }
                 }
             }catch(Throwable failure){
@@ -182,7 +183,7 @@ public final class BackBridge extends XposedModule {
         preserveBars=i.getBooleanExtra("immersive",false);
     }
     private void installScreenshotHooks(ClassLoader cl){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Class<?> controller=Class.forName("com.android.systemui.screenshot.ScreenshotController",false,cl);
             Class<?> screenshotWindow=Class.forName("com.android.systemui.screenshot.ScreenshotWindow",false,cl);
@@ -194,17 +195,17 @@ public final class BackBridge extends XposedModule {
             if(handle==null)throw new NoSuchMethodException("screenshot entry");
             handle.setAccessible(true);
             SystemUiWindowTargets.Screenshot windowTarget=SystemUiWindowTargets.screenshot(screenshotWindow);
-            hooks.add(hook(handle).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(nativeHooks.hook(handle).intercept(chain->{
                 Object screenshot=field(controller,"window").get(chain.getThisObject());
                 Window w=windowTarget.get(screenshot);watchScreenshot(w);
                 return chain.proceed();
             }));
-            hooks.add(hook(screenshotWindow.getDeclaredMethod("removeWindow")).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(nativeHooks.hook(screenshotWindow.getDeclaredMethod("removeWindow")).intercept(chain->{
                 Object result=chain.proceed();Window w=windowTarget.get(chain.getThisObject());
                 View v=w.peekDecorView();if(v==null||!v.isAttachedToWindow())updateScreenshotVisibility();return result;
             }));
             note("SCREENSHOT_READY hooks=2");
-        }catch(Throwable e){for(XposedInterface.HookHandle h:hooks)try{h.unhook();}catch(Throwable ignored){}note("SCREENSHOT_DISABLED "+e.getClass().getSimpleName());}
+        }catch(Throwable e){Hooks.rollback(hooks);note("SCREENSHOT_DISABLED "+e.getClass().getSimpleName());}
     }
     private synchronized void watchScreenshot(Window w){
         connect(w.getContext());
@@ -228,5 +229,5 @@ public final class BackBridge extends XposedModule {
         }catch(RemoteException e){note("SCREENSHOT_SIGNAL_FAILED");}finally{data.recycle();}
     }
     private static Field field(Class<?> c,String name) throws Exception {for(;c!=null;c=c.getSuperclass())try{Field f=c.getDeclaredField(name);f.setAccessible(true);return f;}catch(NoSuchFieldException ignored){}throw new NoSuchFieldException(name);}
-    private void note(String s){try{log(4,"BackLong",s);android.util.Log.i("BackLong",s);}catch(Throwable ignored){}}
+    private void note(String s){try{nativeHooks.log(4,"BackLong",s);android.util.Log.i("BackLong",s);}catch(Throwable ignored){}}
 }

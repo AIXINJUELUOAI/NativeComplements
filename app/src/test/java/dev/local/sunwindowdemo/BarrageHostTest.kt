@@ -83,13 +83,32 @@ class BarrageHostTest {
         shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(true)
         shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
         listener = Robolectric.buildService(Listener::class.java).create().get()
-        host = BarrageHost(context)
+        host = ProductFeatures.barrage(context, null)
         worker = ReflectionHelpers.getField(host, "worker")
         drain()
         host.environment("example.game", true, false)
     }
 
     @After fun close() { host.close(); ShadowChoreographer.setPaused(false) }
+
+    @Test fun injectedSelectionControlsLiveBarrageAndSurvivesConsumerRestart() {
+        host.close()
+        val games = dev.local.sunwindowdemo.feature.runtime.GameSelections()
+        repeat(2) {
+            host = ProductFeatures.barrage(context, games)
+            worker = ReflectionHelpers.getField(host, "worker")
+            drain()
+            host.environment("example.game", true, false)
+            val notice = notification("消息", it + 1L)
+            assertFalse(host.suppressHeadsUp(notice))
+            games.publish(setOf("example.game"))
+            assertTrue(host.suppressHeadsUp(notice))
+            games.publish(emptySet())
+            assertTrue(entries().isEmpty())
+            host.close()
+            host.close()
+        }
+    }
 
     private fun drain() {
         // Advance a frame to clear addView's traversal barrier before history callbacks.
@@ -173,7 +192,7 @@ class BarrageHostTest {
         val overlay = object : android.content.ContextWrapper(context) {
             override fun getSystemService(name: String): Any? = if (name == Context.WINDOW_SERVICE) failing else super.getSystemService(name)
         }
-        host = BarrageHost(overlay); worker = ReflectionHelpers.getField(host, "worker")
+        host = ProductFeatures.barrage(overlay, null); worker = ReflectionHelpers.getField(host, "worker")
         drain(); host.environment("example.game", true, false)
         assertFalse(host.suppressHeadsUp(notification("显示失败", 50)))
         assertTrue(entries().isEmpty())
@@ -210,7 +229,7 @@ class BarrageHostTest {
         val overlayContext = object : android.content.ContextWrapper(context) {
             override fun getSystemService(name: String): Any? = if (name == Context.WINDOW_SERVICE) windows else super.getSystemService(name)
         }
-        host = BarrageHost(overlayContext)
+        host = ProductFeatures.barrage(overlayContext, null)
         worker = ReflectionHelpers.getField(host, "worker")
         drain(); host.environment("example.game", true, false)
         for ((index, size) in listOf(1200 to 2670, 2670 to 1200).withIndex()) {

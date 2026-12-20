@@ -57,6 +57,7 @@ public class DiagnosticsRecordingServiceTest {
     }
     @Test public void interruptedProcessIsNotRestoredAsSuccessfulRecording() throws Exception {
         DiagnosticsStore.start(context); DiagnosticsStore.prepare(); DiagnosticsStore.captureReady();
+        assertTrue(Diagnostics.localRecording());
         Files.write(DiagnosticsStore.rawFile().toPath(), new byte[]{1, 2, 3});
         // Simulate loss of in-memory state; the persisted metadata still says recording.
         for (String name : new String[]{"loaded", "starting", "recording", "stopping"})
@@ -67,6 +68,7 @@ public class DiagnosticsRecordingServiceTest {
         assertEquals("interrupted", DiagnosticsStore.state().getString("status"));
         assertEquals("process_interrupted", DiagnosticsStore.state().getString("reason"));
         assertFalse(DiagnosticsStore.state().getBoolean("recording"));
+        assertFalse(Diagnostics.localRecording());
         assertEquals(3L, DiagnosticsStore.state().getLong("bytes"));
     }
     @Test public void foregroundFailureNeverRelabelsPreviousRawAsNewAttempt() throws Exception {

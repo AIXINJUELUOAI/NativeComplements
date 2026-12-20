@@ -102,6 +102,45 @@ public class IconAssetsTest {
         provider.nullReads=0;provider.config=new Bundle();reload();assertTrue(IconAssets.ready());assertEquals(1,callbacks);
     }
 
+    @Test public void partialConnectionReleasesReceiversAndCanRetry()throws Exception{
+        set("host",null);set("worker",null);
+        var registrations=new ArrayList<BroadcastReceiver>();
+        var failures=new ContextWrapper(context){
+            @Override public Intent registerReceiver(BroadcastReceiver receiver,IntentFilter filter,String permission,Handler handler,int flags){
+                assertEquals(IconLayerStore.CONTROL,permission);
+                assertEquals(Context.RECEIVER_EXPORTED,flags);
+                registrations.add(receiver);return null;
+            }
+            @Override public Intent registerReceiver(BroadcastReceiver receiver,IntentFilter filter,int flags){
+                assertEquals(Context.RECEIVER_NOT_EXPORTED,flags);
+                if(registrations.size()==2)throw new SecurityException("third registration");
+                registrations.add(receiver);return null;
+            }
+            @Override public void unregisterReceiver(BroadcastReceiver receiver){
+                assertSame(registrations.remove(registrations.size()-1),receiver);
+                if(registrations.size()==1)throw new IllegalStateException("already removed");
+            }
+        };
+        for(int attempt=0;attempt<2;attempt++){
+            assertThrows(SecurityException.class,()->IconAssets.connect(failures));
+            assertTrue(registrations.isEmpty());
+            for(String name:List.of("host","worker")){
+                Field field=IconAssets.class.getDeclaredField(name);field.setAccessible(true);
+                assertNull(field.get(null));
+            }
+        }
+    }
+
+    @Test public void burstOfIconChangesKeepsOnlyOnePendingReadAndPreservesOtherWork()throws Exception{
+        Handler queue=new Handler(Looper.getMainLooper());set("worker",queue);
+        int[] other={0};
+        queue.post(()->other[0]++);
+        Method method=IconAssets.class.getDeclaredMethod("reload");method.setAccessible(true);
+        for(int i=0;i<100;i++)method.invoke(null);
+        idle(0);
+        assertEquals(1,other[0]);assertEquals(1,callbacks);assertEquals(1,provider.reads);
+    }
+
     @Test public void immutableAssetsSurviveProviderStopAndRejectCorruptRefresh()throws Exception{
         Uri first=IconLayerStore.URI.buildUpon().path("layers/g_one/"+PKG+"/0.png").build();
         Uri second=IconLayerStore.URI.buildUpon().path("layers/g_two/"+PKG+"/0.png").build();

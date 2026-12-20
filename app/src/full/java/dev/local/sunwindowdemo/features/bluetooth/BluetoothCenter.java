@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.bluetooth;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -23,8 +24,7 @@ import android.os.UserManager;
 import android.view.Display;
 import dev.local.sunwindowdemo.R;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.XposedInterface;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -97,7 +97,7 @@ public final class BluetoothCenter {
         footerState = access.newState(FooterState.HIDDEN);
     }
 
-    public static void install(XposedInterface module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT != 37 || installed != null) return;
         try {
             var center = new BluetoothCenter(loader, note);
@@ -108,9 +108,9 @@ public final class BluetoothCenter {
         }
     }
 
-    private void installHooks(XposedInterface module) {
+    private void installHooks(Hooks module) {
         devices.install(module, note);
-        module.hook(access.nativeClick).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(access.nativeClick).intercept(chain -> {
             if (!Boolean.TRUE.equals(centerClick.get())) return chain.proceed();
             FooterHost owner = footers.get(chain.getThisObject());
             if (owner != null && owner.available && Looper.myLooper() == Looper.getMainLooper()
@@ -127,7 +127,7 @@ public final class BluetoothCenter {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             note.accept("BLUETOOTH_CENTER_FOOTER_LAYOUT " + unavailable.getClass().getSimpleName());
         }
-        module.hook(access.nativeConfig).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(access.nativeConfig).intercept(chain -> {
             Object result = chain.proceed();
             Object transform = chain.getThisObject();
             Object owner = access.transformOwner.get(transform);
@@ -139,7 +139,7 @@ public final class BluetoothCenter {
                 return new NativeFooter(result, false);
             }
         });
-        module.hook(access.interactor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        module.hook(access.interactor).intercept(chain -> {
             Object result = chain.proceed();
             try {
                 Object owner = chain.getThisObject();
@@ -174,8 +174,8 @@ public final class BluetoothCenter {
         });
     }
 
-    private void hookViewModels(XposedInterface module, Method factory) {
-        module.hook(factory).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+    private void hookViewModels(Hooks module, Method factory) {
+        module.hook(factory).intercept(chain -> {
             Object result = chain.proceed();
             if (result == null) return null;
             synchronized (wrappedViewModels) {
@@ -225,7 +225,7 @@ public final class BluetoothCenter {
 
     public static void connect(Application app) {
         BluetoothCenter center = installed;
-        if (center != null && ShadeStore.SYSTEM_UI.equals(app.getPackageName())) {
+        if (center != null && ShadeProtocol.SYSTEM_UI.equals(app.getPackageName())) {
             center.main.post(() -> center.start(app));
         }
     }
@@ -259,7 +259,7 @@ public final class BluetoothCenter {
                     }
                 }
             }, events, Context.RECEIVER_NOT_EXPORTED);
-            app.getContentResolver().registerContentObserver(ShadeStore.BLUETOOTH_URI, false, new ContentObserver(worker) {
+            app.getContentResolver().registerContentObserver(ShadeProtocol.BLUETOOTH_URI, false, new ContentObserver(worker) {
                 @Override public void onChange(boolean selfChange) {
                     loadSettings();
                 }
@@ -272,12 +272,12 @@ public final class BluetoothCenter {
     }
 
     private void loadSettings() {
-        Uri uri = Uri.parse("content://" + ShadeStore.AUTHORITY);
+        Uri uri = ShadeProtocol.SETTINGS;
         HostSnapshot snapshot = HostSnapshot.open(app, "shade");
         HostSnapshot.Result result = snapshot.read(() -> app.getContentResolver().call(uri, "read", null, null));
         Bundle config = result.config();
-        boolean nextCenter = config != null && config.getBoolean(ShadeStore.BLUETOOTH_CENTER);
-        boolean nextPopup = config != null && config.getBoolean(ShadeStore.BLUETOOTH_POPUP);
+        boolean nextCenter = config != null && config.getBoolean(ShadeProtocol.BLUETOOTH_CENTER);
+        boolean nextPopup = config != null && config.getBoolean(ShadeProtocol.BLUETOOTH_POPUP);
         main.post(() -> {
             centerEnabled = nextCenter;
             popupEnabled = nextPopup;

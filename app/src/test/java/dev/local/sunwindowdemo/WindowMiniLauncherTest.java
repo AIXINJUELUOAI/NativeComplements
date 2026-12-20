@@ -287,7 +287,7 @@ public class WindowMiniLauncherTest {
             });
         }));
         Class<?> supervisorType=WindowLauncherLaunchTest.Supervisor.class,safeType=WindowLauncherLaunchTest.SafeOptions.class;
-        assertTrue(launch.installRecents(module,supervisorType.getMethod("startActivityFromRecents",int.class,int.class,int.class,safeType),safeType.getMethod("getOptions",supervisorType),StartController.class.getMethod("postStartActivityProcessingForLastStarter",Object.class,int.class,Object.class),new ArrayList<>()));
+        assertTrue(launch.installRecents(new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module),supervisorType.getMethod("startActivityFromRecents",int.class,int.class,int.class,safeType),safeType.getMethod("getOptions",supervisorType),StartController.class.getMethod("postStartActivityProcessingForLastStarter",Object.class,int.class,Object.class),new ArrayList<>()));
         Object supervisor=new WindowLauncherLaunchTest.Supervisor(),safe=new WindowLauncherLaunchTest.SafeOptions();
         Task task=(Task)mini.task;int[] dispatches={0};Integer nativeResult=Integer.valueOf(2);
         Object result=invokeHook(hooks.get("startActivityFromRecents"),supervisor,new Object[]{123,HOME_UID,task.mTaskId,safe},()->{

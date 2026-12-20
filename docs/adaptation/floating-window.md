@@ -6,7 +6,7 @@
 
 | 层次 | 实际责任 |
 |---|---|
-| 值规则 | [CornerGesture](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/CornerGesture.java>)、[WindowAdmission](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAdmission.java>)及导航／呈现／生命周期／恢复规则处理采样事实和状态，不读取 ROM 名 |
+| 值规则 | [CornerGesture](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/CornerGesture.java>)、[WindowAdmission](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAdmission.java>)及导航／呈现／生命周期／恢复规则处理采样事实和状态，不读取 ROM 名 |
 | SystemUI | [BackBridge](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/BackBridge.java>)接原生输入和截图优先级；[SystemUiHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/SystemUiHost.java>)维护扇区、热区、配置、受信窗口与安全取消 |
 | server | [SunWindowModule](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/SunWindowModule.java>)安装 Hook；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)预检原生能力；[WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)持有 Task／Session、WM 锁、Handler、事务与 journal |
 | Launcher | [LauncherGuard](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/LauncherGuard.java>)只保护明确已拥有的输入流，并可安装历史任务过滤；目标和桥接授权由[LauncherTargets](<../../app/src/main/java/dev/local/sunwindowdemo/core/LauncherTargets.java>)分开处理 |
@@ -29,13 +29,15 @@
 
 [SystemUiWindowTargets](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/SystemUiWindowTargets.java>)解析两种真实发送 ABI：已知 click-run／sender synthetic 链，或私有 `sendPendingIntent(PendingIntent,Intent,Bundle,NotificationEntry):int`。前者用 ThreadLocal 约束真实正文点击并 `finally`恢复动画标志；后者从原 options 读取显示器。两者只转交默认显示器原 PI／fill-in，不重建 Intent。
 
-解析不匹配时原生发送一次；交给宿主后由宿主独占派发／失败处理，interceptor 异常不再次 `proceed()`。结果标记 `dispatched=true`后不重发 PI，可在权限允许且任务明确时移到前台；确定未派发才沿宿主原路径发送。同步传输异常仍沿现有 fallback，不能声称未知提交结果有端到端 exactly-once 保证。
+解析不匹配时原生发送一次；交给宿主后由宿主独占派发／失败处理，interceptor 异常不再次 `proceed()`。[SystemUiLaunchers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/SystemUiLaunchers.java>)分开准备与发送，[ShortcutStarter](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ShortcutStarter.java>)区分原生取消、已有派发证据和未知结果。仅在本地准备失败或后端明确未派发时允许原生发送。已派发后失败仅在权限允许且任务明确时尝试移到前台。广播提交时抛错、原生派发结果未知或回执不完整时，协议 16 无法证明未派发；等待有效回执或 15 秒超时，不重发 PI。
+
+[WindowCommands](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowCommands.java>)为每次通知点击分别持有等待对象，宿主关闭时统一撤销。建议启动仅允许一个当前请求；游戏快捷应用只获得 `SUBMITTED`。`HANDLED` 也包括原生展示和复用已有任务，不能据此推断可交互帧已提交。
 
 ### 跨应用
 
 [ShareWindow](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ShareWindow.java>)围绕原生 ActivityStarter 复制 options，保留 Intent、URI grants、result 链和系统启动判断。准入核 realCaller／source／UID、真实前台全屏 Task、默认显示器／用户、3000ms 宿主租约、锁屏／恢复／转场；排除同 app、桌面、系统／安装器／权限等不适用请求。安装确认走原生全屏，不为适配删安全条件。
 
-[WindowServerTargets](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowServerTargets.java>)精确选择 `isResizeable(boolean)`／无参、`handleStartResult`七／八参及 `startActivityUnchecked`十四／十六参（TaskDisplayArea／CallerInfo 差异），校验返回值与实例方法。它只解析布局，共用启动和恢复规则，不按 ROM 选择业务。
+[WindowServerTargets](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowServerTargets.java>)精确选择 `isResizeable(boolean)`／无参、`handleStartResult`七／八参及 `startActivityUnchecked`十四／十六参（TaskDisplayArea／CallerInfo 差异），校验返回值与实例方法。两套参数均按 `realCallingUid` 识别真实调用者。[WindowRouting](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowRouting.java>)共用分享、原生全屏与隐藏判定，任务、租约及原生转场由 Android 在执行前重验。
 
 用户可在防误触设置中维护“不以小窗打开的应用”（`windowExcludedPackages`），默认空、不预置包名，与来源应用手势禁用表独立。新打开目标命中时保留真实启动并交给原生展示；已管理任务及其内部页面继续运行；存在同包受管任务时先保留原生任务选择，实际解析成未管理的新任务才应用排除。包名偏好不授予跨用户启动权限。
 
@@ -49,7 +51,7 @@
 
 接管要求原生 multi-window／freeform 能力、主用户 0／显示器 0、普通应用、attached root+leaf Task 且直接属于 TaskDisplayArea，以及合法 bounds／mode、可调整性与转场。用户在设置页选择继续开启不会绕过这些条件。不全局解锁 Freeform、不强抢 OEM TaskOrganizer／Shell 管理的未知任务。
 
-[ServerViewport](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ServerViewport.java>)仅处理 owned 客户端出站 Configuration／Insets：Activity transaction、初次 add、relayout／resize、直接 Insets 通知保持一致。复制共享配置／源，不修改 WMS 全局缓存或普通 app；系统 Task 仍为 mode 5，客户端映射遵守现有应用规则。它不是普通应用 Activity／ViewRoot Hook。
+[ServerViewport](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ServerViewport.java>)仅处理受管客户端出站 Configuration／Insets：Activity transaction、初次 add、relayout／resize、直接 Insets 通知保持一致。后端注册前一次解析上述路径及启动结果成员，`addWindow` 或 `relayoutWindow` 缺少唯一匹配时终止安装。注册中途失败由后端逆序撤销。运行时复制共享配置／源，不修改 WMS 全局缓存或普通 app；系统 Task 仍为 mode 5，客户端映射遵守现有应用规则。
 
 [TaskCover](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/TaskCover.java>)跟随 SF 帧节奏，只在完全不透明时复用真实呈现，揭开前刷新；转场 Surface 和同步完成事务有明确转交责任。[TaskDecoration](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/TaskDecoration.java>)的白色 backing 是 Task 下自有最低层 ColorLayer，继承 crop／圆角／缩放／显隐；透明到外部的像素深色模式仍白，不猜固定顶部高度。原生 Task Surface 不可释放，自有子层在替换／恢复／dispose 清理。普通拖柄和独立贴边条共用随系统深浅模式切换的对比色，不改变应用透明背景规则。完全贴边且动画结束后，隐藏受管 Task 子树、backing 与装饰，保留独立恢复条；向内拖出／还原时沿既有事务重新显示，不能只依赖屏外坐标，也不改逻辑任务生命周期或截图安全权限。旋转取消进行中的拖动但保留贴边侧，复用已有位置重映射。不可聚焦迷你窗若仍占用输入系统 focusedApp，只对当前受管身份将其让给原生选出的同用户／显示器、可见可聚焦背景，续跑退出后重验；若缓存的 focused task 仍是迷你窗或为空，从该任务的 TaskDisplayArea 按原生顺序选择下一可聚焦可见根任务（包含桌面），并核实际顶部 Activity 的叶任务身份；不强启桌面、不移动任务或覆盖其他应用／安全窗口焦点。
 
@@ -59,14 +61,18 @@
 
 ## 单应用静音
 
-[WindowAudio](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAudio.java>)普通播放器沿用独立 VolumeShaper；AAudio／独占 MMAP 使用 [WindowAudioGain](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAudioGain.java>) 叠加其原生 IPlayer 系统乘子，不改应用 stream volume、全局媒体音量或 APM 端口音量。可选观察在选定后端的同步启动阶段安装，从播放器创建时确认初值，拦截系统后续乘子更新以保留通话等原生静音，取消模块静音时恢复最新原生值而非固定 1。未观察到出生的播放器不猜初值，部分失败撤销本次已应用状态，恢复失败保留待恢复条目，并由原工作线程去重延迟重试，不依赖后续播放事件；恢复成功或播放器释放后停止重试。新播放器继续按真实 UID 处理。成员／调用者预检失败仅停用该可选路径，不能以 UI 状态当成 MMAP 已静音的设备证据。
+[PlaybackPorts](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/audio/PlaybackPorts.java>)分别提供窗口静音和应用增益能力。同一播放器的[状态合成与提交](<../../audio-runtime/src/main/java/dev/local/sunwindowdemo/audio/runtime/PlayerGain.java>)按实例串行，写入成功后更新状态。AAudio 的用途判断、写入与恢复绑定出生时观察到的原始对象；同 UID 再次使用同一编号时，旧媒体快照不能使新闹钟被衰减，旧实例的恢复也不能写给新播放器。窗口静音与应用衰减分别在有需求时订阅新播放器，各自最后一项需求释放时取消订阅。
+
+[WindowAudio](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAudio.java>)普通播放器沿用独立 VolumeShaper；AAudio／独占 MMAP 使用 [WindowAudioGain](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/audio/WindowAudioGain.java>) 叠加其原生 IPlayer 系统乘子，不改应用 stream volume、全局媒体音量或 APM 端口音量。可选观察在选定后端的同步启动阶段安装，从播放器创建时确认初值，拦截系统后续乘子更新以保留通话等原生静音，取消模块静音时恢复最新原生值而非固定 1。未观察到出生的播放器不猜初值，部分失败撤销本次已应用状态，恢复失败保留待恢复条目，并由原工作线程去重延迟重试，不依赖后续播放事件；恢复成功或播放器释放后停止重试。新播放器继续按真实 UID 处理。成员／调用者预检失败仅停用该可选路径，不能以 UI 状态当成 MMAP 已静音的设备证据。
 
 ## 线程、通信与恢复
 
 - server 原生 Hook 可能从 Binder、WM traversal 或动画线程进入。Task／Session／native 身份与事务在既有 WM global lock 下重验；display-priority worker 上的 SF Choreographer 共用 frame transaction，不能并发共享。
 - SystemUI View／WindowManager 在 main，配置与图标 I/O 在 worker。广播核实际 shared sender UID；Binder 核 descriptor／op／协议16／token／session／租约；Back 同步操作只给 SystemUI。不能只信 CONTROL 声明、action 或自报包名。
+- [WindowSettings](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/WindowSettings.java>)隔离工作线程上的偏好提交与客户端读取。主线程仅发布当前代次的只读快照；写盘失败尝试恢复旧值，恢复后内存不一致时隔离该缓存，直到完整写入成功。无可用快照时保持未就绪。
+- [WindowReceivers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/WindowReceivers.java>)在 WMS 完成连接后激活接收器，安装失败逆序释放。联系人 Surface 仅走 SystemUI 的认证通道；入队失败、会话已过期或窗口拒收时释放传入引用。
 - 安装失败只卸载该链 handles；可选能力缺失保留对应原生路径，不等于模块全量动态卸载。启动健康计数和完整动态 Hook 卸载尚未实现。
-- [WindowRecoveryPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowRecoveryPolicy.java>)提供身份／ready／重试规则；原生查找、AtomicFile／Parcel 与恢复副作用仍在 Engine。主包恢复记录沿用 `/data/system/sunwindow-demo5.json`等既有命名，未完成保留 journal，超限报告 RECOVERY_PENDING，不为显示成功清记录。
+- [WindowRecoveryPolicy](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowRecoveryPolicy.java>)提供身份／ready／重试规则；原生查找、AtomicFile／Parcel 与恢复副作用仍在 Engine。主包恢复记录沿用 `/data/system/sunwindow-demo5.json`等既有命名，未完成保留 journal，超限报告 RECOVERY_PENDING，不为显示成功清记录。
 - 恢复逐项还原 mode／bounds／AOT／配置、Surface 尺寸／crop／圆角及焦点，并移除自有层。租约死亡或卸载 Hook 不等于原生对象自动复原。旧独立包的 first-claim、资格与迁回要求见[兼容墓碑](<standalone-window.md>)。
 
 ## 接入检查

@@ -11,7 +11,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,7 +22,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.core.LauncherTargets;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.List;
@@ -31,9 +30,9 @@ import java.util.function.Consumer;
 
 /** SystemUI owns the sleep operation; an authenticated HOME can only request a fresh gesture. */
 final class DesktopSleepHost {
-    static final String STATE=Wire.PKG+".DESKTOP_SLEEP_STATE";
-    static final String QUERY=Wire.PKG+".QUERY_DESKTOP_SLEEP_STATE";
-    static final String CHANNEL=Wire.PKG+".desktopSleep.v1";
+    static final String STATE=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName()+".DESKTOP_SLEEP_STATE";
+    static final String QUERY=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName()+".QUERY_DESKTOP_SLEEP_STATE";
+    static final String CHANNEL=dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName()+".desktopSleep.v1";
     private static DesktopSleepHost live;
     private final Application app;
     private final Consumer<String> log;
@@ -47,7 +46,7 @@ final class DesktopSleepHost {
     private int revision;
 
     static synchronized void connect(Application app,Consumer<String> note){
-        if(live!=null||!BackBridge.PACKAGE.equals(app.getPackageName()))return;
+        if(live!=null||!HostProtocol.SYSTEM_UI.equals(app.getPackageName()))return;
         try{
             DesktopSleepHost host=new DesktopSleepHost(app,note);
             try{host.start();live=host;}
@@ -85,15 +84,15 @@ final class DesktopSleepHost {
     };
 
     private void start(){
-        IntentFilter filter=new IntentFilter(QUERY);filter.addAction(ShadeStore.CHANGED);
+        IntentFilter filter=new IntentFilter(QUERY);filter.addAction(ShadeProtocol.CHANGED);
         app.registerReceiver(new BroadcastReceiver(){
             @Override public void onReceive(Context context,Intent intent){
                 int uid=getSentFromUid();
                 if(QUERY.equals(intent.getAction())){
                     if(LauncherTargets.isLauncherUid(app,uid))publish(LauncherTargets.home(app));
-                }else if(ShadeStore.CHANGED.equals(intent.getAction())){
+                }else if(ShadeProtocol.CHANGED.equals(intent.getAction())){
                     try{
-                        if(uid==app.getPackageManager().getApplicationInfo(Wire.PKG,0).uid)reload();
+                        if(uid==app.getPackageManager().getApplicationInfo(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(),0).uid)reload();
                     }catch(PackageManager.NameNotFoundException|RuntimeException ignored){}
                 }
             }
@@ -108,7 +107,7 @@ final class DesktopSleepHost {
         if(enabled){enabled=false;for(String target:LauncherTargets.targets(app))publish(target);}
         worker.post(()->{
             HostSnapshot.Result read=snapshot.read(()->app.getContentResolver().call(
-                Uri.parse("content://"+ShadeStore.AUTHORITY),"read",null,null));
+                ShadeProtocol.SETTINGS,"read",null,null));
             boolean next=configEnabled(read);
             if(read.report())log.accept("DESKTOP_SLEEP_SETTINGS "+read.summary());
             main.post(()->{

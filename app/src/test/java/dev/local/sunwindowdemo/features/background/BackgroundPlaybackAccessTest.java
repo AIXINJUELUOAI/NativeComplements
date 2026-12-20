@@ -80,8 +80,9 @@ public class BackgroundPlaybackAccessTest {
             finish.invoke(audio, sampled, idle);
             finish.invoke(audio, sampled, idle);
             assertFalse(host.working(UID, rule));
-            BackgroundHost.visibleWindows(UID);
-            BackgroundHost.visibleWindows();
+            try (var windows = BackgroundHost.windowProtection()) {
+                windows.replace(Set.of(UID));
+            }
             finish.invoke(audio, sampled, idle); // old probe may finish before the foreground refresh runs
             assertTrue(host.working(UID, rule));
 

@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.app.Application;
 import android.content.*;
 import android.content.pm.ApplicationInfo;
@@ -15,7 +17,6 @@ import android.os.*;
 import dev.local.sunwindowdemo.BuildConfig;
 import dev.local.sunwindowdemo.core.LauncherTargets;
 import dev.local.sunwindowdemo.core.ui.SystemPalette;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.io.InputStream;
@@ -24,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /** Separate entry: no system_server hooks, resource-ID marking or window-engine changes. */
-public final class IconLayerModule extends XposedModule {
+public final class IconLayerModule extends HookModule {
     private boolean eligible, installed;
     private DrawerMonet drawerMonet;
     private volatile boolean systemThemed;
@@ -41,12 +42,12 @@ public final class IconLayerModule extends XposedModule {
     private final AtomicInteger replacements = new AtomicInteger(), animations = new AtomicInteger();
     private String lastError = "";
 
-    @Override public void onModuleLoaded(ModuleLoadedParam p) {
+    @Override public void onModuleLoaded(ProcessInfo p) {
         eligible = !p.isSystemServer()
                 && dev.local.sunwindowdemo.core.LauncherTargets.isLauncherProcess(p.getProcessName());
     }
 
-    @Override public synchronized void onPackageLoaded(PackageLoadedParam p) {
+    @Override public synchronized void onPackageLoaded(LoadedPackage p) {
         if (!eligible || installed
                 || !dev.local.sunwindowdemo.core.LauncherTargets.isLauncher(p.getPackageName())) return;
         installed = true;
@@ -56,15 +57,15 @@ public final class IconLayerModule extends XposedModule {
             systemThemed=themed;
             if(drawerMonet!=null)drawerMonet.systemThemed(themed);
         });
-        try{themeReporter.install(this,loader);note("LAUNCHER_THEME_REPORTER_READY");}
+        try{themeReporter.install(nativeHooks,loader);note("LAUNCHER_THEME_REPORTER_READY");}
         catch(ReflectiveOperationException|RuntimeException failure){themeReporter.close();note("LAUNCHER_THEME_REPORTER_UNAVAILABLE "+failure.getClass().getSimpleName());}
-        List<XposedInterface.HookHandle> handles = new ArrayList<>();
+        List<Hooks.HookHandle> handles = new ArrayList<>();
         try {
             Class<?> provider = Class.forName("com.android.launcher3.icons.IconProvider", false, loader);
             Method icon = provider.getDeclaredMethod("getIcon", PackageItemInfo.class, ApplicationInfo.class, int.class);
             icon.setAccessible(true);
             if (icon.getReturnType() != Drawable.class) throw new NoSuchMethodException("IconProvider.getIcon");
-            handles.add(hook(icon).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            handles.add(nativeHooks.hook(icon).intercept(chain -> {
                 PackageItemInfo info = (PackageItemInfo) chain.getArg(0);
                 ApplicationInfo app = (ApplicationInfo) chain.getArg(1);
                 if (info != null && (app == null || UserHandle.getUserHandleForUid(app.uid).equals(android.os.Process.myUserHandle()))) {
@@ -76,7 +77,7 @@ public final class IconLayerModule extends XposedModule {
             }));
             for (String name : new String[]{"getIcon", "getBadgedIcon"}) {
                 Method method = LauncherActivityInfo.class.getDeclaredMethod(name, int.class);
-                handles.add(hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                handles.add(nativeHooks.hook(method).intercept(chain -> {
                     LauncherActivityInfo info = (LauncherActivityInfo) chain.getThisObject();
                     if (info.getUser().equals(android.os.Process.myUserHandle())) {
                         Drawable original = (Drawable) chain.proceed();
@@ -87,7 +88,7 @@ public final class IconLayerModule extends XposedModule {
                 }));
             }
             Method attach = Application.class.getDeclaredMethod("attach", Context.class);
-            handles.add(hook(attach).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            handles.add(nativeHooks.hook(attach).intercept(chain -> {
                 Object result = chain.proceed();
                 try { connect((Context) chain.getThisObject()); }
                 catch (RuntimeException failure) { note("CONNECT_FAILED " + failure.getClass().getSimpleName()); }
@@ -95,7 +96,7 @@ public final class IconLayerModule extends XposedModule {
             }));
             try {
                 DrawerMonet drawer = new DrawerMonet();
-                drawer.install(this, loader);
+                drawer.install(nativeHooks, loader);
                 drawerMonet = drawer;
                 note("DRAWER_MONET_READY");
             } catch (ReflectiveOperationException | RuntimeException failure) {
@@ -106,12 +107,12 @@ public final class IconLayerModule extends XposedModule {
             catch (Exception failure) { lastError = "动画观察入口：" + failure.getClass().getSimpleName(); note("ANIMATION_PROBE_UNAVAILABLE " + failure.getClass().getSimpleName()); }
             note("READY version=" + BuildConfig.VERSION_NAME + " hooks=" + handles.size() + " target=" + IconLayerStore.TARGET);
         } catch (Throwable failure) {
-            for (XposedInterface.HookHandle h : handles) try { h.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(handles);
             note("DISABLED " + failure.getClass().getSimpleName());
         }
     }
 
-    private void installAnimationProbe(List<XposedInterface.HookHandle> handles) throws Exception {
+    private void installAnimationProbe(List<Hooks.HookHandle> handles) throws Exception {
         Class<?> view = Class.forName("com.android.launcher3.views.FloatingIconView", false, loader);
         Class<?> item = Class.forName("com.android.launcher3.model.data.ItemInfo", false, loader);
         Field loadResult = view.getDeclaredField("mIconLoadResult"); loadResult.setAccessible(true);
@@ -124,7 +125,7 @@ public final class IconLayerModule extends XposedModule {
         Field foreground = clip.getType().getDeclaredField("mForeground"); foreground.setAccessible(true);
         Method setIcon = view.getDeclaredMethod("setIcon", Drawable.class, Drawable.class, Supplier.class, int.class, boolean.class);
         setIcon.setAccessible(true);
-        handles.add(hook(setIcon).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        handles.add(nativeHooks.hook(setIcon).intercept(chain -> {
             AdaptiveIconDrawable test = null;
             try {
                 Object result = loadResult.get(chain.getThisObject());
@@ -325,5 +326,5 @@ public final class IconLayerModule extends XposedModule {
             } catch (RuntimeException ignored) { note("REPORT_UNAVAILABLE"); }
         });
     }
-    private void note(String s) { try { log(4, "NcIconLayers", s); } catch (Throwable ignored) {} }
+    private void note(String s) { try { nativeHooks.log(4, "NcIconLayers", s); } catch (Throwable ignored) {} }
 }

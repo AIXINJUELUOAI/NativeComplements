@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -8,7 +9,6 @@ import android.content.pm.ResolveInfo;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Process;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -83,30 +83,33 @@ final class BackgroundStartAccess {
         nativeService = field(hosting, "mIsNativeService", boolean.class);
     }
 
-    static void install(XposedModule module, ClassLoader loader, BackgroundHost host) throws ReflectiveOperationException {
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host) throws ReflectiveOperationException {
         try { installProcessJournal(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_JOURNAL", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_JOURNAL", failure); }
         try { installActivityGate(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_ACTIVITY", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_ACTIVITY", failure); }
         var access = new BackgroundStartAccess(loader, host);
         try { access.installBroadcastGate(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH_BROADCAST", failure); }
-        var provider = access.installProviderScope(module, loader);
-        try { hook(module, access.start, chain -> {
-            if (host.coldPolicyReady()) {
-                try {
-                    if (access.blocks(chain.getThisObject(), (String) chain.getArg(0),
-                            (ApplicationInfo) chain.getArg(1), chain.getArg(4), (Boolean) chain.getArg(7))) return null;
-                } catch (ReflectiveOperationException | RuntimeException ignored) {
-                    // Unknown host state is not a denial. Always invoke native exactly once.
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_BROADCAST", failure); }
+        try (var group = module.group()) {
+            access.installProviderScope(group, loader);
+            hook(group, access.start, chain -> {
+                if (host.coldPolicyReady()) {
+                    try {
+                        if (access.blocks(chain.getThisObject(), (String) chain.getArg(0),
+                                (ApplicationInfo) chain.getArg(1), chain.getArg(4), (Boolean) chain.getArg(7))) return null;
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {
+                        // Unknown host state is not a denial. Always invoke native exactly once.
+                    }
                 }
-            }
-            return chain.proceed();
-        }); } catch (RuntimeException failure) { provider.unhook(); throw failure; }
+                return chain.proceed();
+            });
+            group.commit();
+        }
         host.launchEvent("AUTOSTART_READY");
     }
 
-    private io.github.libxposed.api.XposedInterface.HookHandle installProviderScope(XposedModule module, ClassLoader loader)
+    private void installProviderScope(Hooks module, ClassLoader loader)
             throws ReflectiveOperationException {
         var helper = target(loader, "am.ContentProviderHelper");
         var thread = type(loader, "android.app.IApplicationThread");
@@ -120,7 +123,7 @@ final class BackgroundStartAccess {
                 int.class, int.class, String.class, String.class, boolean.class, int.class);
         }
         int pkgIndex = acquire.getParameterCount() - 4;
-        return hook(module, acquire, chain -> {
+        hook(module, acquire, chain -> {
             ProviderCaller previous = directProvider.get();
             int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
             Object caller = chain.getArg(0);
@@ -133,7 +136,7 @@ final class BackgroundStartAccess {
 
     private record ActivityRequest(Object starter, Object request) {}
 
-    private static void installActivityGate(XposedModule module, ClassLoader loader, BackgroundHost host)
+    private static void installActivityGate(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         var starter = target(loader, "wm.ActivityStarter");
         var request = target(loader, "wm.ActivityStarter$Request");
@@ -163,14 +166,14 @@ final class BackgroundStartAccess {
         var procPid = method(wp, "getPid", int.class);
         var procInfo = field(wp, "mInfo", ApplicationInfo.class);
         var scope = new ThreadLocal<ActivityRequest>();
-        var execution = hook(module, execute, chain -> {
-            var previous = scope.get();
-            scope.set(host.coldPolicyReady() ? new ActivityRequest(chain.getThisObject(), chain.getArg(0)) : null);
-            try { return chain.proceed(); }
-            finally { if (previous == null) scope.remove(); else scope.set(previous); }
-        });
-        try {
-            hook(module, check, chain -> {
+        try (var group = module.group()) {
+            hook(group, execute, chain -> {
+                var previous = scope.get();
+                scope.set(host.coldPolicyReady() ? new ActivityRequest(chain.getThisObject(), chain.getArg(0)) : null);
+                try { return chain.proceed(); }
+                finally { if (previous == null) scope.remove(); else scope.set(previous); }
+            });
+            hook(group, check, chain -> {
                 Object result = chain.proceed();
                 var current = scope.get();
                 if (!Boolean.TRUE.equals(result) || current == null) return result;
@@ -201,11 +204,12 @@ final class BackgroundStartAccess {
                     return false;
                 } catch (ReflectiveOperationException | RuntimeException ignored) { return result; }
             });
-        } catch (RuntimeException failure) { execution.unhook(); throw failure; }
+            group.commit();
+        }
         host.launchEvent("ACTIVITY_READY");
     }
 
-    private static void installProcessJournal(XposedModule module, ClassLoader loader, BackgroundHost host)
+    private static void installProcessJournal(Hooks module, ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         var list = target(loader, "am.ProcessList");
         var process = target(loader, "am.ProcessRecord");
@@ -254,7 +258,7 @@ final class BackgroundStartAccess {
         return component == null ? null : component.flattenToShortString();
     }
 
-    private void installBroadcastGate(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    private void installBroadcastGate(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         var queue = target(loader, "am.BroadcastProcessQueue");
         var record = target(loader, "am.BroadcastRecord");
         var ownerClass = target(loader, "am.BroadcastQueueImpl");
@@ -280,14 +284,14 @@ final class BackgroundStartAccess {
         var none = field(privilegeType, "NONE", privilegeType).get(null);
         var schedule = method(ownerClass, "scheduleReceiverColdLocked", boolean.class, queue);
         var skip = method(ownerClass, "shouldSkipReceiver", String.class, queue, record, int.class, Intent.class);
-        var scope = hook(module, schedule, chain -> {
-            Object previous = coldBroadcast.get();
-            coldBroadcast.set(chain.getArg(0));
-            try { return chain.proceed(); }
-            finally { if (previous == null) coldBroadcast.remove(); else coldBroadcast.set(previous); }
-        });
-        try {
-            hook(module, skip, chain -> {
+        try (var group = module.group()) {
+            hook(group, schedule, chain -> {
+                Object previous = coldBroadcast.get();
+                coldBroadcast.set(chain.getArg(0));
+                try { return chain.proceed(); }
+                finally { if (previous == null) coldBroadcast.remove(); else coldBroadcast.set(previous); }
+            });
+            hook(group, skip, chain -> {
                 Object result = chain.proceed();
                 Object q = chain.getArg(0), active = chain.getArg(1);
                 int index = (Integer) chain.getArg(2);
@@ -340,7 +344,8 @@ final class BackgroundStartAccess {
                     return denied ? "NativeComplements: background cold broadcast" : result;
                 } catch (ReflectiveOperationException | RuntimeException ignored) { return result; }
             });
-        } catch (RuntimeException failure) { scope.unhook(); throw failure; }
+            group.commit();
+        }
         host.launchEvent("BROADCAST_READY");
     }
 

@@ -30,8 +30,10 @@ def field(owner, name, signature):
 
 SOURCE = ROOT / "app/src/main/java/dev/local/sunwindowdemo/features"
 source_names = set()
-for folder in ("floatingwindow/legacy", "suggestions", "barrage", "motion", "edgetouch", "desktop"):
-    for source in (SOURCE / folder).rglob("*"):
+folders = [SOURCE / name for name in ("floatingwindow/legacy", "suggestions", "barrage", "motion", "edgetouch", "desktop")]
+folders.append(SOURCE.parent / "adapters")
+for folder in folders:
+    for source in folder.rglob("*"):
         if source.suffix in (".java", ".kt"):
             source_names.update(re.findall(r'"([A-Za-z_$][A-Za-z0-9_$]*)"', source.read_text(encoding="utf-8")))
 

@@ -1,11 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.*;
 import android.graphics.Rect;
 import android.graphics.Matrix;
 import android.os.*;
 import android.view.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -87,11 +87,11 @@ final class DesktopDoubleTap {
         Field f=type.getDeclaredField(name);f.setAccessible(true);
         if(f.getType()!=result||Modifier.isStatic(f.getModifiers()))throw new NoSuchFieldException(name);return f;
     }
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> logger){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> logger){
         log=logger;
         try{
             Targets t=resolve(loader);
-            module.hook(t.touch()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(t.touch()).intercept(chain->{
                 Object result=chain.proceed();
                 try{
                     Object listener=chain.getThisObject();View view=(View)chain.getArg(0);MotionEvent e=(MotionEvent)chain.getArg(1);
@@ -160,14 +160,14 @@ final class DesktopDoubleTap {
         if(application==null)application=context;
         application.registerReceiver(new BroadcastReceiver(){public void onReceive(Context c,Intent i){
             try{
-                if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid)return;
+                if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(HostProtocol.SYSTEM_UI,0).uid)return;
                 IBinder next=i.getExtras()==null?null:i.getExtras().getBinder("sleepChannel");
                 next=i.getBooleanExtra("enabled",false)&&next!=null&&next.isBinderAlive()?next:null;
                 if(channel!=next){channel=next;gestures.clear();}
             }catch(Exception unavailable){channel=null;gestures.clear();}
         }},new IntentFilter(DesktopSleepHost.STATE),null,new Handler(Looper.getMainLooper()),Context.RECEIVER_EXPORTED);
         connected=true;
-        application.sendBroadcast(new Intent(DesktopSleepHost.QUERY).setPackage(BackBridge.PACKAGE),null,
+        application.sendBroadcast(new Intent(DesktopSleepHost.QUERY).setPackage(HostProtocol.SYSTEM_UI),null,
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     private static void request(long eventTime){

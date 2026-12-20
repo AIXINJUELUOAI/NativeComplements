@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -10,7 +11,6 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.util.Log;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -30,7 +30,7 @@ final class NativeQsVolumeSlider {
     private static final String SLIDER_TAG = "pixelos_qs_media_volume";
     private static final int MEDIA = AudioManager.STREAM_MUSIC;
 
-    private final XposedInterface module;
+    private final Hooks module;
     private final QsSliderPreferences preferences;
     private final NativeQsAdaptiveBrightness adaptiveBrightness;
     private final ThreadLocal<Boolean> hideHeading = new ThreadLocal<>();
@@ -61,14 +61,14 @@ final class NativeQsVolumeSlider {
     private record State(boolean enabled, int min, int max, int volume, int revision) { }
     private record SliderContents(Object scope, Object source, Object brightness, Object volume) { }
 
-    NativeQsVolumeSlider(XposedInterface module, QsSliderPreferences preferences) {
+    NativeQsVolumeSlider(Hooks module, QsSliderPreferences preferences) {
         this.module = module;
         this.preferences = preferences;
         adaptiveBrightness = new NativeQsAdaptiveBrightness(preferences);
     }
 
     void install(ClassLoader loader) {
-        try {
+        try (var group = module.group()) {
             var composer = loader.loadClass("androidx.compose.runtime.Composer");
             var modifier = loader.loadClass("androidx.compose.ui.Modifier");
             emptyModifier = modifier.getField("Companion").get(null);
@@ -77,18 +77,8 @@ final class NativeQsVolumeSlider {
             var mutableState = loader.loadClass("androidx.compose.runtime.MutableState");
             stateGet = mutableState.getMethod("getValue");
             stateSet = mutableState.getMethod("setValue", Object.class);
-            var snapshot = loader.loadClass("androidx.compose.runtime.SnapshotStateKt");
-            boolean stock;
-            try {
-                stateOf = snapshot.getMethod("mutableStateOf$default", Object.class);
-                stock = false;
-            } catch (NoSuchMethodException absent) {
-                stateOf = snapshot.getMethod("mutableStateOf$default", Object.class,
-                        loader.loadClass("androidx.compose.runtime.SnapshotMutationPolicy"), int.class, Object.class);
-                stock = true;
-            }
-            if (stock && stateOf.getReturnType() != mutableState) throw new NoSuchMethodException("mutable snapshot state");
-            final boolean stockAbi = stock;
+            stateOf = QsTargets.stateFactory(loader);
+            final boolean stockAbi = stateOf.getParameterCount() == 4;
             startGroup = composer.getMethod("startReplaceGroup", int.class);
             endGroup = composer.getMethod("endReplaceGroup");
             unit = loader.loadClass("kotlin.Unit").getField("INSTANCE").get(null);
@@ -107,11 +97,16 @@ final class NativeQsVolumeSlider {
             var panel = SYSUI + ".volume.panel.component.volume.";
             sliderState = loader.loadClass(panel + "slider.ui.viewmodel.SliderState");
             var slider = loader.loadClass(panel + "ui.composable.VolumeSliderKt");
-            drawSlider = Arrays.stream(slider.getDeclaredMethods()).filter(method -> {
+            if (layout.getReturnType() != void.class || pairedLayout.getReturnType() != void.class
+                    || !java.lang.reflect.Modifier.isStatic(layout.getModifiers())
+                    || !java.lang.reflect.Modifier.isStatic(pairedLayout.getModifiers()))
+                throw new NoSuchMethodException("QS layout slots");
+            drawSlider = QsTargets.unique(slider, method -> {
                 var types = method.getParameterTypes();
                 return method.getName().equals("VolumeSlider") && types.length == 14
+                        && method.getReturnType() == void.class && java.lang.reflect.Modifier.isStatic(method.getModifiers())
                         && types[0] == sliderState && types[4] == modifier && types[11] == composer;
-            }).findFirst().orElseThrow(NoSuchMethodException::new);
+            });
             dimensions = drawSlider.getParameterTypes()[9].getField("Defaults").get(null);
             platformColors = loader.loadClass("com.android.compose.PlatformSliderDefaults")
                     .getMethod("defaultPlatformSliderColors", composer);
@@ -125,44 +120,44 @@ final class NativeQsVolumeSlider {
             loadedIcon = loader.loadClass(SYSUI + ".common.shared.model.Icon$Loaded")
                     .getDeclaredConstructor(Drawable.class);
             loadedIcon.setAccessible(true);
-            var text = Arrays.stream(loader.loadClass("androidx.compose.material3.TextKt").getDeclaredMethods())
-                    .filter(method -> {
+            var text = QsTargets.unique(loader.loadClass("androidx.compose.material3.TextKt"), method -> {
                         var types = method.getParameterTypes();
                         return (stockAbi ? method.getName().equals("Text-Nvy7gAk") : method.getName().startsWith("Text-"))
-                                && types.length == (stockAbi ? 18 : 17) && method.getReturnType() == void.class
+                                && types.length == (stockAbi ? 18 : 17) && QsTargets.staticUi(method)
                                 && types[0] == String.class && types[1] == modifier && types[stockAbi ? 14 : 13] == composer;
-                    }).findFirst().orElseThrow(NoSuchMethodException::new);
+                    });
             volumeContent = composableLambda.invoke(null, 0x65932104, true, kotlinFunction(function2, args -> {
                 render(args[0]);
                 return unit;
             }));
-            captureBrightnessPalette(loader, composer, drawSlider.getParameterTypes()[10], stockAbi);
-            installSceneElements(loader, composer, modifier);
-            installCompactBrightness(loader, composer, modifier, stockAbi);
-            adaptiveBrightness.install(module, loader, composer, modifier, emptyModifier, drawBrightness, () -> brightnessModel);
+            captureBrightnessPalette(group, loader, composer, modifier, drawSlider.getParameterTypes()[10], stockAbi);
+            installSceneElements(group, loader, composer, modifier);
+            installCompactBrightness(group, loader, composer, modifier, stockAbi);
+            adaptiveBrightness.install(group, loader, composer, modifier, emptyModifier, drawBrightness, () -> brightnessModel);
 
-            module.hook(text).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain ->
+            group.hook(text).intercept(chain ->
                     Boolean.TRUE.equals(hideHeading.get()) && SLIDER_TAG.equals(chain.getArg(0)) ? null : chain.proceed());
-            module.hook(drawSlider).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(drawSlider).intercept(chain -> {
                 if (changeVolume == null || chain.getArg(1) != changeVolume) return chain.proceed();
+                var previous = hideHeading.get();
                 hideHeading.set(true);
                 try { return chain.proceed(); }
-                finally { hideHeading.remove(); }
+                finally { if (previous == null) hideHeading.remove(); else hideHeading.set(previous); }
             });
 
-            module.hook(layout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(layout).intercept(chain -> {
                 if (!available()) return chain.proceed();
                 var args = expandedLayoutArgs(chain.getArgs().toArray(), pairedLayout);
                 return chain.proceed(args);
             });
-            module.hook(pairedLayout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(pairedLayout).intercept(chain -> {
                 if (!available() || isSliderContent(chain.getArg(1))) return chain.proceed();
                 current(); // Subscribe this composition to preference revisions, including ordering changes.
                 var original = chain.getArg(0);
                 if (original == wrappedCompactTiles) original = lastCompactTiles;
                 final var tiles = original;
-                boolean includeBrightness = preferences.get(BRIGHTNESS_VISIBILITY) == 1 && supportsCompactBrightness();
-                boolean includeVolume = preferences.get(VOLUME_COMPACT) != 0 && enabled();
+                boolean includeBrightness = QsLayoutPolicy.compactBrightness(preferences.get(BRIGHTNESS_VISIBILITY), supportsCompactBrightness());
+                boolean includeVolume = QsLayoutPolicy.compactMedia(preferences.get(VOLUME_COMPACT), enabled());
                 var args = chain.getArgs().toArray();
                 if (!includeBrightness && !includeVolume) {
                     if (args[0] != wrappedCompactTiles) return chain.proceed();
@@ -175,8 +170,7 @@ final class NativeQsVolumeSlider {
                     wrappedCompactTiles = call(composableLambda, null, 0x5e1f4c18, true,
                             kotlinFunction(function2, content -> {
                                 var state = current();
-                                boolean bottom = preferences.get(BRIGHTNESS_BOTTOM) != 0
-                                        && preferences.get(BRIGHTNESS_VISIBILITY) == 1;
+                                boolean bottom = QsLayoutPolicy.bottom(preferences.get(BRIGHTNESS_BOTTOM), preferences.get(BRIGHTNESS_VISIBILITY));
                                 if (bottom) call(function2Invoke, tiles, content[0], 0);
                                 drawSliders(pairedLayout, content[0], sliders,
                                         preferences.get(BRIGHTNESS_VISIBILITY) == 1 && supportsCompactBrightness() && brightnessModel != null,
@@ -192,6 +186,7 @@ final class NativeQsVolumeSlider {
                 args[4] = 0;
                 return chain.proceed(args);
             });
+            group.commit();
             installed = true;
             Log.i(TAG, "Native Quick Settings volume slider registered");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
@@ -206,8 +201,8 @@ final class NativeQsVolumeSlider {
                 && (args[0] == lastWrappedBrightness || args[0] == emptyContent);
         Object original = wrappedBrightness ? expandedSliders.source() : args[0];
         Object tiles = args[1] == wrappedExpandedTiles ? lastExpandedTiles : args[1];
-        if (!state.enabled() && preferences.get(BRIGHTNESS_VISIBILITY) == 0
-                && preferences.get(ADAPTIVE_BRIGHTNESS_SHORTCUT) == 0) {
+        if (QsLayoutPolicy.nativeSlots(state.enabled(), preferences.get(BRIGHTNESS_VISIBILITY),
+                preferences.get(ADAPTIVE_BRIGHTNESS_SHORTCUT))) {
             if (wrappedBrightness || args[1] == wrappedExpandedTiles) {
                 args[0] = original;
                 args[1] = tiles;
@@ -227,7 +222,7 @@ final class NativeQsVolumeSlider {
             lastWrappedBrightness = call(composableLambda, null, 0x56a47e12, true, body);
             expandedSliders = sliders;
         }
-        boolean bottom = preferences.get(BRIGHTNESS_BOTTOM) != 0 && preferences.get(BRIGHTNESS_VISIBILITY) == 1;
+        boolean bottom = QsLayoutPolicy.bottom(preferences.get(BRIGHTNESS_BOTTOM), preferences.get(BRIGHTNESS_VISIBILITY));
         if (bottom) {
             if (emptyContent == null) emptyContent = kotlinFunction(function2, content -> unit);
             if (changed || tiles != lastExpandedTiles || wrappedExpandedTiles == null) {
@@ -249,8 +244,8 @@ final class NativeQsVolumeSlider {
         return args;
     }
 
-    private void installSceneElements(ClassLoader loader, Class<?> composer, Class<?> modifier) {
-        try {
+    private void installSceneElements(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier) {
+        try (var group = parent.group()) {
             var scenePackage = "com.android.compose.animation.scene.";
             var key = loader.loadClass(scenePackage + "ElementKey");
             var createKey = key.getDeclaredConstructor(String.class, Object.class,
@@ -264,14 +259,17 @@ final class NativeQsVolumeSlider {
             var fragment = loader.loadClass(SYSUI + ".qs.composefragment.QSFragmentCompose");
             var compact = fragment.getDeclaredMethod("QuickQuickSettingsElement", scope, modifier, composer, int.class);
             var expanded = fragment.getDeclaredMethod("QuickSettingsElement", scope, modifier, composer, int.class);
-            module.hook(compact).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (!QsTargets.staticUi(compact) || !QsTargets.staticUi(expanded))
+                throw new NoSuchMethodException("Quick Settings scene elements");
+            group.hook(compact).intercept(chain -> {
                 compactScope = chain.getArg(0);
                 return chain.proceed();
             });
-            module.hook(expanded).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(expanded).intercept(chain -> {
                 expandedScope = chain.getArg(0);
                 return chain.proceed();
             });
+            group.commit();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             drawSceneElement = null;
             Log.i(TAG, "Shared Quick Settings slider elements unavailable", error);
@@ -300,29 +298,27 @@ final class NativeQsVolumeSlider {
                 || (expandedSliders != null && content == expandedSliders.volume()));
     }
 
-    private void captureBrightnessPalette(ClassLoader loader, Class<?> composer, Class<?> colors, boolean stockAbi) {
-        try {
+    private void captureBrightnessPalette(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier, Class<?> colors, boolean stockAbi) {
+        try (var group = parent.group()) {
             var brightness = loader.loadClass(SYSUI + ".brightness.ui.compose.BrightnessSliderKt");
-            var brightnessSlider = Arrays.stream(brightness.getDeclaredMethods()).filter(method -> {
-                var types = method.getParameterTypes();
-                return method.getName().equals("BrightnessSlider") && types.length == 18 && types[14] == composer;
-            }).findFirst().orElseThrow(NoSuchMethodException::new);
-            var slider = Arrays.stream(loader.loadClass("androidx.compose.material3.SliderKt").getDeclaredMethods())
-                    .filter(method -> {
+            var brightnessSlider = QsTargets.brightnessSlider(brightness, modifier, composer);
+            var slider = QsTargets.unique(loader.loadClass("androidx.compose.material3.SliderKt"), method -> {
                         var types = method.getParameterTypes();
                         return method.getName().equals("Slider") && types.length == (stockAbi ? 13 : 14)
-                                && method.getReturnType() == void.class && types[0] == float.class
+                                && QsTargets.staticUi(method) && types[0] == float.class
                                 && types[5] == colors && types[10] == composer;
-                    }).findFirst().orElseThrow(NoSuchMethodException::new);
-            module.hook(slider).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    });
+            group.hook(slider).intercept(chain -> {
                 if (Boolean.TRUE.equals(renderingBrightness.get())) brightnessPalette = chain.getArg(5);
                 return chain.proceed();
             });
-            module.hook(brightnessSlider).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(brightnessSlider).intercept(chain -> {
+                var previous = renderingBrightness.get();
                 renderingBrightness.set(true);
                 try { return chain.proceed(); }
-                finally { renderingBrightness.remove(); }
+                finally { if (previous == null) renderingBrightness.remove(); else renderingBrightness.set(previous); }
             });
+            group.commit();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i(TAG, "Native brightness slider palette unavailable", error);
         }
@@ -341,8 +337,8 @@ final class NativeQsVolumeSlider {
         } finally { call(endGroup, composer); }
     }
 
-    private void installCompactBrightness(ClassLoader loader, Class<?> composer, Class<?> modifier, boolean stockAbi) {
-        try {
+    private void installCompactBrightness(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier, boolean stockAbi) {
+        try (var group = parent.group()) {
             var container = loader.loadClass(SYSUI + ".qs.ui.viewmodel.QuickSettingsContainerViewModel");
             brightnessModelField = container.getDeclaredField("brightnessSliderViewModel");
             brightnessModelField.setAccessible(true);
@@ -365,7 +361,8 @@ final class NativeQsVolumeSlider {
                 colorResource = resource.getMethod("colorResource", composer, int.class);
                 transparentColor = loader.loadClass("androidx.compose.ui.graphics.Color").getField("Transparent").getLong(null);
             }
-            if (drawBrightness.getReturnType() != void.class || colorResource.getReturnType() != long.class)
+            if (!QsTargets.staticUi(drawBrightness) || colorResource.getReturnType() != long.class
+                    || !java.lang.reflect.Modifier.isStatic(colorResource.getModifiers()))
                 throw new NoSuchMethodException("Quick Quick Settings brightness");
             compactBrightness = composableLambda.invoke(null, 0x5fdc6e11, true,
                     kotlinFunction(function2, args -> {
@@ -383,7 +380,9 @@ final class NativeQsVolumeSlider {
                         return unit;
                     }));
             var onActivated = container.getDeclaredMethod("onActivated", loader.loadClass("kotlin.coroutines.Continuation"));
-            module.hook(onActivated).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            if (onActivated.getReturnType() != Object.class || java.lang.reflect.Modifier.isStatic(onActivated.getModifiers()))
+                throw new NoSuchMethodException("brightness activation");
+            group.hook(onActivated).intercept(chain -> {
                 var model = brightnessModelField.get(chain.getThisObject());
                 if (model != null && model != brightnessModel) {
                     brightnessModel = model;
@@ -391,8 +390,10 @@ final class NativeQsVolumeSlider {
                 }
                 return chain.proceed();
             });
+            group.commit();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             compactBrightness = null;
+            drawBrightness = null;
             Log.i(TAG, "Compact brightness slider unavailable", error);
         }
     }
@@ -400,6 +401,12 @@ final class NativeQsVolumeSlider {
     @SuppressWarnings("DiscouragedApi")
     void initialize(Context context, boolean enabled) {
         if (!installed || available()) return;
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context unused, Intent intent) {
+                if (intent.getIntExtra(STREAM_TYPE, -1) == MEDIA) refresh(enabled());
+            }
+        };
+        boolean listening = false;
         try {
             audio = context.getSystemService(AudioManager.class);
             if (audio == null) return;
@@ -409,6 +416,7 @@ final class NativeQsVolumeSlider {
             scrimColorId = resources.getIdentifier("shade_panel_fallback", "color", SYSUI);
             int icon = resources.getIdentifier("ic_volume_media", "drawable", SYSUI);
             int muted = resources.getIdentifier("ic_volume_media_mute", "drawable", SYSUI);
+            if (icon == 0 || muted == 0) return;
             volumeIcon = loadedIcon.newInstance(context.getDrawable(icon));
             mutedIcon = loadedIcon.newInstance(context.getDrawable(muted));
             changeVolume = kotlinFunction(function1, args -> {
@@ -425,22 +433,19 @@ final class NativeQsVolumeSlider {
             compositionState = stateOf.getParameterCount() == 4
                     ? stateOf.invoke(null, readAudio(enabled), null, 2, null)
                     : stateOf.invoke(null, readAudio(enabled));
-            context.registerReceiver(new BroadcastReceiver() {
-                @Override public void onReceive(Context unused, Intent intent) {
-                    if (intent.getIntExtra(STREAM_TYPE, -1) == MEDIA) refresh(enabled());
-                }
-            }, new IntentFilter(VOLUME_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+            context.registerReceiver(receiver, new IntentFilter(VOLUME_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+            listening = true;
             audio.registerAudioDeviceCallback(new AudioDeviceCallback() {
                 @Override public void onAudioDevicesAdded(AudioDeviceInfo[] devices) { refresh(enabled()); }
                 @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices) { refresh(enabled()); }
             }, new Handler(context.getMainLooper()));
-        } catch (ReflectiveOperationException | RuntimeException error) {
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             compositionState = null;
+            if (listening) try { context.unregisterReceiver(receiver); } catch (RuntimeException ignored) {}
             Log.w(TAG, "Could not initialize native volume slider", error);
         }
     }
 
-    boolean supportsStockAbi() { return installed && stateOf.getParameterCount() == 4; }
     boolean available() { return compositionState != null; }
     boolean enabled() { return available() && current().enabled(); }
     void setEnabled(boolean enabled) { refresh(enabled); }

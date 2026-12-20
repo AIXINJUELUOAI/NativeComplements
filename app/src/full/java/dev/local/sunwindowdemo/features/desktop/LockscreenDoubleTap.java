@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.*;
@@ -8,8 +9,7 @@ import android.os.*;
 import android.view.*;
 import android.widget.EditText;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.*;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -32,7 +32,7 @@ final class LockscreenDoubleTap {
     private static int tracedTaps, tracedFailures;
     private static String touchTarget = "none", blockedBy = "none";
 
-    static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         try {
             Class<?> root = Class.forName("com.android.systemui.shade.NotificationShadeWindowView", false, loader);
             Class<?> controller = Class.forName("com.android.systemui.shade.NotificationShadeWindowViewController", false, loader);
@@ -46,7 +46,7 @@ final class LockscreenDoubleTap {
             notificationAt = notificationStack.getMethod("getChildAtRawPosition", float.class, float.class);
             sleep = PowerManager.class.getDeclaredMethod("goToSleep", long.class, int.class, int.class);
             sleep.setAccessible(true);
-            module.hook(dispatch).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(dispatch).intercept(chain -> {
                 View view = root.isInstance(chain.getThisObject()) ? (View)chain.getThisObject() : null;
                 MotionEvent event = (MotionEvent)chain.getArg(0);
                 boolean blankBefore = false;
@@ -116,7 +116,7 @@ final class LockscreenDoubleTap {
                 int request = ++revision;
                 worker.post(() -> {
                     HostSnapshot.Result read = snapshot.read(() -> app.getContentResolver().call(
-                            android.net.Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
+                            ShadeProtocol.SETTINGS, "read", null, null));
                     if (read.report()) note.accept("LOCKSCREEN_SLEEP_SETTINGS " + read.summary());
                     main.post(() -> {
                         if (request != revision) return;
@@ -129,10 +129,10 @@ final class LockscreenDoubleTap {
         app.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 try {
-                    if (getSentFromUid() == app.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid) reload.run();
+                    if (getSentFromUid() == app.getPackageManager().getApplicationInfo(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(), 0).uid) reload.run();
                 } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
             }
-        }, new IntentFilter(ShadeStore.CHANGED), null, main, Context.RECEIVER_EXPORTED);
+        }, new IntentFilter(ShadeProtocol.CHANGED), null, main, Context.RECEIVER_EXPORTED);
         IntentFilter state = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         state.addAction(Intent.ACTION_USER_PRESENT);
         app.registerReceiver(new BroadcastReceiver() {

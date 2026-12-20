@@ -15,6 +15,30 @@
 
 准确入口为[九项注册表](<../../app/src/full/resources/META-INF/xposed/java_init.list>)；[六项静态作用域](<../../app/src/main/resources/META-INF/xposed/scope.list>)为 system、SystemUI、Pixel Launcher、Launcher3、电话及系统设置。[LauncherTargets](<../../app/src/main/java/dev/local/sunwindowdemo/core/LauncherTargets.java>)只允许白名单内系统／更新系统 HOME，授权时重新解析实际 HOME 与本用户真实 UID，不向已安装但非 HOME 的桌面回退。ROM 维护记录只用于署名和反馈，不授予 Hook 或 IPC 权限。
 
+## 编译边界与组合
+
+[项目清单](<../../settings.gradle.kts>)中有一个 Android 应用和十个内部 Java 17 JVM 库。[依赖约定](<../../build.gradle.kts>)对 Debug、Release 相同：
+
+```text
+app:full → window-runtime     → window-core
+         → background-runtime → background-core
+         → audio-runtime      → audio-core
+         → feature-runtime    → feature-core
+各 runtime 公开 contracts，私有依赖同领域 core
+各 core → contracts → foundation
+```
+
+`app` 编译时只看见四个 runtime、`contracts` 和 `foundation`。`*-core` 不互相引用，公共方法不暴露内部实现。小功能共享 `feature-runtime` 的编译单元，独立的纯值函数可直接作为同步入口。部分 JVM 文件沿用原包名以保留包级可见性；查找实现时同时核对模块和包名。
+
+[ProductFeatures](<../../app/src/full/java/dev/local/sunwindowdemo/ProductFeatures.java>)按进程和安装阶段注入能力；[ModuleApp](<../../app/src/full/java/dev/local/sunwindowdemo/navigation/ModuleApp.kt>)组合管理界面。跨进程契约由 Android 代理执行既有协议。新增功能按需使用以下接口：
+
+| 方式 | 调用与所有权 |
+|---|---|
+| 查询 | [GameCatalog](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/GameCatalog.java>)查询本用户名单，区分未取得、未选中和选中。读取不触发 Provider 调用。 |
+| 请求 | [WindowLauncher](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/WindowLauncher.java>)绑定一次原生目标。回调可能同步；取消仅结束等待。结果含义见[启动路由](<floating-window.md>)。 |
+| 事件 | [Foreground](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/Foreground.java>)区分全屏应用和实际焦点。订阅方关闭自己的 [Operation](<../../foundation/src/main/java/dev/local/sunwindowdemo/foundation/Operation.java>)，不接管发布者。 |
+| 租约 | [BackgroundProtection](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/BackgroundProtection.java>)以所有者为单位替换 UID 集合；[ProtectionPool](<../../background-runtime/src/main/java/dev/local/sunwindowdemo/background/runtime/ProtectionPool.java>)仅在合并结果变化时发布。 |
+
 ## 事件、规则与执行
 
 ```text
@@ -25,7 +49,14 @@
   → 完成／拒绝／中断结果推进状态；失败恢复原生对象并释放自有资源
 ```
 
-这是审查模型，不是新增事件总线或万能 DTO。[WindowAdmission](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAdmission.java>)、[WindowNavigation](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowNavigation.java>)、[WindowPresentation](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowPresentation.java>)、[WindowLifecycle](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowLifecycle.java>)等承载值规则；Android 对象、票据、时钟、Binder、AtomicFile／Parcel、WM 锁和事务留在对应平台侧。
+| 分工 | 暗处暂停 AOD 示例 |
+|---|---|
+| CORE：状态和决策 | [DarkAodPolicy](<../../feature-core/src/main/java/dev/local/sunwindowdemo/feature/internal/DarkAodPolicy.java>)只处理时间、阈值、样本与截止时间。 |
+| EVL：事件输入 | [DarkAodRuntime](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/darkaod/DarkAodRuntime.java>)接收配置、光照、重置和到期事件，使用注入的经过时间。 |
+| EXL：执行与结果 | 同一运行时通过 [DeadlinePort](<../../contracts/src/main/java/dev/local/sunwindowdemo/contracts/DeadlinePort.java>)设置或撤销闹钟，旧回调失效；到期重新采样状态。 |
+| AD：Android 接入 | [DarkAodHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/darkaod/DarkAodHost.java>)持有 Doze、传感器、ContentObserver、AlarmManager 和原生暂停所有权。 |
+
+EVL 和 EXL 是职责，可在同一运行时按调用时序实现。同步判断直接返回，异步执行显式传回结果。输入还可来自 Binder、广播、系统回调或其他功能。[WindowAdmission](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAdmission.java>)、[WindowNavigation](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowNavigation.java>)、[WindowPresentation](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowPresentation.java>)、[WindowLifecycle](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowLifecycle.java>)等承载值规则；Android 对象、票据、时钟、Binder、AtomicFile／Parcel、WM 锁和事务留在对应平台侧。
 
 [WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)仍负责原生协调，不是纯平台无关核心；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)是反射预检／缓存，不是完整可替换平台接口。真正不同的签名或安装时机由功能侧 Access／Targets 解析，相同 Hook 和普通规则不复制，也不按 ROM 名分叉安全条件。
 
@@ -36,6 +67,7 @@
 - [Wire](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/Wire.java>)使用显式目标和共享发送身份。广播接收核验实际发送 UID；Binder 另核 descriptor、操作、协议、数据边界、token、受控 session 和租约。不能凭 action 或自报包名授权。
 - 帧通道仅接受 system UID，验证协议后合并到 SystemUI main；管理器结果接收同时核 action、system UID 和接收权限。预测返回含同步结果／事务所有权，不能改成普通异步控制。
 - [HostSnapshot](<../../app/src/main/java/dev/local/sunwindowdemo/core/HostSnapshot.java>)可保留最近完整配置，不是统一故障策略。导航失联关闭覆盖；其他功能可能保旧快照并重试，详各功能文档。
+- [CoalescedRead](<../../foundation/src/main/java/dev/local/sunwindowdemo/foundation/CoalescedRead.java>)由串行线程请求、完成及关闭，每个来源最多一项读取和一次后续刷新。工作线程可提前停止过期读取；发布前由所有者确认代次。[LatestOperation](<../../foundation/src/main/java/dev/local/sunwindowdemo/foundation/LatestOperation.java>)用于新请求取代旧请求的场景；不同通知点击分别等待回执。
 - 小窗启用页的 Freeform／宿主检查是提醒，可由用户明确继续保存开关；不会写系统设置、伪装能力通过或绕过后端接管预检。关闭开关也不是全量动态卸载。
 
 ## 线程、锁和所有权
@@ -45,9 +77,11 @@
 - SystemUI／Launcher View 和 WindowManager 操作在 main；宿主设置读取后整体发布快照。ThreadLocal、临时字段和 Canvas 修改必须 `finally` 恢复。
 - 原生 Task Surface 是借用对象；自有 cover、背板、装饰与输入窗口须在替换、退出及 detach 路径释放。alpha 为零不等于禁触。
 - 安装异常只撤销该安装器拥有的 handles；`PROTECTIVE` 不保证字段、窗口、journal 自动回滚。宿主死亡、锁屏、安全确认、旋转与关闭有不同恢复语义，不能合成一个粗暴 close。
+- [HookModule](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/HookModule.java>)桥接入口生命周期，[LibXposedHooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/LibXposedHooks.java>)映射优先级、参数和异常模式。功能只依赖 [Hooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/Hooks.java>)。原生调用保留原线程、次数、返回与异常；仅冻结路径显式使用 `propagate()`。一组必需目标先预检再安装，子组成功后交给父组，未提交的组逆序撤销。独立安装的能力有各自的清理范围。
+- 同一原生资源明确唯一写入者：输入过滤由 `EdgeInputFilter` 持有，AAudio 乘子由 `WindowAudioGain` 合成，游戏名单由游戏宿主发布。图标快照、绘制与白名单诊断沿用进程内 Android 接口；日志导出限管理器。新增消费者不得直接访问其他功能的 Store、Host 或任意原生令牌。
 
 ## 兼容与检查
 
 旧独立产品已停止构建，但[身份、资格与 first-claim 墓碑](<standalone-window.md>)仍保护旧包共存，不强抢或跨包迁移恢复记录。主模块其他功能不随小窗 owner 冲突整组关闭。
 
-小窗运行改动按[差异原因清单](<../../tests/runtime-changes.json>)记录，不改不可变基线掩盖差异。R8、签名、入口／作用域及必要定向检查不能证明设备动画、功耗、输入或其他 ROM 兼容。接入应针对真实 ABI 差异补最小检查，不要求贡献者另交模板或报告。各功能入口见[索引](<README.md>)。
+`python3 tests/verify_architecture.py` 检查[源码依赖与生产接线](<../../tests/verify_architecture.py>)，`:app:verifyFeatureBoundaries` 检查 Gradle 实际解析的编译与运行依赖。小窗运行改动按[差异原因清单](<../../tests/runtime-changes.json>)记录，不改不可变基线掩盖差异。R8、签名、入口／作用域及必要定向检查不能证明设备动画、功耗、输入或其他 ROM 兼容。接入应针对真实 ABI 差异补最小检查，不要求贡献者另交模板或报告。各功能入口见[索引](<README.md>)。

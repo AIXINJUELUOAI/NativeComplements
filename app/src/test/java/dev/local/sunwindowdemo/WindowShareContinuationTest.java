@@ -187,7 +187,7 @@ public class WindowShareContinuationTest {
         set(access,"playingTransition",Controller.class.getMethod("inPlayingTransition",Task.class));
         set(access,"overlayHidingWindows",Wms.class.getField("overlayHidingWindows"));
         root=new Root();wms=new Wms();atm=new Atm();root.display.config.densityDpi=480;
-        engine=new WindowEngine(access,logs::add);lease=new Binder();
+        engine=new WindowEngine(access,logs::add,ProductFeatures.windowProtection());lease=new Binder();
         set(engine,"context",context);set(engine,"handler",handler);set(engine,"lock",new Object());set(engine,"root",root);
         set(engine,"wms",wms);set(engine,"atm",atm);set(engine,"uiLease",lease);set(engine,"uiReady",true);
         set(engine,"frames",Shadow.newInstanceOf(Choreographer.class));
@@ -199,7 +199,7 @@ public class WindowShareContinuationTest {
         source=new Activity(proxy);proxy.top=source;request=new Activity(target);started=new Activity(target);target.top=started;
         owner=new WindowEngine.Session();owner.task=proxy;owner.taskId=proxy.mTaskId;owner.uid=10123;owner.pkg="example.same";
         owner.token=Wire.token();owner.component="example.same/.Main";owner.crop=new Point(1200,2133);owner.bounds=new Rect();owner.mode=1;
-        owner.lease=lease;owner.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());owner.placement=new Geometry.Placement(1200,2133,.75f,150,500);
+        owner.lease=lease;owner.launchFlow=new WindowEngine.LaunchCover(SystemClock.elapsedRealtime());owner.placement=new Geometry.Placement(1200,2133,.75f,150,500);
         owner.prioritySuspended=true;owner.priorityHideTask=true;
         set(engine,"sessions",List.of(owner));set(engine,"active",owner);
         wms.overlayHidingWindows.add(new PriorityWindow(root.display,true));
@@ -258,7 +258,9 @@ public class WindowShareContinuationTest {
         Field live=type.getDeclaredField("live");live.setAccessible(true);Object previous=live.get(null);live.set(null,host);
         try{
             Object ticket=engine.activityStarting(source,request,started,0,10123);assertNotNull(logs.toString(),ticket);
-            assertTrue(dev.local.sunwindowdemo.features.background.BackgroundHost.protectsFromCleanup(owner.uid));
+            try(var observer=dev.local.sunwindowdemo.features.background.BackgroundHost.windowProtection()){
+                assertTrue(observer.protectsFromCleanup(owner.uid));
+            }
             assertNull(get(engine,"frameSink"));
         }finally{
             live.set(null,previous);Field worker=type.getDeclaredField("worker");worker.setAccessible(true);
@@ -278,8 +280,8 @@ public class WindowShareContinuationTest {
     @Test public void newAuthenticationWinsBeforePostedNativeSuccess()throws Exception{postedSuccessStaysBehindPriority(true);}
     @Test public void expiredFinishedAndAbsentFlowNeverCreatePriorityException()throws Exception{
         owner.launchFlow=null;assertFalse(continuing());rejected();
-        owner.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime()-LaunchCoverFlow.TIMEOUT_MS);assertFalse(continuing());rejected();
-        owner.launchFlow=new LaunchCoverFlow(SystemClock.elapsedRealtime());owner.launchFlow.finish();assertFalse(continuing());rejected();
+        owner.launchFlow=new WindowEngine.LaunchCover(SystemClock.elapsedRealtime()-LaunchCoverFlow.TIMEOUT_MS);assertFalse(continuing());rejected();
+        owner.launchFlow=new WindowEngine.LaunchCover(SystemClock.elapsedRealtime());owner.launchFlow.finish();assertFalse(continuing());rejected();
     }
     @Test public void authenticationOrOtherPriorityCannotUseResolverException()throws Exception{
         ((PriorityWindow)wms.overlayHidingWindows.get(0)).mActivityRecord.resolver=false;

@@ -1,18 +1,18 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.content.*;
 import android.os.IBinder;
 import android.view.InputEvent;
 import android.view.InputDevice;
 import android.view.MotionEvent;
-import io.github.libxposed.api.XposedModule;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Prevents the launcher swipe monitor from claiming explicitly owned corner streams. */
-public final class LauncherGuard extends XposedModule {
+public final class LauncherGuard extends HookModule {
     static final String STATE=Wire.PKG+".GUARD_STATE";
     static final String QUERY=Wire.PKG+".QUERY_GUARD_STATE";
     private final GestureGate gate=new GestureGate();
@@ -22,11 +22,11 @@ public final class LauncherGuard extends XposedModule {
     private int claims;
     private RecentsFilter recents;
     private IBinder visualLease;
-    @Override public void onModuleLoaded(ModuleLoadedParam p){eligible=!p.isSystemServer()&&dev.local.sunwindowdemo.core.LauncherTargets.isLauncherProcess(p.getProcessName());}
-    @Override public synchronized void onPackageLoaded(PackageLoadedParam p){
+    @Override public void onModuleLoaded(ProcessInfo p){eligible=!p.isSystemServer()&&dev.local.sunwindowdemo.core.LauncherTargets.isLauncherProcess(p.getProcessName());}
+    @Override public synchronized void onPackageLoaded(LoadedPackage p){
         if(!eligible||attempted||!dev.local.sunwindowdemo.core.LauncherTargets.isLauncher(p.getPackageName()))return;attempted=true;
-        ProductFeatures.installLauncher(this,p.getDefaultClassLoader(),this::note);
-        List<XposedInterface.HookHandle> handles=new ArrayList<>();
+        ProductFeatures.installLauncher(nativeHooks,p.getDefaultClassLoader(),this::note);
+        List<Hooks.HookHandle> handles=new ArrayList<>();
         try{
             ClassLoader loader=p.getDefaultClassLoader();
             Class<?> handler=Class.forName("com.android.quickstep.TouchInteractionHandler",false,loader);
@@ -35,15 +35,15 @@ public final class LauncherGuard extends XposedModule {
             Method displayId=InputEvent.class.getDeclaredMethod("getDisplayId");displayId.setAccessible(true);
             Method create=service.getDeclaredMethod("onCreate"),destroy=service.getDeclaredMethod("onDestroy");
             if(event.getReturnType()!=void.class||create.getReturnType()!=void.class||destroy.getReturnType()!=void.class)throw new NoSuchMethodException("signature");
-            handles.add(hook(create).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            handles.add(nativeHooks.hook(create).intercept(chain->{
                 Object result=chain.proceed();
-                try{connect((Context)chain.getThisObject());}catch(Throwable failure){gate.disable();note("GUARD_STATE_FAILED "+failure.getClass().getSimpleName());}
+                try{connect((Context)chain.getThisObject());}catch(Throwable failure){disconnect();note("GUARD_STATE_FAILED "+failure.getClass().getSimpleName());}
                 return result;
             }));
-            handles.add(hook(destroy).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            handles.add(nativeHooks.hook(destroy).intercept(chain->{
                 disconnect();return chain.proceed();
             }));
-            handles.add(hook(event).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            handles.add(nativeHooks.hook(event).intercept(chain->{
                 Object input=chain.getArg(0);
                 if(input instanceof MotionEvent){
                     MotionEvent e=(MotionEvent)input;
@@ -57,15 +57,15 @@ public final class LauncherGuard extends XposedModule {
                 return chain.proceed();
             }));
             note("GUARD_READY hooks=3");
-            BackVisual.install(this,loader);
-            SwipeMini.install(this,loader,this::note);
-            NativeSwipe.install(this,loader,this::note);
-            DefaultWindowNavigation.install(this,loader,displayId,this::note);
-            try{recents=new RecentsFilter(loader,this::note);recents.install(this);}
+            BackVisual.install(nativeHooks,loader);
+            SwipeMini.install(nativeHooks,loader,this::note);
+            ProductFeatures.installSwipe(nativeHooks,loader,this::note);
+            DefaultWindowNavigation.install(nativeHooks,loader,displayId,this::note);
+            try{recents=new RecentsFilter(loader,this::note);recents.install(nativeHooks);}
             catch(Throwable failure){recents=null;note("RECENTS_DISABLED "+failure.getClass().getSimpleName());}
 
         }catch(Throwable failure){
-            for(XposedInterface.HookHandle h:handles)try{h.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(handles);
             disconnect();note("GUARD_DISABLED "+failure.getClass().getSimpleName());
         }
     }
@@ -99,5 +99,5 @@ public final class LauncherGuard extends XposedModule {
         context.sendBroadcast(new Intent(QUERY).setPackage(BackBridge.PACKAGE),null,android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     private void disconnect(){gate.disable();SwipeMini.configure(null,true);DefaultWindowNavigation.configure(null);visualLease=null;if(context!=null&&receiver!=null)try{context.unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(context!=null&&historyReceiver!=null)try{context.unregisterReceiver(historyReceiver);}catch(RuntimeException ignored){}context=null;receiver=null;historyReceiver=null;}
-    private void note(String s){try{log(4,"CornerGuard",s);}catch(Throwable ignored){}}
+    private void note(String s){try{nativeHooks.log(4,"CornerGuard",s);}catch(Throwable ignored){}}
 }

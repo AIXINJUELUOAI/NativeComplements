@@ -1,13 +1,12 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.*;
-import android.net.Uri;
 import android.os.*;
 import android.view.View;
 import android.view.ViewParent;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.*;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.*;
@@ -35,7 +34,7 @@ final class DrawerMonet {
     private Class<?> recycler, searchRecycler, appInfo, predictionRow;
     private Method standard;
 
-    void install(XposedModule module, ClassLoader loader) throws ReflectiveOperationException {
+    void install(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> bubble = Class.forName("com.android.launcher3.BubbleTextView", false, loader);
         Class<?> adapter = Class.forName("com.android.launcher3.allapps.BaseAllAppsAdapter", false, loader);
         Class<?> item = Class.forName("com.android.launcher3.model.data.ItemInfoWithIcon", false, loader);
@@ -66,16 +65,16 @@ final class DrawerMonet {
         module.deoptimize(bubble.getDeclaredMethod("applyFromWorkspaceItem",
                 Class.forName("com.android.launcher3.model.data.WorkspaceItemInfo", false, loader)));
         module.deoptimize(itemNewIcon(item));
-        List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+        List<Hooks.HookHandle> hooks = new ArrayList<>();
         try {
-            hooks.add(module.hook(factory).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(factory).intercept(chain -> {
                 View view = (View) chain.proceed();
                 synchronized (gridIcons) {
                     gridIcons.put(view, new java.lang.ref.WeakReference<>((View) chain.getArg(0)));
                 }
                 return view;
             }));
-            hooks.add(module.hook(standard).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(standard).intercept(chain -> {
                 View view = (View) chain.getThisObject();
                 View predictions = predictionParent(view);
                 if (predictions != null) synchronized (gridIcons) {
@@ -88,19 +87,19 @@ final class DrawerMonet {
                 return result;
             }));
             // New drawer lookups keep the monochrome layer while enabled (bulk loader and single loads).
-            hooks.add(module.hook(requestInit).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(requestInit).intercept(chain -> {
                 if (!enabled || !appInfo.isInstance(chain.getArg(0))) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
                 args[4] = themedLookup(args[4]);
                 return chain.proceed(args);
             }));
-            hooks.add(module.hook(titleAndIcon).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(titleAndIcon).intercept(chain -> {
                 if (!enabled || !appInfo.isInstance(chain.getArg(0))) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
                 args[1] = themedLookup(args[1]);
                 return chain.proceed(args);
             }));
-            hooks.add(module.hook(create).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(create).intercept(chain -> {
                 if (!enabled || !Boolean.TRUE.equals(binding.get())) return chain.proceed();
                 Object[] args = chain.getArgs().toArray();
                 args[1] = themedFlags((Integer) args[1]);
@@ -108,7 +107,7 @@ final class DrawerMonet {
                 return chain.proceed(args);
             }));
         } catch (Throwable failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(hooks);
             throw failure;
         }
     }
@@ -229,7 +228,7 @@ final class DrawerMonet {
         worker = new Handler(thread.getLooper());
         context.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context c, Intent intent) { worker.post(DrawerMonet.this::reload); }
-        }, new IntentFilter(ShadeStore.CHANGED), IconLayerStore.CONTROL, null, Context.RECEIVER_EXPORTED);
+        }, new IntentFilter(ShadeProtocol.CHANGED), IconLayerStore.CONTROL, null, Context.RECEIVER_EXPORTED);
         android.util.Log.i("NcDrawerMonet","connected");
         worker.post(this::reload);
     }
@@ -239,7 +238,7 @@ final class DrawerMonet {
     private void reload() {
         if (settings == null) settings = HostSnapshot.open(context, "drawer_monet");
         var read = settings.read(() -> context.getContentResolver().call(
-                Uri.parse("content://" + ShadeStore.AUTHORITY), "drawer", null, null));
+                ShadeProtocol.SETTINGS, "drawer", null, null));
         // A failed opt-in read must leave the native renderer untouched.
         boolean next = read.live() && read.config() != null && read.config().getBoolean("drawerMonet", false);
         android.util.Log.i("NcDrawerMonet","reload live="+read.live()+" enabled="+next);
