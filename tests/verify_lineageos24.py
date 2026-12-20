@@ -88,6 +88,232 @@ def repo_head(key: str) -> str:
     }.get(key, key))
 
 
+def verify_startup(wm: str) -> None:
+    server = "frameworks_base/services/core/java/com/android/server"
+    am = f"{server}/am"
+    scheduler = "frameworks_base/apex/jobscheduler/service/java/com/android/server"
+    contracts = {
+        f"{wm}/ActivityTaskManagerService.java": (
+            r"public boolean removeTask\(int taskId\).*?enforceCallingPermission\(REMOVE_TASKS.*?removeTask\(taskId,",
+            r"boolean removeTask\(int taskId, @NonNull String reason\).*?removeTask\(task, reason\);",
+            r"public void removeAllVisibleRecentTasks\(\).*?enforceCallingPermission\(REMOVE_TASKS.*?removeAllVisibleTasks\(",
+            r"boolean isCallerRecents\(int callingUid\)", r"ActivityManagerInternal mAmInternal;",
+        ),
+        f"{wm}/RecentTasks.java": (
+            r"void removeAllVisibleTasks\(int userId\).*?mTasks.remove\(i\);\s*notifyTaskRemoved\(task, true /\* wasTrimmed \*/, true /\* killProcess \*/\)",
+            r"void restoreRecentTasksLocked\(int userId, SparseBooleanArray persistedTaskIds,"
+            r"\s*TaskPersister.RecentTaskFiles taskFiles\).*?mTasks.addAll\(tasks\);",
+            r"void notifyTaskAdded\(Task task\)", r"void remove\(Task task\).*?mTasks.remove\(task\);\s*notifyTaskRemoved\(task, false",
+        ),
+        f"{wm}/ActivityTaskSupervisor.java": (
+            r"void removeTask\(Task task, boolean killProcess, boolean removeFromRecents, String reason,\s*"
+            r"int callingUid, int callingPid, String callerActivityClassName\).*?"
+            r"task.removeActivities\(reason, false /\* excludingTaskOverlay \*/\);\s*cleanUpRemovedTask\(",
+            r"void onRecentTaskRemoved\(Task task, boolean wasTrimmed, boolean killProcess,\s*@Nullable Task replacingTask\)"
+            r".*?removeTaskById\(task\.mTaskId, killProcess, false",
+            r"void cleanUpRemovedTask\(Task task, boolean killProcess, boolean removeFromRecents\)"
+            r".*?PooledLambda\.obtainMessage\(ActivityManagerInternal::cleanUpServices,\s*"
+            r"mService\.mAmInternal, task\.mUserId, component, new Intent\(baseIntent\)\).*?if \(!killProcess",
+        ),
+        f"{wm}/Task.java": (
+            r"int effectiveUid;", r"boolean inRecents;", r"int mUserId;", r"Intent getBaseIntent\(\)",
+        ),
+        f"{am}/ActivityManagerService.java": (
+            r"final ActivityManagerGlobalLock mGlobalLock = ActivityManagerService.this;",
+            r"void onBootPhase\(int phase\).*?phase == PHASE_THIRD_PARTY_APPS_CAN_START",
+            r"void forceStopPackage\(final String packageName,.*?int userId,\s*int userRunningFlags, String reason\)"
+            r".*?setPackageStoppedState\(packageName, true, user\).*?forceStopPackageLocked\(packageName, UserHandle.getAppId\(pkgUid\)",
+            r"boolean forceStopPackageLocked\(String packageName, int appId,\s*boolean callerWillRestart, boolean purgeCache, boolean doit,\s*"
+            r"boolean evenPersistent, boolean uninstalling, boolean packageStateStopped,\s*int userId, String reasonString\)",
+            r"int getAppStartModeLOSP\(int uid, String packageName, int packageTargetSdk,\s*int callingPid,"
+            r" boolean alwaysRestrict, boolean disabledOnly, boolean forcedStandby\)",
+            r"public boolean isPendingTopUid\(int uid\)",
+        ),
+        f"{am}/CachedAppOptimizer.java": (
+            r"void freezeAppAsyncLSP\(ProcessRecord app, @UptimeMillisLong long delayMillis\)\s*"
+            r"\{\s*freezeAppAsyncInternalLSP\(app, delayMillis, false /\* force \*/\)",
+            r"case SET_FROZEN_PROCESS_MSG:.*?synchronized \(mAm\).*?freezeProcess\(proc\)",
+            r"void freezeProcess\(final ProcessRecord proc\).*?synchronized \(mProcLock\)"
+            r".*?opt.isPendingFreeze\(\).*?opt.setPendingFreeze\(false\)",
+        ),
+        f"{am}/ActiveServices.java": (
+            r"void cleanUpServices\(int userId, ComponentName component, Intent baseIntent\)"
+            r".*?ServiceInfo.FLAG_STOP_WITH_TASK.*?stopServiceLocked\(sr, true, SERVICE_BIND_OOMADJ_POLICY_LEGACY\)",
+            r"void stopServiceLocked\(ServiceRecord service, boolean enqueueOomAdj,\s*@ServiceBindingOomAdjPolicy int serviceBindingOomAdjPolicy\)",
+            r"boolean scheduleServiceRestartLocked\(ServiceRecord r, boolean allowCancel\)",
+            r"boolean scheduled = scheduleServiceRestartLocked\(sr,\s*true.*?if \(!scheduled\) \{\s*bringDownServiceLocked\(sr",
+            r"void performServiceRestartLocked\(ServiceRecord r\)",
+            r"void stopInBackgroundLocked\(int uid\)", r"void rescheduleDelayedStartsLocked\(\)",
+            r"boolean isBgFgsRestrictionEnabled\(ServiceRecord r, int actualCallingUid\)",
+            r"boolean appRestrictedAnyInBackground\(final int uid, final String packageName\)",
+            r"void onFgsTimeout\(ServiceRecord sr\)", r"void onFgsCrashTimeout\(ServiceRecord sr\)",
+            r"String bringUpServiceLocked\(ServiceRecord r, int intentFlags, boolean execInFg,\s*"
+            r"boolean whileRestarting, boolean permissionsReviewRequired, boolean packageFrozen,"
+            r"\s*boolean enqueueOomAdj, @ServiceBindingOomAdjPolicy int serviceBindingOomAdjPolicy\)",
+        ),
+        f"{am}/ContentProviderHelper.java": (
+            r"HostingRecord.forContentProvider\(.*?callingUid, r != null \? r.processName : null,"
+            r"\s*name, stable\);.*?proc = mService.startProcessLocked\("
+            r".*?if \(proc == null\) \{[^}]*return null;",
+            r"checkAssociationAndPermissionLocked\(r, cpi, callingUid, userId, !singleton,\s*name, startTime\);"
+            r".*?if \(!mService.mUserController.isUserRunning\(userId, 0\)\) \{[^}]*return null;[^}]*\}"
+            r".*?notifyComponentUsed\(.*?scheduleInstallProvider\(cpi\)",
+        ),
+        f"{am}/PendingIntentRecord.java": (
+            r"int sendInner\(IApplicationThread caller, int code, Intent intent,.*?"
+            r"case ActivityManager.INTENT_SENDER_SERVICE:\s*case ActivityManager.INTENT_SENDER_FOREGROUND_SERVICE:"
+            r".*?startServiceInPackage\(uid, finalIntent, resolvedType,",
+        ),
+        f"{server}/notification/NotificationManagerService.java": (
+            r"c.serviceInterface = NotificationListenerService.SERVICE_INTERFACE;"
+            r".*?c.bindPermission = android.Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE;",
+        ),
+        f"{server}/accounts/AccountManagerService.java": (
+            r"boolean bindToAuthenticator\(String authenticatorType\).*?"
+            r"mAuthenticatorCache.getServiceInfo\(\s*AuthenticatorDescription.newKey\(authenticatorType\), mAccounts.userId\);"
+            r"\s*if \(authenticatorInfo == null\)\s*\{[^}]*return false;[^}]*\}"
+            r".*?"
+            r"intent.setAction\(AccountManager.ACTION_AUTHENTICATOR_INTENT\);\s*"
+            r"intent.setComponent\(authenticatorInfo.componentName\);.*?"
+            r"!mContext.bindServiceAsUser\(intent, this, Context.BindServiceFlags.of\(flags\),\s*"
+            r"UserHandle.of\(mAccounts.userId\)\).*?return false;",
+            r"if \(!bindToAuthenticator\(mAccountType\)\) \{.*?onError\(.*?\"bind failure\"",
+        ),
+        "frameworks_base/core/java/com/android/internal/infra/ServiceConnector.java": (
+            r"boolean bindService\(@NonNull ServiceConnection serviceConnection\).*?"
+            r"return mContext.bindService\(mIntent, Context.BIND_AUTO_CREATE \| mBindingFlags,",
+        ),
+        "frameworks_base/services/companion/java/com/android/server/companion/devicepresence/CompanionAppBinder.java": (
+            r"boolean isPrimary = i == 0;.*?CompanionServiceConnector.newInstance\(.*?isPrimary\)",
+            r"for \(CompanionServiceConnector serviceConnector : serviceConnectors\) \{\s*serviceConnector.connect\(\);",
+        ),
+        "frameworks_base/services/companion/java/com/android/server/companion/devicepresence/DevicePresenceProcessor.java": (
+            r"getPrimaryServiceConnector\(userId, packageName\).*?primaryServiceConnector.postOnDevicePresenceEvent\(event\)",
+        ),
+        f"{am}/ProcessList.java": (r"long killAppIfBgRestrictedAndCachedIdleLocked\(ProcessRecordInternal app, long nowElapsed\)",),
+        f"{am}/psc/OomAdjuster.java": (
+            r"boolean getFreezePolicy\(ProcessRecordInternal proc\)", r"void applyOomAdjLSP\(ProcessRecordInternal state,",
+        ),
+        f"{server}/power/PowerManagerService.java": (
+            r"boolean setWakeLockDisabledStateLocked\(WakeLock wakeLock\).*?mLowPowerStandbyAllowlist"
+            r".*?mGlobalForceDisableWakelocks.*?return wakeLock.setDisabled\(disabled\);",
+        ),
+        f"{server}/net/NetworkPolicyManagerService.java": (
+            r"boolean isAllowlistedFromPowerSaveUL\(int uid, boolean deviceIdleMode\)",
+            r"void setUidFirewallRulesUL\(int chain, SparseIntArray uidRules\)",
+            r"void updateRulesForPowerRestrictionsUL\(int uid\)",
+        ),
+        f"{am}/psc/ServiceRecordInternal.java": (r"public final ComponentName instanceName;",),
+        f"{am}/BroadcastProcessQueue.java": (
+            r"long mForcedDelayedDurationMs;", r"long getRunnableAt\(\)", r"SomeArgs peekNextBroadcast\(\)",
+        ),
+        f"{am}/BroadcastQueueImpl.java": (
+            r"void enqueueBroadcastLocked\(@NonNull BroadcastRecord r\)",
+            r"void setDeliveryState\(@Nullable BroadcastProcessQueue queue,\s*@Nullable ProcessRecord app,"
+            r" @NonNull BroadcastRecord r, int index,\s*@NonNull Object receiver, @DeliveryState int newDeliveryState,",
+        ),
+        f"{am}/BroadcastRecord.java": (
+            r"final int realCallingUid;",
+            r"final boolean alarm;", r"boolean isBlocked\(int index\)", r"int getDeliveryState\(int index\)",
+        ),
+        f"{am}/BroadcastFilter.java": (r"final ReceiverList receiverList;", r"final int owningUid;", r"final int owningUserId;"),
+        f"{scheduler}/job/JobSchedulerService.java": (
+            r"final JobHandler mHandler;", r"void startTrackingJobLocked\(JobStatus jobStatus, JobStatus lastJob\)",
+            r"void onControllerStateChanged\(@Nullable ArraySet<JobStatus> changedJobs\)"
+            r"\s*\{\s*if \(changedJobs == null\).*?MSG_CHECK_JOB",
+            r"void onControllerStateChanged\(@Nullable ArraySet<JobStatus> changedJobs\)", r"void onRunJobNow\(JobStatus jobStatus\)"
+            r".*?MSG_CHECK_INDIVIDUAL_JOB.*?isReadyToBeExecutedLocked\(js\).*?mPendingJobQueue.add\(js\)",
+            r"boolean isReadyToBeExecutedLocked\(JobStatus job, boolean rejectActive\).*?mJobs.containsJob\(job\)"
+            r".*?areUsersStartedLocked\(job\).*?checkIfRestricted\(job\).*?return isComponentUsable\(job\);",
+        ),
+        f"{scheduler}/job/JobConcurrencyManager.java": (
+            r"void stopNonReadyActiveJobsLocked\(\).*?running.isReady\(\).*?cancelExecutingJobLocked\(",
+            r"void stopUnexemptedJobsForDoze\(\).*?!executing.canRunInDoze\(\).*?cancelExecutingJobLocked\(",
+            r"void stopOvertimeJobsLocked\(.*?String debugReason\).*?cancelExecutingJobLocked\(stopReason, internalReason, debugReason\)",
+        ),
+        f"{scheduler}/job/JobStore.java": (r"void forEachJobForSourceUid\(int sourceUid, Consumer<JobStatus> functor\)",),
+        f"{scheduler}/job/controllers/BackgroundJobsController.java": (
+            r"updateSingleJobRestrictionLocked\(JobStatus jobStatus, final long nowElapsed,\s*int activeState\)"
+            r".*?final boolean canRun = !isStopped.*?areJobsRestricted\(",
+        ),
+        f"{scheduler}/job/controllers/JobStatus.java": (
+            r"boolean mReadyWithinQuota;", r"boolean mReadyNotDozing;", r"String serviceProcessName;",
+            r"boolean isReady\(int satisfiedConstraints\).*?mReadyNotRestrictedInBg.*?isConstraintsSatisfied\(satisfiedConstraints\)",
+        ),
+        f"{scheduler}/job/JobServiceContext.java": (
+            r"boolean executeRunnableJob\(JobStatus job, @JobConcurrencyManager.WorkType int workType\)"
+            r".*?job.shouldTreatAsUserInitiatedJob\(\).*?bindServiceAsUser\(",
+            r"void handleStartedLocked\(boolean workOngoing\)", r"JobStatus mRunningJob;",
+        ),
+        f"{scheduler}/alarm/AlarmManagerService.java": (
+            r"boolean adjustDeliveryTimeBasedOnDeviceIdle\(Alarm alarm\)",
+            r"boolean adjustDeliveryTimeBasedOnBucketLocked\(Alarm alarm\)",
+            r"boolean adjustDeliveryTimeBasedOnBatterySaver\(Alarm alarm\)",
+            r"boolean isBackgroundRestricted\(Alarm alarm\)", r"void sendPendingBackgroundAlarmsLocked\(int uid, String packageName\)",
+            r"void deliverAlarmsLocked\(ArrayList<Alarm> triggerList, long nowELAPSED\)"
+            r".*?mDeliveryTracker.deliverLocked\(alarm, nowELAPSED\).*?decrementAlarmCount\(alarm.uid, 1\);",
+        ),
+        f"{scheduler}/alarm/AlarmStore.java": (r"boolean updateAlarmDeliveries\(AlarmDeliveryCalculator deliveryCalculator\)",),
+        f"{server}/content/SyncManager.java": (
+            r"new ComponentName\(mContext, SyncJobService.class\)\)\s*\.setExtras\(syncOperation.toJobInfoExtras\(\)\)",
+            r"scheduleAsPackage\(ji, syncOperation.owningPackage,\s*syncOperation.target.userId,",
+        ),
+        f"{server}/content/SyncOperation.java": (
+            r"SyncOperation createOneTimeSyncOperation\(\).*?new SyncOperation\(target, owningUid, owningPackage, reason, syncSource,"
+            r"\s*mImmutableExtras, allowParallelSyncs, false, jobId /\* sourcePeriodicId \*/,",
+        ),
+        f"{am}/PhantomProcessList.java": (
+            r"void trimPhantomProcessesIfNecessary\(\).*?synchronized \(mService.mProcLock\)\s*\{\s*synchronized \(mLock\)"
+            r".*?proc.killLocked\(\"Trimming phantom processes\", true\)",
+        ),
+        f"{server}/inputmethod/InputMethodSettings.java": (
+            r"void putSelectedInputMethod\(String imeId\).*?putString\(Settings.Secure.DEFAULT_INPUT_METHOD, imeId\);",
+        ),
+        f"{server}/inputmethod/InputMethodManagerService.java": (
+            r"void setSelectedInputMethodAndSubtypeLocked\(InputMethodInfo imi, int subtypeIndex,"
+            r"\s*boolean setSubtypeOnly, @UserIdInt int userId\)",
+            r"settings.putSelectedInputMethod\(imi != null \? imi.getId\(\) : \"\"\);",
+            r"queryIntentServices\(\s*new Intent\(InputMethod.SERVICE_INTERFACE\)",
+            r"Manifest.permission.BIND_INPUT_METHOD.equals\(si.permission\)",
+        ),
+        "frameworks_base/core/res/AndroidManifest.xml": (
+            r'<protected-broadcast android:name="android.intent.action.PACKAGE_UNSTOPPED" />',
+        ),
+        "Launcher3/quickstep/src/com/android/quickstep/views/RecentsDismissUtils.kt": (
+            r"activityManagerWrapper.removeTask\(taskId\)", r"activityManagerWrapper.removeAllRecentTasks\(\)",
+        ),
+    }
+    for path, patterns in contracts.items():
+        source = text(path)
+        for pattern in patterns:
+            if re.search(pattern, source, re.MULTILINE | re.DOTALL) is None:
+                fail(f"Startup ABI: {path} does not match /{pattern}/")
+
+    # Release dex can omit these fields after inlining all their native uses.
+    adapters = ROOT / "app/src/main/java/dev/local/sunwindowdemo/features/background"
+    constants = (
+        (f"{am}/ActiveServices.java", "StartupServiceRestartAccess.java", ("SERVICE_BIND_OOMADJ_POLICY_LEGACY",)),
+        (f"{am}/BroadcastRecord.java", "BackgroundBootAccess.java", ("DELIVERY_DELIVERED",)),
+        (f"{server}/SystemService.java", "BackgroundHost.java", ("PHASE_THIRD_PARTY_APPS_CAN_START",)),
+        ("frameworks_base/core/java/android/app/ApplicationExitInfo.java", "StartupStopAccess.java", ("SUBREASON_STOP_APP",)),
+        ("frameworks_base/core/java/android/app/ActivityManager.java", "BackgroundBindAccess.java",
+         ("INTENT_SENDER_SERVICE", "INTENT_SENDER_FOREGROUND_SERVICE")),
+        (f"{scheduler}/job/JobSchedulerService.java", "StartupScheduleAccess.java",
+         ("EXEMPTED_INDEX", "MSG_CHECK_INDIVIDUAL_JOB")),
+        (f"{scheduler}/alarm/Alarm.java", "StartupScheduleAccess.java",
+         ("APP_STANDBY_POLICY_INDEX", "DEVICE_IDLE_POLICY_INDEX", "BATTERY_SAVER_POLICY_INDEX")),
+    )
+    for platform_file, adapter_file, names in constants:
+        platform = text(platform_file)
+        adapter = (adapters / adapter_file).read_text(encoding="utf-8")
+        for name in names:
+            declaration = rf"\bstatic final int {name}\s*=\s*(\d+);"
+            native = re.search(declaration, platform)
+            local = re.search(declaration, adapter)
+            if native is None or local is None or native[1] != local[1]:
+                fail(f"Startup ABI: {adapter_file} must use {name} from {platform_file} as a compile-time constant")
+
+
 def main() -> None:
     if not SOURCE.is_dir():
         print(f"SKIP: LineageOS source not present at {SOURCE}")
@@ -536,6 +762,7 @@ def main() -> None:
         r"public void setTrustedOverlay\(\)", "LOS trusted overlay")
 
     # Background management hooks against AM/WM/Power shapes.
+    verify_startup(wm)
     has("frameworks_base/services/core/java/com/android/server/am/ActivityManagerService.java",
         r"public void systemReady\(final Runnable goingCallback, @NonNull TimingsTraceAndSlog t\)",
         "LOS AMS ready")

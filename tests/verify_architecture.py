@@ -140,7 +140,7 @@ for source in ("main", "full"):
             forbid(path, code, r"\b(isPixelOS|isLineageOS|Build\.(DEVICE|BRAND|FINGERPRINT))\b")
 
 assert native == {"HookModule.java", "LibXposedHooks.java"} and ENTRIES <= bridged
-assert propagate == ["BackgroundFreezerAccess.java"], propagate
+assert not propagate, propagate
 backend = production["SunWindowModule.java"].split("private void installBackend(", 1)[1]
 for prepare in ("WindowServerTargets.startResult(", "ServerViewport.prepare("):
     assert backend.index(prepare) < backend.index("engine.installCleanupGuard("), prepare

@@ -2,10 +2,18 @@ package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.contracts.BackgroundProtection.Eligibility;
 
+import android.Manifest;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
+import android.provider.Settings;
+import android.view.inputmethod.InputMethod;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -14,6 +22,8 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
 import static org.junit.Assert.*;
@@ -38,7 +48,7 @@ public class BackgroundHostLifecycleTest {
                 throw new ClassNotFoundException(name);
             }
         };
-        BackgroundHost.install(null, empty, messages::add);
+        BackgroundHost.install(null, empty, messages::add, new StartupControl());
         assertEquals(1, messages.size());
         assertTrue(messages.get(0).contains("CONFIG"));
         visibleWindows(UID);
@@ -61,22 +71,22 @@ public class BackgroundHostLifecycleTest {
     }
 
     private static void field(Object target, String name, Object value) throws Exception {
-        Field field = BackgroundHost.class.getDeclaredField(name);
+        Class<?> owner = target == null ? BackgroundHost.class : target.getClass();
+        Field field = owner.getDeclaredField(name);
         field.setAccessible(true);
         field.set(target, value);
     }
 
     @Before public void setup() throws Exception {
-        Constructor<BackgroundHost> constructor = BackgroundHost.class.getDeclaredConstructor(Consumer.class);
+        Constructor<BackgroundHost> constructor = BackgroundHost.class.getDeclaredConstructor(Consumer.class, StartupControl.class);
         constructor.setAccessible(true);
-        host = constructor.newInstance((Consumer<String>) message -> {});
+        host = constructor.newInstance((Consumer<String>) message -> {}, new StartupControl());
         Field live = BackgroundHost.class.getDeclaredField("live");
         live.setAccessible(true); previous = live.get(null); live.set(null, host);
         Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        Constructor<?> state = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
+        Constructor<?> state = snapshot.getDeclaredConstructor(Map.class, Map.class);
         state.setAccessible(true);
-        field(host, "state", state.newInstance(new BackgroundPolicy.Settings(true, false, Map.of()),
-            Map.of(UID, "example.app", OTHER, "example.other"), Map.of()));
+        field(host, "state", state.newInstance(Map.of(UID, "example.app", OTHER, "example.other"), Map.of()));
         field(host, "uidStateReady", true); field(host, "visibilityReady", true);
         field(host, "playbackReady", true); field(host, "gpsReady", true);
     }
@@ -88,146 +98,142 @@ public class BackgroundHostLifecycleTest {
         host.worker.getLooper().quitSafely();
     }
 
-    @Test public void accountBindingsHonorIdentityWorkExemptionsAndRepeatedBackgroundRequests() throws Exception {
-        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
-        constructor.setAccessible(true);
-        Map<Integer, String> apps = Map.of(UID, "example.app", OTHER, "example.other");
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
-        field(host, "configLive", true);
-        var target = new ApplicationInfo(); target.uid = OTHER; target.packageName = "example.other";
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(1000, target, "ACCOUNT_FEATURES", false));
-        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(110123, target, "ACCOUNT_FEATURES", false));
-        target.uid = UID;
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        target.uid = OTHER;
-        host.gps(Set.of(OTHER));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        host.gps(Set.of());
-        visibleWindows(OTHER);
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        visibleWindows();
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
-        assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_FEATURES", true));
-        visibleWindows(UID);
-        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_TOKEN", false));
-        visibleWindows();
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
-        for (int i = 0; i < 3; i++) assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
-        assertEquals("BLOCKED_ACCOUNT_RATE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
-        host.playback(Set.of(OTHER));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_TOKEN", false));
-        host.playback(Set.of());
-        var exempt = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, exempt)), apps, Map.of()));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
-        field(host, "configLive", false);
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_FEATURES", false));
+    private static ApplicationInfo app(int uid, String name) {
+        var app = new ApplicationInfo();
+        app.uid = uid;
+        app.packageName = name;
+        return app;
     }
 
-    @Test public void accountAdditionBlocksOnlyBackgroundCrossAppRequestsAfterLoginGrace() throws Exception {
-        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
-        constructor.setAccessible(true);
-        Map<Integer, String> apps = Map.of(UID, "example.app", OTHER, "example.other");
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
-        field(host, "configLive", true);
-        var target = new ApplicationInfo(); target.uid = OTHER; target.packageName = "example.other";
-        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(1000, target, "ACCOUNT_ADD", false));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(110123, target, "ACCOUNT_ADD", false));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(OTHER, target, "ACCOUNT_ADD", false));
-        assertEquals("ALLOWED_ACCOUNT_UI", host.accountDecision(UID, target, "ACCOUNT_ADD", true));
+    private void startup(boolean live, StartupControl.Mode mode) {
+        var target = new StartupControl.Identity("example.other", OTHER, 42);
+        var source = new StartupControl.Identity("example.app", UID, 43);
+        host.startup.configure(new StartupControl.Settings(true,
+                 mode == StartupControl.Mode.ALLOW ? Set.of(target.pkg()) : Set.of()), Map.of(OTHER, target, UID, source), live);
+        host.startup.control.arbitration(StartupControl.Arbitration.AVAILABLE);
+    }
+
+    private StartupControl.Mode boot(ApplicationInfo target) {
+        return host.launch(target, null, target.packageName, StartupControl.Origin.SELF_START);
+    }
+
+    @Test public void newBackgroundExecutionDoesNotInheritAnEarlierForegroundSession() {
+        var target = app(OTHER, "example.other");
+        startup(true, StartupControl.Mode.ALLOW);
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        startup(true, StartupControl.Mode.DENY);
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(OTHER, target, null, target.packageName + ":worker"));
         visibleWindows(UID);
-        assertEquals("ALLOWED_ACCOUNT_VISIBLE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
         visibleWindows();
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
-        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
         visibleWindows(OTHER);
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName + ":provider"));
         visibleWindows();
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
         host.playback(Set.of(UID));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        host.playback(Set.of());
-        host.gps(Set.of(OTHER));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        host.gps(Set.of());
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(11));
-        assertEquals("BLOCKED_OFF", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        var exempt = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, exempt)), apps, Map.of()));
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of()), apps, Map.of()));
-        field(host, "configLive", false);
-        assertEquals("ALLOWED_NATIVE", host.accountDecision(UID, target, "ACCOUNT_ADD", false));
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        startup(false, StartupControl.Mode.DENY);
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
     }
 
-    @Test public void autostartRejectsMissingOptInAndUsesKnownBootSnapshotBeforeLiveConfig() throws Exception {
-        var on = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, false, false, true, Set.of());
-        var saved = new BackgroundPolicy.Settings(true, true, Map.of());
-        Map<Integer, String> installed = Map.of(UID, "example.app", OTHER, "example.other");
-        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        var constructor = snapshot.getDeclaredConstructor(BackgroundPolicy.Settings.class, Map.class, Map.class);
-        constructor.setAccessible(true);
-        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
-        var target = new ApplicationInfo();
-        target.uid = OTHER;
-        target.packageName = "example.other";
-        var caller = new ApplicationInfo();
-        caller.uid = UID;
-        caller.packageName = "example.app";
-        assertTrue(host.bootPolicyConfigured());
-        assertFalse(host.bootAutostartRule(target).autostart());
-        assertFalse(host.systemAutostartReady());
-        assertFalse(host.blocksColdStart(caller, target));
-        field(host, "configLive", true);
-        assertTrue(host.systemAutostartReady());
-        assertTrue(host.blocksColdStart(caller, target));
-        assertFalse(host.blocksColdStart(target, target));
-        host.playback(Set.of(OTHER));
-        assertFalse(host.blocksColdStart(caller, target));
-        host.playback(Set.of());
-        host.gps(Set.of(OTHER));
-        assertFalse(host.blocksColdStart(caller, target));
-        host.gps(Set.of());
-        var keep = new BackgroundPolicy.AppRule(BackgroundPolicy.Mode.SMART, null, Map.of(), true, true, false, false, Set.of());
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, Map.of(target.packageName, keep)), installed, Map.of()));
-        assertFalse(host.blocksColdStart(caller, target));
-        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
-        var optedIn = Map.of("example.other", on);
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, true, optedIn), installed, Map.of()));
-        assertTrue(host.bootAutostartRule(target).autostart());
-        assertTrue(host.blocksColdStart(caller, target));
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(true, false, optedIn), installed, Map.of()));
-        assertNull(host.bootAutostartRule(target));
-        assertFalse(host.systemAutostartReady());
-        assertTrue(host.rule(target).autostart()); // retained while the global toggle is off
-        assertTrue(host.coldPolicyReady());
-        assertTrue(host.blocksColdStart(caller, target));
-        field(host, "state", constructor.newInstance(saved, installed, Map.of()));
+    @Test public void startupNeedsLiveConfigAndHonorsThanoxAndExplicitModes() {
+        var target = app(OTHER, "example.other");
+        assertEquals(StartupControl.Mode.NATIVE, boot(target));
+        startup(false, StartupControl.Mode.ALLOW);
+        assertEquals(StartupControl.Mode.NATIVE, boot(target));
+        assertFalse(host.startupLive());
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        startup(true, StartupControl.Mode.DENY);
+        assertEquals(StartupControl.Mode.DENY, boot(target));
+        assertTrue(host.startupLive());
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(OTHER, target, null, target.packageName));
+        host.startup.control.restoreStops(Set.of(), true);
+        startup(true, StartupControl.Mode.ALLOW);
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertEquals(StartupControl.Mode.ALLOW, boot(target));
+        startup(true, StartupControl.Mode.DENY);
+        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
         visibleWindows(UID);
-        assertFalse(host.blocksColdStart(caller, target));
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
         target.uid = UID;
-        assertNull(host.bootAutostartRule(target)); // mismatched identity
+        assertEquals(StartupControl.Mode.NATIVE, boot(target));
         target.uid = OTHER;
-        target.flags = ApplicationInfo.FLAG_SYSTEM;
-        assertNull(host.bootAutostartRule(target));
-        target.flags = 0;
-        field(host, "state", constructor.newInstance(new BackgroundPolicy.Settings(false, true, saved.rules()), installed, Map.of()));
-        assertNull(host.bootAutostartRule(target));
-        assertFalse(host.systemAutostartReady());
-        assertFalse(host.coldPolicyReady());
-        Field empty = BackgroundHost.class.getDeclaredField("EMPTY");
-        empty.setAccessible(true);
-        field(host, "state", empty.get(null));
-        assertFalse(host.bootPolicyConfigured());
-        assertNull(host.bootAutostartRule(target));
+        host.startup.control.arbitration(StartupControl.Arbitration.THANOX);
+        assertEquals(StartupControl.Mode.NATIVE, boot(target));
+        assertFalse(host.startupLive());
+        startup(false, StartupControl.Mode.ALLOW);
+        assertEquals(StartupControl.Mode.NATIVE, boot(target));
+    }
+
+    @Test public void verifiedStartsAndDismissalStillWorkWithoutKeepAliveOrVisibilityAdapters() throws Exception {
+        field(host, "uidStateReady", false);
+        field(host, "visibilityReady", false);
+        var target = app(OTHER, "example.other");
+        startup(true, StartupControl.Mode.DENY);
+        assertTrue(host.startupLive());
+        assertFalse(host.strictSignalsReady());
+        assertFalse(host.startup.control.stopStateKnown());
+        assertEquals(StartupControl.Mode.DENY, boot(target));
+        assertEquals(StartupControl.Mode.DENY, host.launch(target, "example.other/.Listener", "example.other:aux",
+                StartupControl.Origin.ASSOCIATED_WAKE));
+        assertEquals(StartupControl.Mode.NATIVE, host.launch(target, "example.other/.Companion", "example.other:aux",
+                StartupControl.Origin.ACTIVE_SESSION));
+        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        var owner = host.startup.target(target);
+        host.startup.control.cardAdded(21, OTHER);
+        var dismissal = host.startup.control.cardRemoved(21, owner);
+        assertTrue(StartupExecution.stopAfterRemoval(host.startup.control, dismissal, app -> assertEquals(owner, app)));
+        assertFalse(host.protects(OTHER));
+    }
+
+    @Test public void currentInputMethodIsAllowedWithItsSavedSwitchOffOnlyWhileSelected() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        var first = new StartupControl.Identity("example.ime", UID, 42);
+        var second = new StartupControl.Identity("example.other.ime", OTHER, 43);
+        String firstId = inputMethod(context, first, Manifest.permission.BIND_INPUT_METHOD);
+        String secondId = inputMethod(context, second, Manifest.permission.BIND_INPUT_METHOD);
+        var identities = Map.of(UID, first, OTHER, second);
+        var saved = new StartupControl.Settings(true, Set.of());
+        field(host.startup, "context", context);
+        var control = host.startup.control;
+        control.restoreStops(Set.of(), true);
+        control.arbitration(StartupControl.Arbitration.AVAILABLE);
+
+        Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, firstId);
+        host.startup.readInputMethod(identities);
+        host.startup.configure(saved, identities, false);
+        assertEquals(StartupControl.Mode.NATIVE, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+        host.startup.configure(saved, identities, true);
+        assertEquals(StartupControl.Mode.ALLOW, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.DENY, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+        assertTrue(control.recordStop(new StartupControl.Stop(first, StartupControl.Kind.PACKAGE, "")));
+        assertEquals(StartupControl.Mode.DENY, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+
+        Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, secondId);
+        host.startup.readInputMethod(identities);
+        assertEquals(StartupControl.Mode.DENY, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.ALLOW, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+        assertTrue(saved.allowed().isEmpty());
+
+        inputMethod(context, second, null);
+        host.startup.readInputMethod(identities);
+        assertEquals(StartupControl.Mode.DENY, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+    }
+
+    private static String inputMethod(Context context, StartupControl.Identity identity, String permission) {
+        var component = new ComponentName(identity.pkg(), identity.pkg() + ".Keyboard");
+        var info = new ServiceInfo();
+        info.applicationInfo = app(identity.uid(), identity.pkg());
+        info.packageName = identity.pkg();
+        info.name = component.getClassName();
+        info.permission = permission;
+        var resolved = new ResolveInfo();
+        resolved.serviceInfo = info;
+        Shadows.shadowOf(context.getPackageManager()).setResolveInfosForIntent(
+                new Intent(InputMethod.SERVICE_INTERFACE).setPackage(identity.pkg()), List.of(resolved));
+        return component.flattenToShortString();
     }
 
     @Test public void bootGateDoesNotConfuseTargetedReplayOrOtherCallersWithOriginalBoot() {

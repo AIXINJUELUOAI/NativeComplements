@@ -117,16 +117,25 @@ public final class BackgroundPolicyTest {
         assertFalse(settings.rule("example.legacy").autostart());
     }
 
-    @Test public void onlyUnambiguousRecurringSyncEntersSystemColdGate() {
-        Bundle extras = new Bundle();
-        assertTrue(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, false, extras));
-        assertTrue(BackgroundBindAccess.systemColdBind("SYNC_PERIODIC", "android.permission.BIND_SYNC_ADAPTER", true, 0x15, 0));
-        assertFalse(BackgroundBindAccess.systemColdBind("SYNC_PROBE", null, true, 0x15, 0));
-        assertFalse(BackgroundBindAccess.periodicSync(false, -8, 0, -1, 0, 0, false, extras));
-        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 1, 0, false, extras));
-        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, true, extras));
-        extras.putBoolean("force", true);
-        assertFalse(BackgroundBindAccess.periodicSync(true, -4, 4, -1, 0, 0, false, extras));
+    @Test public void startupMigrationUsesOnlyThePerAppSwitch() {
+        Bundle config = new Bundle();
+        config.putBoolean("autostart_enabled", true);
+        config.putString("rules", """
+            {"example.allowed":{"autostart":true},"example.closed":{"autostart":false},
+             "example.unconfigured":{"mode":"SMART"}}
+            """);
+        var policy = BackgroundStore.startupSettings(config);
+        assertTrue(policy.available());
+        assertEquals(Set.of("example.allowed"), policy.allowed());
+    }
+
+    @Test public void syncKeepsNativeBackgroundProvenanceThroughRetriesAndManualFlags() {
+        assertEquals("SYNC_PERIODIC", BackgroundBindAccess.automaticSyncRoute(-4, 4, -1, 0));
+        assertEquals("SYNC_PERIODIC", BackgroundBindAccess.automaticSyncRoute(0, 0, 23, 0));
+        assertEquals("SYNC_AUTOMATIC", BackgroundBindAccess.automaticSyncRoute(-3, 0, -1, 0));
+        assertEquals("SYNC_AUTOMATIC", BackgroundBindAccess.automaticSyncRoute(10123, 3, -1, 1));
+        assertNull(BackgroundBindAccess.automaticSyncRoute(10123, 3, -1, 2));
+        assertNull(BackgroundBindAccess.automaticSyncRoute(-8, 0, -1, 0));
     }
 
     @Test public void verifiedSystemBindingsExcludeUserInitiatedAndSystemRoleServices() {
@@ -145,11 +154,37 @@ public final class BackgroundPolicyTest {
         assertEquals("ACCOUNT", BackgroundBindAccess.serviceRoute(false, null, "android.accounts.AccountAuthenticator"));
         assertFalse(BackgroundBindAccess.systemColdBind("ACCOUNT", null, true, ordinary, background));
         assertFalse(BackgroundBindAccess.systemColdBind("SYNC", null, true, ordinary, background));
+        String hce = android.nfc.cardemulation.HostApduService.SERVICE_INTERFACE;
+        String nfcPermission = android.Manifest.permission.BIND_NFC_SERVICE;
+        assertEquals("NFC_HCE", BackgroundBindAccess.serviceRoute(false, nfcPermission, hce));
+        assertEquals("BOUND_SERVICE", BackgroundBindAccess.serviceRoute(false, null, hce));
+        assertFalse(BackgroundBindAccess.systemColdBind("NFC_HCE", nfcPermission, true, ordinary, background));
+    }
+
+    @Test public void notificationListenerAutocreateIsBackgroundWithoutAnIntentFlag() {
+        String action = android.service.notification.NotificationListenerService.SERVICE_INTERFACE;
+        String permission = android.Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE;
+        assertEquals("NOTIFICATION_LISTENER", BackgroundBindAccess.serviceRoute(false, permission, action));
+        assertEquals("BOUND_SERVICE", BackgroundBindAccess.serviceRoute(false, null, action));
+        assertEquals("BOUND_SERVICE", BackgroundBindAccess.serviceRoute(false, permission, null));
+        assertTrue(BackgroundBindAccess.systemColdBind("NOTIFICATION_LISTENER", permission, true, 0x805000101L, 0));
+        assertFalse(BackgroundBindAccess.systemColdBind("NOTIFICATION_LISTENER", permission, true, 0, 0));
+        assertFalse(BackgroundBindAccess.systemColdBind("NOTIFICATION_LISTENER", permission, false, Context.BIND_AUTO_CREATE, 0));
     }
 
     @Test public void unknownAccountOriginKeepsTheGenericSystemRouteNative() {
         assertFalse(BackgroundBindAccess.systemColdBind("ACCOUNT", "android.permission.BIND_ACCOUNT_AUTHENTICATOR",
             true, Context.BIND_AUTO_CREATE, Intent.FLAG_FROM_BACKGROUND));
+    }
+
+    @Test public void authenticatorRequestsNeedAnActuallyVisibleCallerForInteraction() {
+        int client = 10012, authenticator = 10321;
+        assertFalse(StartupAccountAccess.interaction(false, true, client, authenticator));
+        assertFalse(StartupAccountAccess.interaction(false, false, Process.SYSTEM_UID, authenticator));
+        assertFalse(StartupAccountAccess.interaction(true, false, client, authenticator));
+        assertTrue(StartupAccountAccess.interaction(true, true, client, authenticator));
+        assertTrue(StartupAccountAccess.interaction(true, false, authenticator, authenticator));
+        assertTrue(StartupAccountAccess.interaction(true, false, Process.SYSTEM_UID, authenticator));
     }
 
     @Test public void bootWhitelistOnlyInterceptsOwnerSystemServerBootDelivery() {
@@ -208,7 +243,6 @@ public final class BackgroundPolicyTest {
         assertEquals(Mode.SMART, upgraded.rule("override.only").mode());
         assertEquals(Action.ALLOW, action(upgraded.rule("override.only"), "override.only", "override.only:push", "override.only"));
         assertEquals(Mode.SMART, upgraded.rule("new.app").mode());
-        assertEquals(5000, BackgroundProcessAccess.FREEZE_DELAY_MS);
 
         Context context = RuntimeEnvironment.getApplication();
         BackgroundStore.recordProcess(context, "legacy.app", "legacy.app:live");
@@ -331,27 +365,4 @@ public final class BackgroundPolicyTest {
         assertFalse(BackgroundFreezerAccess.parseStat("42 (name) S" + tail).stopped());
     }
 
-    @Test public void staleMixerTracksRequireKnownOwnersAndIgnoreHistoricalEvents() {
-        String live = """
-             ## BEGIN thread dump
-            Output thread 0x123, name AudioOut, tid 7, type 0 (MIXER):
-              1 Tracks of which 0 are active
-                Type     Id Active Client(pid/uid) Session Port Id S   PortMuted   Server FrmCnt  FrmRdy
-                         68     no   10757/  10225     177      49 A         false 00000000   2658       0 f
-
-             ## BEGIN setParameters dump
-                Type     Id Active Client(pid/uid) Session Port Id S   PortMuted   Server FrmCnt  FrmRdy
-                         68    yes   10757/  10225     177      49 A         false 00000017   2658       0 f
-            """;
-        var player = new BackgroundPlaybackAccess.Owner(10225, 10757, 177);
-        var tracks = BackgroundPlaybackAccess.parseTracks(live);
-        var frames = BackgroundPlaybackAccess.inactiveFrames(Set.of(player), tracks);
-        assertEquals(1, frames.size());
-        assertTrue(frames.containsValue("00000000"));
-        assertTrue(BackgroundPlaybackAccess.inactiveFrames(Set.of(new BackgroundPlaybackAccess.Owner(10225, 10757, 57)), tracks).isEmpty());
-        assertTrue(BackgroundPlaybackAccess.inactiveFrames(Set.of(player),
-            BackgroundPlaybackAccess.parseTracks(live.replace("68     no", "68    yes"))).isEmpty());
-        assertTrue(BackgroundPlaybackAccess.inactiveFrames(Set.of(player),
-            BackgroundPlaybackAccess.parseTracks(live.replace("(MIXER)", "(OFFLOAD)"))).isEmpty());
-    }
 }

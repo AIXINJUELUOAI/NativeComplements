@@ -61,6 +61,28 @@ class NavigationTest {
         assertFalse(Page.entries.any { it.name == "Alive" })
     }
 
+    @Test fun launcherOpensOverviewAndStartupReplacesTheOldBackgroundEntry() {
+        val launcher = intent().setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val (homeScenario, home) = launch(launcher)
+        compose.onNodeWithTag("page-title-类原生补全计划").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").assertDoesNotExist()
+        compose.onNodeWithText("小窗").assertExists()
+        compose.onNodeWithText("后台管理").assertDoesNotExist()
+        compose.onNodeWithText("应用自启动管理").assertIsDisplayed().performClick()
+        val startupIntent = nextPage(home, Page.Startup)
+        homeScenario.moveToState(Lifecycle.State.CREATED)
+        val (startupScenario, startup) = launch(startupIntent)
+        compose.onNodeWithTag("page-title-应用自启动管理").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索应用").assertIsDisplayed()
+        compose.onNodeWithContentDescription("其他功能").assertDoesNotExist()
+        compose.onNodeWithText("后台管理").assertDoesNotExist()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle { assertTrue(startup.isFinishing) }
+        startupScenario.close()
+        homeScenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithTag("page-title-类原生补全计划").assertIsDisplayed()
+    }
+
     @Test fun targetExclusionsOpenInSharedPickerAndReturnToPrevention() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         dev.local.sunwindowdemo.Config(context).prefs.edit().remove("windowExcludedPackages").commit()
@@ -396,6 +418,18 @@ class NavigationTest {
         compose.onNodeWithTag("page-title-小窗入口与菜单").assertIsDisplayed()
         routed.recreate()
         compose.onNodeWithTag("page-title-小窗入口与菜单").assertIsDisplayed()
+    }
+
+    @Test fun retiredBackgroundDestinationsOpenTheStartupList() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        for (destination in listOf("Tombstone", "Background", "BackgroundApp", "BackgroundAdvanced")) {
+            val (scenario, _) = launch(Intent(context, SettingsActivity::class.java)
+                .putExtra(MainActivity.PAGE_EXTRA, destination))
+            compose.onNodeWithTag("page-title-应用自启动管理").assertIsDisplayed()
+            compose.onNodeWithText("启用后台管理").assertDoesNotExist()
+            compose.onNodeWithText("高级设置").assertDoesNotExist()
+            scenario.close()
+        }
     }
 
     @Test @Config(qualifiers = "zh-rCN-w915dp-h412dp-land-night-420dpi")

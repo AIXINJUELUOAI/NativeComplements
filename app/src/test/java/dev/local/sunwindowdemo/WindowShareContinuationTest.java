@@ -253,8 +253,11 @@ public class WindowShareContinuationTest {
     }
     @Test public void pendingHandoffPublishesProtectionBeforeAnyUiFrameArrives()throws Exception{
         Class<?> type=dev.local.sunwindowdemo.features.background.BackgroundHost.class;
-        var constructor=type.getDeclaredConstructor(java.util.function.Consumer.class);constructor.setAccessible(true);
-        Object host=constructor.newInstance((java.util.function.Consumer<String>)logs::add);
+        var constructor=type.getDeclaredConstructor(java.util.function.Consumer.class,
+            dev.local.sunwindowdemo.features.background.StartupControl.class);
+        constructor.setAccessible(true);
+        Object host=constructor.newInstance((java.util.function.Consumer<String>)logs::add,
+            new dev.local.sunwindowdemo.features.background.StartupControl());
         Field live=type.getDeclaredField("live");live.setAccessible(true);Object previous=live.get(null);live.set(null,host);
         try{
             Object ticket=engine.activityStarting(source,request,started,0,10123);assertNotNull(logs.toString(),ticket);

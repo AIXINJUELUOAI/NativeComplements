@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.BuildConfig
 import dev.local.sunwindowdemo.core.adaptation.AdaptationNotice
 import dev.local.sunwindowdemo.core.ui.*
+import dev.local.sunwindowdemo.navigation.Page
 
 @Composable
 fun HomeScreen(
@@ -23,14 +24,14 @@ fun HomeScreen(
     onGameMode: () -> Unit = {},
     onShade: () -> Unit = {},
     onSystemControls: () -> Unit = {},
-    onBackground: (() -> Unit)? = null,
+    onStartup: (() -> Unit)? = null,
 ) {
     AdaptationNotice(onAbout)
     Text("版本 ${BuildConfig.VERSION_NAME}", Modifier.padding(start = 16.dp, bottom = 20.dp),
         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
     SettingsGroup {
         FeatureRow("小窗", "window", onWindow)
-        onBackground?.let { FeatureRow("后台管理", "apps", it) }
+        onStartup?.let { FeatureRow(Page.Startup.title, "apps", it) }
         FeatureRow("游戏模式", "game", onGameMode)
         FeatureRow("快捷建议", "spark", onSuggestions)
         FeatureRow("图标适配", "apps", onIcons)

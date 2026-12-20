@@ -58,6 +58,14 @@ app:full → window-runtime     → window-core
 
 EVL 和 EXL 是职责，可在同一运行时按调用时序实现。同步判断直接返回，异步执行显式传回结果。输入还可来自 Binder、广播、系统回调或其他功能。[WindowAdmission](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowAdmission.java>)、[WindowNavigation](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowNavigation.java>)、[WindowPresentation](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowPresentation.java>)、[WindowLifecycle](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowLifecycle.java>)等承载值规则；Android 对象、票据、时钟、Binder、AtomicFile／Parcel、WM 锁和事务留在对应平台侧。
 
+例如后台保活：AD 核实目标应用与原生后台事件，EVL 将已核实的事实、开关、当前输入法和停止状态交给 CORE。CORE 只决定目标的已有运行是否应受到保护；EXL 将该决定交给抽象执行端口。PID、OOM 优先级、冻结、服务和 Job 的实现手段由 AD 依据 ROM 处理，不进入逻辑层。
+
+自启动准入与划卡停止沿用这条分工。AD 核实解析后的组件、原始调用方和当次前台操作，包括系统转发的绑定；系统 UID 或组件类型本身不赋予启动许可。用户划卡时，AD 使用原生最近任务事务及移除事件核实所属包，EVL 去重，CORE 决定关闭项是否整包停止，EXL 通过 Android 端口执行原生包级停止。现有同包卡片不改变这次决定。
+
+自启动以实时配置、安装身份和 Thanox 仲裁作为共用事实。准入、停止观察、划卡和各项运行保护分别安装。缺少可用的停止基线时，不额外授权后台执行或保活；已核实的关闭项启动请求和真实划卡仍按各自的规则处理。前台或来源证据缺失只影响需要该证据的入口。Job 和闹钟的准入不依赖额度、待机或冻结适配。
+
+整包停止端口调用 Android `forceStopPackage`，执行进程终止及服务清理。调用回执和原进程实际退出是两个可分别核实的结果；PID 死亡与服务清理的证据由 AD 提供，CORE 不依据活跃度、缓存或冻结状态判定停止成功。
+
 [WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)仍负责原生协调，不是纯平台无关核心；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)是反射预检／缓存，不是完整可替换平台接口。真正不同的签名或安装时机由功能侧 Access／Targets 解析，相同 Hook 和普通规则不复制，也不按 ROM 名分叉安全条件。
 
 ## 配置与通信
@@ -77,7 +85,7 @@ EVL 和 EXL 是职责，可在同一运行时按调用时序实现。同步判�
 - SystemUI／Launcher View 和 WindowManager 操作在 main；宿主设置读取后整体发布快照。ThreadLocal、临时字段和 Canvas 修改必须 `finally` 恢复。
 - 原生 Task Surface 是借用对象；自有 cover、背板、装饰与输入窗口须在替换、退出及 detach 路径释放。alpha 为零不等于禁触。
 - 安装异常只撤销该安装器拥有的 handles；`PROTECTIVE` 不保证字段、窗口、journal 自动回滚。宿主死亡、锁屏、安全确认、旋转与关闭有不同恢复语义，不能合成一个粗暴 close。
-- [HookModule](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/HookModule.java>)桥接入口生命周期，[LibXposedHooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/LibXposedHooks.java>)映射优先级、参数和异常模式。功能只依赖 [Hooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/Hooks.java>)。原生调用保留原线程、次数、返回与异常；仅冻结路径显式使用 `propagate()`。一组必需目标先预检再安装，子组成功后交给父组，未提交的组逆序撤销。独立安装的能力有各自的清理范围。
+- [HookModule](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/HookModule.java>)桥接入口生命周期，[LibXposedHooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/LibXposedHooks.java>)映射优先级、参数和异常模式。功能只依赖 [Hooks](<../../app/src/main/java/dev/local/sunwindowdemo/hook/bridge/Hooks.java>)。交给原生的调用保留原线程、次数、返回与异常；规则拒绝使用该入口的原生失败结果。一组必需目标先预检再安装，子组成功后交给父组，未提交的组逆序撤销。独立安装的能力有各自的清理范围。
 - 同一原生资源明确唯一写入者：输入过滤由 `EdgeInputFilter` 持有，AAudio 乘子由 `WindowAudioGain` 合成，游戏名单由游戏宿主发布。图标快照、绘制与白名单诊断沿用进程内 Android 接口；日志导出限管理器。新增消费者不得直接访问其他功能的 Store、Host 或任意原生令牌。
 
 ## 兼容与检查

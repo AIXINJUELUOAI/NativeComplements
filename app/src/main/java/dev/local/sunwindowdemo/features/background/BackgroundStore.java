@@ -3,12 +3,17 @@ package dev.local.sunwindowdemo.features.background;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings.Global;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import org.json.JSONArray;
@@ -28,11 +33,23 @@ public final class BackgroundStore {
     private static final String RETAINED_PROCESSES = "retained_processes";
     private static final String AUTOSTART_ENABLED = "autostart_enabled";
     private static final String AUTOSTART = "autostart";
+    private static final String THANOX_BOOT = "startup_thanox_boot";
+    static final Uri STARTUP_STATUS_URI = URI.buildUpon().appendPath("startup_status").build();
+    static final String STARTUP_STATUS = "startup_status";
+    static final String REPORT_STARTUP_STATUS = "report_startup_status";
+    static final String SET_AUTOSTART = "set_autostart";
+    static final String RESET_AUTOSTART = "reset_autostart";
+    static final String STARTUP_INPUT_METHOD = "input_method";
+    static final String PROVIDER_SESSION = "provider_session";
     private static final String WAKE_LOCKS = "background_wake_locks";
     private static final String WAKE_LOCKS_ENABLED = "background_wake_locks_enabled";
     public static final WakeLockRule DEFAULT_WAKE_LOCK_RULE = new WakeLockRule(30, 15, 60);
     static final String OBSERVED = "observed:";
     static final int MAX_OBSERVED_PROCESSES = 64;
+
+    private static boolean thanoxWithoutBootCount;
+    private static boolean retryThanoxWrite;
+    private static int lastBootCount = -1;
 
     private BackgroundStore() {}
 
@@ -43,6 +60,21 @@ public final class BackgroundStore {
     public static boolean eligible(ApplicationInfo info) {
         return userInstalled(info) && !ModuleIdentity.FULL_PACKAGE.equals(info.packageName)
             && !ModuleIdentity.WINDOW_PACKAGE.equals(info.packageName);
+    }
+
+    static boolean startupEligible(PackageInfo pkg) {
+        return pkg != null && pkg.sharedUserId == null && pkg.firstInstallTime > 0 && eligible(pkg.applicationInfo);
+    }
+
+    static boolean startupEligible(Context context, String pkg) {
+        if (pkg == null) return false;
+        var pm = context.getPackageManager();
+        try {
+            var info = pm.getPackageInfo(pkg, PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+            if (!startupEligible(info)) return false;
+            String[] owners = pm.getPackagesForUid(info.applicationInfo.uid);
+            return owners != null && owners.length == 1 && pkg.equals(owners[0]);
+        } catch (PackageManager.NameNotFoundException absent) { return false; }
     }
 
     static boolean userInstalled(ApplicationInfo info) {
@@ -59,6 +91,14 @@ public final class BackgroundStore {
         bundle.putString(WAKE_LOCKS, prefs.getString(WAKE_LOCKS, "{}"));
         bundle.putBoolean(WAKE_LOCKS_ENABLED, prefs.getBoolean(WAKE_LOCKS_ENABLED, true));
         return bundle;
+    }
+
+    static synchronized Bundle hostConfig(Context context) {
+        var config = read(context);
+        // An older host can still be loaded in system_server until the device restarts.
+        config.remove(ENABLED);
+        config.remove(AUTOSTART_ENABLED);
+        return config;
     }
 
     public record WakeLockRule(int delaySeconds, int budgetSeconds, int periodSeconds) implements BackgroundWakeBudget.Rule {
@@ -167,9 +207,109 @@ public final class BackgroundStore {
         change(context, pkg, row -> row.put("mode", mode.name()));
     }
 
-    public static synchronized void autostart(Context context, String pkg, boolean enabled) {
-        // This controls admission only; enabling it never schedules a process start.
+    static synchronized void autostart(Context context, String pkg, boolean enabled) {
         change(context, pkg, row -> row.put(AUTOSTART, enabled));
+    }
+
+    public record StartupView(StartupControl.Arbitration status, Set<String> allowed, String inputMethod) {
+        public static StartupView unconfirmed() {
+            return new StartupView(StartupControl.Arbitration.UNKNOWN, Set.of(), null);
+        }
+
+        public boolean effectivelyAllowed(String pkg) { return pkg.equals(inputMethod) || allowed.contains(pkg); }
+    }
+
+    static StartupView startupView(Context context) {
+        var snapshot = context.getContentResolver().call(URI, STARTUP_STATUS, null, null);
+        if (snapshot == null) throw new IllegalStateException("startup status unavailable");
+        var status = StartupControl.Arbitration.valueOf(snapshot.getString("status", "UNKNOWN"));
+        ArrayList<String> allowed = snapshot.getStringArrayList("allowed");
+        return new StartupView(status, status == StartupControl.Arbitration.THANOX || allowed == null ? Set.of() : Set.copyOf(allowed),
+                status == StartupControl.Arbitration.AVAILABLE ? snapshot.getString(STARTUP_INPUT_METHOD) : null);
+    }
+
+    static void setAutostart(Context context, String pkg, boolean enabled) {
+        var extras = new Bundle();
+        extras.putBoolean("enabled", enabled);
+        context.getContentResolver().call(URI, SET_AUTOSTART, pkg, extras);
+    }
+
+    private static int bootCount(Context context) {
+        try {
+            int boot = Global.getInt(context.getContentResolver(), Global.BOOT_COUNT, -1);
+            if (boot >= 0) lastBootCount = boot;
+        } catch (RuntimeException unavailable) { /* Keep the known count on a transient read failure. */ }
+        return lastBootCount;
+    }
+
+    static synchronized boolean thanoxActive(Context context) {
+        int boot = bootCount(context);
+        return thanoxWithoutBootCount || boot >= 0 && prefs(context).getInt(THANOX_BOOT, -1) == boot;
+    }
+
+    static synchronized boolean startupWriteBlocked(Context context) {
+        return retryThanoxWrite || thanoxActive(context);
+    }
+
+    static synchronized boolean saveThanox(Context context, boolean active, boolean reset) {
+        var prefs = prefs(context);
+        int boot = bootCount(context);
+        int savedBoot = prefs.getInt(THANOX_BOOT, -1);
+        boolean wasActive = thanoxWithoutBootCount || boot >= 0 && savedBoot == boot;
+        thanoxWithoutBootCount = active && boot < 0;
+        if (!active && !wasActive && !reset && !retryThanoxWrite) return true;
+
+        String previous = prefs.getString(RULES, null);
+        String closed = closedAutostartRules(previous);
+        boolean rulesChanged = !Objects.equals(previous, closed);
+        int nextBoot = active ? boot : -1;
+        if (savedBoot != nextBoot || rulesChanged || retryThanoxWrite) {
+            // Keep a same-boot provider restart from accepting an enable during the conflict.
+            var edit = prefs.edit();
+            if (nextBoot < 0) edit.remove(THANOX_BOOT); else edit.putInt(THANOX_BOOT, nextBoot);
+            if (rulesChanged) edit.putString(RULES, closed);
+            retryThanoxWrite = !edit.commit();
+            if (rulesChanged) context.getContentResolver().notifyChange(URI, null);
+        }
+        return !retryThanoxWrite;
+    }
+
+    public static synchronized String rulesForRestore(Context context, String rules) {
+        return startupWriteBlocked(context) ? closedAutostartRules(rules) : rules;
+    }
+
+    private static String closedAutostartRules(String serialized) {
+        if (serialized == null) return null;
+        try {
+            var rules = new JSONObject(serialized);
+            boolean changed = false;
+            for (var keys = rules.keys(); keys.hasNext();) {
+                var rule = rules.optJSONObject(keys.next());
+                if (rule != null && Boolean.TRUE.equals(rule.opt(AUTOSTART))) {
+                    rule.put(AUTOSTART, false);
+                    changed = true;
+                }
+            }
+            return changed ? rules.toString() : serialized;
+        } catch (JSONException malformed) {
+            return serialized; // Malformed rules have no effective startup switches.
+        }
+    }
+
+    public static StartupControl.Settings startupSettings(Context context) { return startupSettings(read(context)); }
+
+    static StartupControl.Settings startupSettings(Bundle configuration) {
+        if (configuration == null) return new StartupControl.Settings(false, Set.of());
+        final JSONObject rules;
+        try { rules = new JSONObject(configuration.getString(RULES, "{}")); }
+        catch (JSONException malformed) { return new StartupControl.Settings(false, Set.of()); }
+        Set<String> allowed = new TreeSet<>();
+        for (Iterator<String> iterator = rules.keys(); iterator.hasNext();) {
+            String pkg = iterator.next();
+            JSONObject rule = rules.optJSONObject(pkg);
+            if (rule != null && Boolean.TRUE.equals(rule.opt(AUTOSTART))) allowed.add(pkg);
+        }
+        return new StartupControl.Settings(true, allowed);
     }
 
     public static synchronized void protectPlayback(Context context, String pkg, boolean enabled) {

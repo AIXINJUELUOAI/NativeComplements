@@ -1,23 +1,9 @@
 package dev.local.sunwindowdemo
 
 import android.Manifest
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageInfo
 import android.os.Bundle
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
-import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
-import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
-import dev.local.sunwindowdemo.features.background.BackgroundPolicy
-import dev.local.sunwindowdemo.features.background.BackgroundStore
 import dev.local.sunwindowdemo.features.smsblocking.SmsBlockingScreen
 import dev.local.sunwindowdemo.features.smsblocking.SmsBlockingStore
 import org.junit.Assert.assertFalse
@@ -33,25 +19,6 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], qualifiers = "zh-rCN-w412dp-h915dp-420dpi")
 class ExplanatoryCopyTest {
     @get:Rule val compose = createRobolectricComposeRule()
-
-    @Test fun backgroundAdvancedKeepsProcessControlsWithoutAdviceCopy() {
-        val context = compose.activity
-        val pkg = "com.ss.android.ugc.aweme"
-        Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
-            packageName = pkg
-            applicationInfo = ApplicationInfo().apply { packageName = pkg; processName = pkg; uid = 12005 }
-        })
-        BackgroundStore.prefs(context).edit().clear().commit()
-        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.DENY)
-        BackgroundStore.protectPlayback(context, pkg, true)
-        compose.setContent { ComplementsTheme(dynamic = false) { BackgroundAdvancedScreen(pkg) } }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("进程操作").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("后台播放保护").assertIsOn()
-        compose.onNodeWithText("冻结").assertExists()
-        listOf("严格", "后台运行", "低内存时裁切", "主进程当前设为冻结", "开启后，抖音", "约 5 秒").forEach {
-            compose.onNodeWithText(it, substring = true).assertDoesNotExist()
-        }
-    }
 
     @Test fun smsKeepsPermissionSimStateCountsAndRejectAllConfirmation() {
         val context = compose.activity

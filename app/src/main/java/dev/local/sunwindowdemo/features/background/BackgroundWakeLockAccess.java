@@ -6,6 +6,7 @@ import android.media.AudioManager;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.WorkSource;
+import android.util.SparseBooleanArray;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -29,8 +30,10 @@ final class BackgroundWakeLockAccess {
     private final Field pkg;
     private final Field workSource;
     private final Field disabled;
-    private final Method updateDisabled;
-    private final ThreadLocal<Object> restrict = new ThreadLocal<>();
+    private final Field forceSuspend, disableAll, disabledGroups;
+    private final Method updateDisabled, powerGroup, frozen;
+    private record Override(Object lock, boolean disabled) {}
+    private final ThreadLocal<Override> policy = new ThreadLocal<>();
     // Budget and lock state are accessed under the native power service lock.
     private final Map<Integer, BackgroundWakeBudget> budgets = new HashMap<>();
     private final Set<Object> limited = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -51,7 +54,12 @@ final class BackgroundWakeLockAccess {
         pkg = field(wakeLock, "mPackageName", String.class);
         workSource = field(wakeLock, "mWorkSource", WorkSource.class);
         disabled = field(wakeLock, "mDisabled", boolean.class);
+        forceSuspend = field(power, "mForceSuspendActive", boolean.class);
+        disableAll = field(power, "mGlobalForceDisableWakelocks", boolean.class);
+        disabledGroups = field(power, "mGroupsToForceDisableWakelocks", SparseBooleanArray.class);
         updateDisabled = method(power, "updateWakeLockDisabledStatesLocked", void.class);
+        powerGroup = method(wakeLock, "getPowerGroupId", Integer.class);
+        frozen = method(wakeLock, "isFrozenLocked", boolean.class);
     }
 
     static BackgroundWakeLockAccess install(Hooks module, ClassLoader loader, BackgroundHost host)
@@ -69,8 +77,11 @@ final class BackgroundWakeLockAccess {
         if (!module.deoptimize(decide)) throw new IllegalStateException("wake lock decision deoptimization unavailable");
         var handles = new ArrayList<Hooks.HookHandle>();
         try {
-            handles.add(hook(module, setDisabled, chain -> access.restrict.get() == chain.getThisObject()
-                ? chain.proceed(new Object[]{true}) : chain.proceed()));
+            handles.add(hook(module, setDisabled, chain -> {
+                var current = access.policy.get();
+                return current != null && current.lock == chain.getThisObject()
+                        ? chain.proceed(new Object[]{current.disabled}) : chain.proceed();
+            }));
             handles.add(hook(module, decide, chain -> access.decide(chain)));
             handles.add(hook(module, update, chain -> {
                 Object result = chain.proceed();
@@ -122,9 +133,29 @@ final class BackgroundWakeLockAccess {
         host.worker.post(refresh);
     }
 
+    void startupChanged() {
+        // Reevaluate already acquired locks after grant or withdrawal, even without budget rules.
+        var power = service;
+        if (power == null) return;
+        try {
+            synchronized (powerLock.get(power)) { updateDisabled.invoke(power); }
+        } catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("STARTUP_WAKE_LOCK", failure); }
+        requestRefresh();
+    }
+
     private Object decide(Hooks.Chain chain) throws Throwable {
-        if (chain.getThisObject() != service || (!host.wakeLocksConfigured() && limited.isEmpty())) return chain.proceed();
+        if (chain.getThisObject() != service) return chain.proceed();
         Object lock = chain.getArg(0);
+        if ((flags.getInt(lock) & WAKE_LOCK_LEVEL_MASK) == PowerManager.PARTIAL_WAKE_LOCK
+                && workSource.get(lock) == null && host.protects(owner.getInt(lock), (String) pkg.get(lock))) {
+            limited.remove(lock);
+            var group = (Integer) powerGroup.invoke(lock);
+            if (!forceSuspend.getBoolean(service) && !disableAll.getBoolean(service)
+                    && (group == null || !((SparseBooleanArray) disabledGroups.get(service)).get(group))
+                    && !(Boolean) frozen.invoke(lock)) return withDecision(chain, lock, false);
+            return chain.proceed();
+        }
+        if (!host.wakeLocksConfigured() && limited.isEmpty()) return chain.proceed();
         long now = SystemClock.elapsedRealtime();
         var budget = lockBudget(lock, now);
         if (budget == null || !budget.exhausted(now)) {
@@ -132,10 +163,14 @@ final class BackgroundWakeLockAccess {
             return chain.proceed();
         }
         limited.add(lock);
-        Object previous = restrict.get();
-        restrict.set(lock);
+        return withDecision(chain, lock, true);
+    }
+
+    private Object withDecision(Hooks.Chain chain, Object lock, boolean disabled) throws Throwable {
+        var previous = policy.get();
+        policy.set(new Override(lock, disabled));
         try { return chain.proceed(); }
-        finally { if (previous == null) restrict.remove(); else restrict.set(previous); }
+        finally { if (previous == null) policy.remove(); else policy.set(previous); }
     }
 
     private BackgroundWakeBudget lockBudget(Object lock, long now) throws IllegalAccessException {

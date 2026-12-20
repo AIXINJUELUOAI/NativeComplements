@@ -1,0 +1,304 @@
+package dev.local.sunwindowdemo.features.background;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.os.Binder;
+import android.os.Message;
+import android.os.Process;
+import dev.local.sunwindowdemo.core.LauncherTargets;
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.WeakHashMap;
+import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
+
+/** Correlates native task removal without changing launcher IPC. */
+final class StartupLifecycleAccess {
+    private final BackgroundHost host;
+    private final Method forceStop, baseIntent, isCallerRecents, rawTasks;
+    private final Field supervisorService, wmLock, amLock, taskUser, taskUid, taskId, realActivity;
+    private volatile Field amInternal;
+    private static final ThreadLocal<Removal> removal = new ThreadLocal<>();
+    private final ThreadLocal<RemovedCard> removingCard = new ThreadLocal<>();
+    private final ThreadLocal<ServiceCleanup> taskCleanup = new ThreadLocal<>();
+    private final Map<Intent, ServiceCleanup> queuedCleanup = Collections.synchronizedMap(new WeakHashMap<>());
+    private record Removal(int taskId, String reason, ArrayList<StartupControl.Dismissal> confirmed) {}
+    private record RemovedCard(Removal request, Object task, StartupControl.Identity app) {}
+    private record ServiceCleanup(Object am, ComponentName component, StartupControl.Identity app) {}
+
+    static boolean removingFromRecents() { return removal.get() != null; }
+
+    private StartupLifecycleAccess(ClassLoader loader, BackgroundHost host) throws ReflectiveOperationException {
+        this.host = host;
+        var atm = target(loader, "wm.ActivityTaskManagerService");
+        var supervisor = target(loader, "wm.ActivityTaskSupervisor");
+        var task = target(loader, "wm.Task");
+        var am = target(loader, "am.ActivityManagerService");
+        supervisorService = field(supervisor, "mService", atm);
+        wmLock = field(atm, "mGlobalLock", target(loader, "wm.WindowManagerGlobalLock"));
+        amLock = field(am, "mGlobalLock", target(loader, "am.ActivityManagerGlobalLock"));
+        taskUser = field(task, "mUserId", int.class);
+        taskUid = field(task, "effectiveUid", int.class);
+        taskId = field(task, "mTaskId", int.class);
+        realActivity = field(task, "realActivity", ComponentName.class);
+        baseIntent = method(task, "getBaseIntent", Intent.class);
+        var recent = target(loader, "wm.RecentTasks");
+        rawTasks = method(recent, "getRawTasks", ArrayList.class);
+        isCallerRecents = method(atm, "isCallerRecents", boolean.class, int.class);
+        forceStop = method(am, "forceStopPackage", void.class, String.class, int.class, int.class, String.class);
+    }
+
+    static void install(Hooks module, ClassLoader loader, BackgroundHost host)
+            throws ReflectiveOperationException {
+        var access = new StartupLifecycleAccess(loader, host);
+        var atm = target(loader, "wm.ActivityTaskManagerService");
+        var supervisor = target(loader, "wm.ActivityTaskSupervisor");
+        var task = target(loader, "wm.Task");
+        var remove = method(atm, "removeTask", boolean.class, int.class);
+        var removeById = method(atm, "removeTask", boolean.class, int.class, String.class);
+        var removeResolved = method(atm, "removeTask", void.class, task, String.class);
+        var clear = method(atm, "removeAllVisibleRecentTasks", void.class);
+        var supervisorRemove = method(supervisor, "removeTask", void.class, task, boolean.class, boolean.class,
+                String.class, int.class, int.class, String.class);
+        var removalCleanup = method(supervisor, "cleanUpRemovedTask", void.class, task, boolean.class, boolean.class);
+        var recent = access.rawTasks.getDeclaringClass();
+        var onRecentAdded = method(recent, "notifyTaskAdded", void.class, task);
+        var onRecentListRemoved = method(recent, "notifyTaskRemoved", void.class, task, boolean.class, boolean.class, task);
+        var restore = method(recent, "restoreRecentTasksLocked", void.class, int.class,
+                android.util.SparseBooleanArray.class, target(loader, "wm.TaskPersister$RecentTaskFiles"));
+        var reset = method(recent, "onSystemReadyLocked", void.class);
+        var setIntent = method(task, "setIntent", void.class, Intent.class, ActivityInfo.class);
+        for (Method caller : new Method[]{remove, removeById, clear, supervisorRemove, removalCleanup,
+                method(recent, "removeAllVisibleTasks", void.class, int.class),
+                method(recent, "trimInactiveRecentTasks", void.class), method(recent, "removeForAddTask", int.class, task),
+                method(recent, "remove", void.class, task), method(recent, "add", void.class, task),
+                method(task, "setIntent", void.class, target(loader, "wm.ActivityRecord"), Intent.class, ActivityInfo.class)}) {
+            if (!module.deoptimize(caller)) throw new IllegalStateException("task cleanup caller: " + caller.getName());
+        }
+        // A release can inline this overload. The resolved four-argument notification is the event.
+        try {
+            if (!module.deoptimize(method(recent, "notifyTaskRemoved", void.class, task, boolean.class, boolean.class))) {
+                throw new IllegalStateException("recents notification dispatch");
+            }
+        } catch (NoSuchMethodException inlined) { /* The native callers above still reach the event. */ }
+        try (var group = module.group()) {
+            hook(group, remove, chain -> {
+                int id = (Integer) chain.getArg(0);
+                return id >= 0 ? access.remove(chain, id) : chain.proceed();
+            });
+            hook(group, clear, chain -> access.remove(chain, -1));
+            hook(group, removeResolved, access::removeResolvedTask);
+            hook(group, onRecentAdded, chain -> {
+                Object card = chain.getArg(0);
+                if (access.taskUser.getInt(card) == 0) {
+                    host.startup.control.cardAdded(access.taskId.getInt(card), access.taskUid.getInt(card));
+                }
+                return chain.proceed();
+            });
+            hook(group, onRecentListRemoved, access::cardRemoved);
+            hook(group, restore, chain -> {
+                Object result = chain.proceed();
+                if ((Integer) chain.getArg(0) == 0) access.restoreCards(chain.getThisObject());
+                return result;
+            });
+            hook(group, reset, chain -> {
+                Object result = chain.proceed();
+                host.startup.control.restoreCards(Map.of());
+                return result;
+            });
+            hook(group, setIntent, chain -> {
+                Object result = chain.proceed();
+                Object card = chain.getThisObject();
+                if (access.taskUser.getInt(card) == 0) {
+                    host.startup.control.cardOwnerChanged(access.taskId.getInt(card), access.taskUid.getInt(card));
+                }
+                return result;
+            });
+            hook(group, removalCleanup, access::cleanTask);
+            group.commit();
+        }
+        try { access.installServiceCleanup(module, loader, atm); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            host.unavailable("STARTUP_RECENTS_SERVICES", failure);
+        }
+    }
+
+    private void installServiceCleanup(Hooks module, ClassLoader loader, Class<?> atm) throws ReflectiveOperationException {
+        var local = field(atm, "mAmInternal", type(loader, "android.app.ActivityManagerInternal"));
+        var serviceCleanup = method(target(loader, "am.ActiveServices"), "cleanUpServices",
+                void.class, int.class, ComponentName.class, Intent.class);
+        var dispatch = method(target(loader, "am.ActivityManagerService$LocalService"), "cleanUpServices",
+                void.class, int.class, ComponentName.class, Intent.class);
+        var message = method(type(loader, "com.android.internal.util.function.pooled.PooledLambda"), "obtainMessage",
+                Message.class, type(loader, "com.android.internal.util.function.QuadConsumer"),
+                Object.class, Object.class, Object.class, Object.class);
+        if (!module.deoptimize(dispatch)) throw new IllegalStateException("recents service cleanup dispatch");
+        try (var group = module.group()) {
+            hook(group, message, this::rememberServiceCleanup);
+            hook(group, serviceCleanup, this::cleanServices);
+            group.commit();
+        }
+        amInternal = local;
+    }
+
+    private Object remove(Hooks.Chain chain, int taskId) throws Throwable {
+        Context context = host.context();
+        int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
+        if (!host.startupLive() || context == null || pid <= 1 || pid == Process.myPid()
+                || Thread.holdsLock(wmLock.get(chain.getThisObject()))
+                || !Boolean.TRUE.equals(isCallerRecents.invoke(chain.getThisObject(), uid))) return chain.proceed();
+        // HOME may have resolved differently at boot. Check the actual caller and current HOME
+        // before the native call takes WM's lock, using the system's own package visibility.
+        long identity = Binder.clearCallingIdentity();
+        boolean verified;
+        try { verified = LauncherTargets.isLauncherUid(context, uid); }
+        finally { Binder.restoreCallingIdentity(identity); }
+        if (!verified) return chain.proceed();
+        var current = new Removal(taskId, "remove-by-pid#" + pid, new ArrayList<>());
+        Removal previous = removal.get();
+        try {
+            Object result;
+            removal.set(current);
+            try { result = chain.proceed(); }
+            finally { if (previous == null) removal.remove(); else removal.set(previous); }
+            // The native operation has released WM. Never take the AM lock from a recents callback.
+            if (taskId < 0 || Boolean.TRUE.equals(result)) {
+                for (var pending : current.confirmed) terminate(context, pending);
+            }
+            return result;
+        } finally {
+            for (var pending : current.confirmed) host.startup.control.discardDismissal(pending);
+        }
+    }
+
+    private Object removeResolvedTask(Hooks.Chain chain) throws Throwable {
+        Removal request = removal.get();
+        Object task = chain.getArg(0);
+        if (request == null || request.taskId < 0 || request.taskId != taskId.getInt(task)
+                || !request.reason.equals(chain.getArg(1))
+                || !Thread.holdsLock(wmLock.get(chain.getThisObject()))) return chain.proceed();
+        // Capture ownership before Android finishes activities or detaches the task.
+        return withRemovedCard(chain, trackedCard(request, task, request.taskId));
+    }
+
+    private void restoreCards(Object recents) throws ReflectiveOperationException {
+        var owners = new HashMap<Integer, Integer>();
+        for (Object task : (ArrayList<?>) rawTasks.invoke(recents)) {
+            if (taskUser.getInt(task) == 0) owners.put(taskId.getInt(task), taskUid.getInt(task));
+        }
+        host.startup.control.restoreCards(owners);
+    }
+
+    private Object cardRemoved(Hooks.Chain chain) throws Throwable {
+        Object task = chain.getArg(0);
+        if (taskUser.getInt(task) != 0) return chain.proceed();
+        int id = taskId.getInt(task);
+        Removal request = removal.get();
+        boolean trimmed = (Boolean) chain.getArg(1), kill = (Boolean) chain.getArg(2);
+        boolean clearCard = request != null && request.taskId < 0 && trimmed && kill && chain.getArg(3) == null;
+        RemovedCard card = clearCard ? trackedCard(request, task, id) : removingCard.get();
+        boolean userRemoved = clearCard || card != null && card.request == request && card.task == task
+                && request.taskId == id && !trimmed && !kill && chain.getArg(3) == null;
+        // The list has already removed the entry. Native callbacks can recursively remove the
+        // same Task while detaching it; let the outer event consume the entry first.
+        var pending = host.startup.control.cardRemoved(id, userRemoved && card != null ? card.app : null);
+        if (pending != null) request.confirmed.add(pending);
+        return clearCard ? withRemovedCard(chain, card) : chain.proceed();
+    }
+
+    private RemovedCard trackedCard(Removal request, Object task, int id) throws ReflectiveOperationException {
+        var app = taskOwner(task);
+        return app != null && host.startup.control.hasCard(id, app.uid()) ? new RemovedCard(request, task, app) : null;
+    }
+
+    private Object withRemovedCard(Hooks.Chain chain, RemovedCard card) throws Throwable {
+        var previous = removingCard.get();
+        removingCard.set(card);
+        try { return chain.proceed(); }
+        finally { if (previous == null) removingCard.remove(); else removingCard.set(previous); }
+    }
+
+    private Object cleanTask(Hooks.Chain chain) throws Throwable {
+        if (!host.startupLive()) return chain.proceed();
+        Object task = chain.getArg(0);
+        Object atm = supervisorService.get(chain.getThisObject());
+        if (!Thread.holdsLock(wmLock.get(atm))) return chain.proceed();
+        var card = removingCard.get();
+        boolean kill = (Boolean) chain.getArg(1), removeFromRecents = (Boolean) chain.getArg(2);
+        boolean userRemoved = card != null && card.request == removal.get() && card.task == task
+                && kill && (card.request.taskId >= 0) == removeFromRecents;
+        var app = userRemoved ? card.app : taskOwner(task);
+        if (app == null) return chain.proceed();
+        StartupControl.TaskRemoval decision = host.startup.control.removal(app, userRemoved);
+        if (decision == StartupControl.TaskRemoval.NATIVE) return chain.proceed();
+        var args = new Object[]{task, false, removeFromRecents};
+        if (decision == StartupControl.TaskRemoval.STOP_PACKAGE) return chain.proceed(args);
+        var local = amInternal;
+        var base = (Intent) baseIntent.invoke(task);
+        if (local == null || base == null || base.getComponent() == null || !app.pkg().equals(base.getComponent().getPackageName()))
+            return chain.proceed(args);
+        var previous = taskCleanup.get();
+        taskCleanup.set(new ServiceCleanup(local.get(atm), base.getComponent(), app));
+        try { return chain.proceed(args); }
+        finally { if (previous == null) taskCleanup.remove(); else taskCleanup.set(previous); }
+    }
+
+    private StartupControl.Identity taskOwner(Object task) throws ReflectiveOperationException {
+        if (taskUser.getInt(task) != 0) return null;
+        var actual = (ComponentName) realActivity.get(task);
+        var base = (Intent) baseIntent.invoke(task);
+        var component = base == null ? null : base.getComponent();
+        if (component == null || actual == null || !component.getPackageName().equals(actual.getPackageName()))
+            return null;
+        return host.startup.control.identity(taskUid.getInt(task), component.getPackageName());
+    }
+
+    private void terminate(Context context, StartupControl.Dismissal pending) {
+        var app = pending.app();
+        var manager = host.manager();
+        if (manager == null || !host.startupLive()) return;
+        long caller = Binder.clearCallingIdentity();
+        try {
+            var info = context.getPackageManager().getPackageInfo(app.pkg(), PackageManager.MATCH_DIRECT_BOOT_AWARE
+                    | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+            if (!BackgroundStore.startupEligible(info) || app.uid() != info.applicationInfo.uid
+                    || app.installed() != info.firstInstallTime) return;
+            synchronized (amLock.get(manager)) {
+                StartupExecution.stopAfterRemoval(host.startup.control, pending, target -> {
+                    StartupStopAccess.dismiss(target, forceStop, manager);
+                });
+            }
+        } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException error) {
+            host.unavailable("STARTUP_RECENTS_STOP", error);
+        } finally {
+            Binder.restoreCallingIdentity(caller);
+        }
+    }
+
+    private Object rememberServiceCleanup(Hooks.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        ServiceCleanup token = taskCleanup.get();
+        if (token != null && token.am == chain.getArg(1) && Integer.valueOf(0).equals(chain.getArg(2))
+                && token.component.equals(chain.getArg(3)) && chain.getArg(4) instanceof Intent copy
+                && token.component.equals(copy.getComponent())) {
+            // Android passes this exact copy to ActivityManagerInternal.cleanUpServices on its handler.
+            queuedCleanup.put(copy, token);
+        }
+        return result;
+    }
+
+    private Object cleanServices(Hooks.Chain chain) throws Throwable {
+        var token = queuedCleanup.remove(chain.getArg(2));
+        if (token != null && !StartupStopAccess.stopping() && (Integer) chain.getArg(0) == 0
+                && token.component.equals(chain.getArg(1)) && host.startup.control.retain(token.app, null)) return null;
+        return chain.proceed();
+    }
+
+}

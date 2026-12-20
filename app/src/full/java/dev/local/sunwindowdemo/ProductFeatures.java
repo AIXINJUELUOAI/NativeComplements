@@ -35,7 +35,8 @@ public final class ProductFeatures {
         isolated("CompanionEvents",note,()->CompanionEvents.installUndimSuggestion(module,loader,note));
         isolated("EdgeInputFilter",note,()->dev.local.sunwindowdemo.features.edgetouch.EdgeInputFilter.install(module,loader,note));
         isolated("MotionAccess",note,()->dev.local.sunwindowdemo.features.motion.MotionAccess.install(module,loader,note));
-        isolated("BackgroundHost",note,()->dev.local.sunwindowdemo.features.background.BackgroundHost.install(module,loader,note));
+        isolated("BackgroundHost",note,()->dev.local.sunwindowdemo.features.background.BackgroundHost.install(module,loader,note,
+                new dev.local.sunwindowdemo.features.background.StartupControl()));
         isolated("FloatingCallRefresh",note,()->dev.local.sunwindowdemo.features.callrefresh.FloatingCallRefresh.install(module,loader,note));
         isolated("AppVolumeHost",note,()->AppVolumeHost.install(module,loader,note,
             ()->WindowAudioGain.install(module,loader,note)));

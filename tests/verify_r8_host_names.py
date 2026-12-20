@@ -6,9 +6,19 @@ import verify_signal_target as dex
 
 PREFIX = "Ldev/local/sunwindowdemo/"
 REQUIRED = {
-    (PREFIX + "features/background/BackgroundBindAccess;", "installAccountPolicy"): {
+    (PREFIX + "features/background/StartupAccountAccess;", "install"): {
         "addAccount", "addAccountAsUser", "startAddAccountSession",
-        "getAuthToken", "hasFeatures", "getAccountsByFeatures", "mExpectActivityLaunch", "bindServiceAsUser"},
+        "getAuthToken", "hasFeatures", "getAccountsByFeatures", "getAccountByTypeAndFeatures",
+        "confirmCredentialsAsUser", "updateCredentials", "startUpdateCredentialsSession",
+        "finishSessionAsUser", "editProperties", "removeAccountAsUser", "bindToAuthenticator",
+        "getServiceInfo", "mAuthenticatorCache", "mAccounts", "mExpectActivityLaunch", "componentInfo"},
+    (PREFIX + "features/background/BackgroundProviderAccess;", "installAdmission"): {
+        "getContentProviderImpl", "checkAssociationAndPermissionLocked", "isUserRunning"},
+    (PREFIX + "features/background/BackgroundBindAccess;", "installCompanionScope"): {
+        "companion.devicepresence.CompanionServiceConnector", "com.android.internal.infra.ServiceConnector$Impl",
+        "enqueueJobThread", "bindService", "mUserId", "getComponentName", "isPrimary"},
+    (PREFIX + "features/background/BackgroundBindAccess;", "installPendingServiceScope"): {
+        "am.PendingIntentRecord", "am.PendingIntentRecord$Key", "key", "type", "uid", "getPackageName", "sendInner"},
     (PREFIX + "features/navbar/NavbarImeHost;", "<init>"): {
         "mContext", "mCurrentImeUserId", "mUserId", "mBindingController", "getCurDisplayId",
         "getInputMethodNavButtonFlagsLocked", "sendOnNavButtonFlagsChangedLocked",

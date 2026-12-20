@@ -2,9 +2,10 @@ package dev.local.sunwindowdemo.features.background.recovery;
 
 import android.content.pm.ApplicationInfo;
 import dev.local.sunwindowdemo.features.background.BackgroundHost;
-import dev.local.sunwindowdemo.features.background.BackgroundPolicy;
+import dev.local.sunwindowdemo.features.background.StartupControl;
 import java.lang.reflect.*;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -27,13 +28,14 @@ public class ProviderRecoveryTest {
         f.setAccessible(true); f.set(object, value);
     }
     @Before public void setup() throws Exception {
-        var constructor = BackgroundHost.class.getDeclaredConstructor(Consumer.class);
+        var constructor = BackgroundHost.class.getDeclaredConstructor(Consumer.class, StartupControl.class);
         constructor.setAccessible(true);
-        host = constructor.newInstance((Consumer<String>) s -> {});
-        Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
-        var state = snapshot.getDeclaredConstructors()[0]; state.setAccessible(true);
-        put(host, "state", state.newInstance(new BackgroundPolicy.Settings(true, false, Map.of()),
-            Map.of(10123, "example.provider"), Map.of()));
+        var control = new StartupControl();
+        host = constructor.newInstance((Consumer<String>) s -> {}, control);
+        control.configure(new StartupControl.Settings(true, Set.of("example.provider")),
+                Map.of(10123, new StartupControl.Identity("example.provider", 10123, 10)), true);
+        control.arbitration(StartupControl.Arbitration.AVAILABLE);
+        control.restoreStops(Set.of(), true);
         am = new ActivityManagerService(); put(host, "manager", am);
         helper = new ContentProviderHelper(); helper.mService = am;
         connection = new ContentProviderConnection();
@@ -42,9 +44,10 @@ public class ProviderRecoveryTest {
         connection.provider.mProc = new ProcessRecord(10123, 201);
         Class<?> type = Class.forName("dev.local.sunwindowdemo.features.background.BackgroundProviderAccess");
         var init = type.getDeclaredConstructor(BackgroundHost.class, Class.class, Class.class, Class.class,
-            Class.class, Class.class, Class.class, Class.class); init.setAccessible(true);
+            Class.class, Class.class, Class.class, Class.class, Class.class); init.setAccessible(true);
         access = init.newInstance(host, ActivityManagerService.class, ProcessRecord.class, ContentProviderRecord.class,
-            ProcessCachedOptimizerRecord.class, ContentProviderConnection.class, ContentProviderHelper.class, ActivityManagerGlobalLock.class);
+            ProcessCachedOptimizerRecord.class, ContentProviderConnection.class, ContentProviderHelper.class,
+            ActivityManagerGlobalLock.class, ProcessRecord.class);
         recover = type.getDeclaredMethod("recover", Object.class, Object.class, int.class, int.class);
         recover.setAccessible(true);
     }
@@ -109,6 +112,7 @@ class ProcessCachedOptimizerRecord {
 }
 class ProcessRecord {
     ApplicationInfo info = new ApplicationInfo();
+    String processName = "example.provider";
     ProcessCachedOptimizerRecord mOptRecord = new ProcessCachedOptimizerRecord();
     int pid, uid;
     ProcessRecord(int uid, int pid) {

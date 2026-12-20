@@ -1,12 +1,12 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import android.os.Message;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.AtomicFile;
 import java.io.File;
-import java.io.FileDescriptor;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -18,41 +18,32 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 
-/** Substitute the process operation inside Android's existing freezer and Binder transaction. */
+/** Keep authorized live work runnable through Android's freezer, and recover old pause markers. */
 final class BackgroundFreezerAccess {
-    interface Eligibility { boolean shouldFreeze(Object process) throws ReflectiveOperationException; }
-    private record Target(Object optimizer, Object process, int pid, long sequence) {}
+    interface Protection { boolean keepRunnable(Object process) throws ReflectiveOperationException; }
     record Identity(long start, boolean stopped) {}
-    private record Owned(Target target, int uid, long start) {}
 
     private final BackgroundHost host;
-    private final Eligibility eligibility;
     private final Field optimizerOwner;
+    private final Field amLock;
     private final Field procLock;
-    private final Method pid;
-    private final Method sequence;
-    private final Method processUid;
     private final Method uidForPid;
     private final Method thaw;
     private final Method getFreezer;
     private final Method binder;
-    private final ThreadLocal<Target> target = new ThreadLocal<>();
-    private final ConcurrentHashMap<Integer, Owned> owned = new ConcurrentHashMap<>();
     private final Set<String> logged = ConcurrentHashMap.newKeySet();
 
-    private BackgroundFreezerAccess(ClassLoader loader, BackgroundHost host, Eligibility eligibility)
+    private BackgroundFreezerAccess(ClassLoader loader, BackgroundHost host)
             throws ReflectiveOperationException {
         this.host = host;
-        this.eligibility = eligibility;
         Class<?> am = target(loader, "am.ActivityManagerService");
         Class<?> process = target(loader, "am.ProcessRecord");
         Class<?> optimizer = target(loader, "am.CachedAppOptimizer");
         Class<?> freezer = target(loader, "am.Freezer");
         optimizerOwner = field(target(loader, "am.CachedAppOptimizer$FreezeHandler"), "this$0", optimizer);
-        procLock = field(am, "mProcLock", target(loader, "am.ActivityManagerGlobalLock"));
-        pid = method(process, "getPid", int.class);
-        sequence = method(process, "getStartSeq", long.class);
-        processUid = method(process, "getApplicationUid", int.class);
+        var lock = target(loader, "am.ActivityManagerGlobalLock");
+        amLock = field(am, "mGlobalLock", lock);
+        procLock = field(am, "mProcLock", lock);
         uidForPid = method(android.os.Process.class, "getUidForPid", int.class, int.class);
         thaw = method(optimizer, "unfreezeAppLSP", void.class, process, int.class);
         getFreezer = method(am, "getFreezer", freezer);
@@ -70,118 +61,51 @@ final class BackgroundFreezerAccess {
     }
 
     static BackgroundFreezerAccess install(Hooks module, ClassLoader loader, BackgroundHost host,
-                                           Eligibility eligibility, Eligibility blockFreeze) throws ReflectiveOperationException {
-        BackgroundFreezerAccess access = new BackgroundFreezerAccess(loader, host, eligibility);
+                                            Protection protection) throws ReflectiveOperationException {
+        BackgroundFreezerAccess access = new BackgroundFreezerAccess(loader, host);
         Class<?> process = target(loader, "am.ProcessRecord");
-        Method freeze = method(target(loader, "am.CachedAppOptimizer$FreezeHandler"), "freezeProcess", void.class, process);
-        Method apply = method(target(loader, "am.Freezer"), "setProcessFrozen", void.class, int.class, int.class, boolean.class);
-        Method cleanup = method(target(loader, "am.CachedAppOptimizer"), "onCleanupApplicationRecordLocked", void.class, process);
+        Class<?> opt = target(loader, "am.ProcessCachedOptimizerRecord");
+        var adjuster = target(loader, "am.psc.OomAdjuster");
+        var state = target(loader, "am.psc.ProcessRecordInternal");
+        var canFreeze = method(adjuster, "getFreezePolicy", boolean.class, state);
+        var handler = access.optimizerOwner.getDeclaringClass();
+        var optimizer = access.optimizerOwner.getType();
+        Method freeze = method(handler, "freezeProcess", void.class, process);
+        Method schedule = method(optimizer, "freezeAppAsyncInternalLSP", void.class, process, long.class, boolean.class);
+        // This overload directly calls the common scheduler in the device DEX.
+        // The source-only freezeAppAsyncImmediateLSP wrapper is absent there.
+        for (Method caller : new Method[]{
+                method(optimizer, "freezeAppAsyncLSP", void.class, process, long.class),
+                method(handler, "handleMessage", void.class, Message.class),
+                method(adjuster, "updateAppFreezeStateLSP", void.class, state, int.class, boolean.class, int.class, int.class)}) {
+            if (!module.deoptimize(caller)) throw new IllegalStateException("process freezer dispatch: " + caller.getName());
+        }
+        var optimizerState = field(process, "mOptRecord", opt);
+        var sticky = method(opt, "isFreezeSticky", boolean.class);
         try (var group = module.group()) {
+            hook(group, canFreeze, chain ->
+                    StartupExecution.protect(protection.keepRunnable(chain.getArg(0)), chain::proceed, false));
+            hook(group, schedule, chain -> {
+                boolean routine = !Boolean.TRUE.equals(chain.getArg(2));
+                return StartupExecution.protect(routine && protection.keepRunnable(chain.getArg(0)), chain::proceed, null);
+            });
             hook(group, freeze, chain -> {
                 Object app = chain.getArg(0);
                 Object manager = host.manager();
-                if (manager != null) {
+                if (host.startupLive() && manager != null && Thread.holdsLock(access.amLock.get(manager))) {
                     synchronized (access.procLock.get(manager)) {
-                        if (blockFreeze.shouldFreeze(app)) {
+                        if (!(Boolean) sticky.invoke(optimizerState.get(app)) && protection.keepRunnable(app)) {
                             access.thaw.invoke(access.optimizerOwner.get(chain.getThisObject()), app, 0);
                             return null;
                         }
                     }
                 }
-                if (!host.enabled() || !eligibility.shouldFreeze(app)) return chain.proceed();
-                Target previous = access.target.get();
-                access.target.set(new Target(access.optimizerOwner.get(chain.getThisObject()), app,
-                    (Integer) access.pid.invoke(app), (Long) access.sequence.invoke(app)));
-                try { return chain.proceed(); }
-                finally { if (previous == null) access.target.remove(); else access.target.set(previous); }
-            });
-            // A thaw failure must reach Android's failure handling, which keeps the frozen record for recovery.
-            group.hook(apply).propagate().intercept(access::apply);
-            hook(group, cleanup, chain -> {
-                Object result = chain.proceed();
-                Object app = chain.getArg(0);
-                for (Owned previous : access.owned.values()) {
-                    if (previous.target.process == app) host.worker.postDelayed(() -> access.retire(previous), 500);
-                }
-                return result;
+                return chain.proceed();
             });
             group.commit();
         }
-        host.freezerEvent("V2_READY");
+        host.freezerEvent("STARTUP_READY");
         return access;
-    }
-
-    private Object apply(Hooks.Chain chain) throws Throwable {
-        int pid = (Integer) chain.getArg(0), uid = (Integer) chain.getArg(1);
-        if (!(Boolean) chain.getArg(2)) return thawOwned(chain, pid);
-        Target app = target.get();
-        if (app == null || app.pid != pid || app.sequence <= 0 || !host.enabled()) return chain.proceed();
-        try {
-            if ((Long) sequence.invoke(app.process) != app.sequence || !eligibility.shouldFreeze(app.process)
-                    || (Integer) processUid.invoke(app.process) != uid) return chain.proceed();
-            Identity identity = identity(pid, uid);
-            setV2(pid, uid, true);
-            owned.put(pid, new Owned(app, uid, identity.start));
-            logOnce("V2_APPLIED");
-            return null;
-        } catch (IOException | ErrnoException | ReflectiveOperationException | RuntimeException failure) {
-            logOnce("V2_FALLBACK_API_" + failure.getClass().getSimpleName());
-            return chain.proceed();
-        }
-    }
-
-    private Object thawOwned(Hooks.Chain chain, int pid) throws Throwable {
-        Owned previous = owned.get(pid);
-        if (previous == null) return chain.proceed();
-        if (!sameProcess(previous)) {
-            forget(previous);
-            return chain.proceed();
-        }
-        try { setV2(pid, previous.uid, false); }
-        catch (IOException | ErrnoException failure) {
-            logOnce("V2_THAW_FALLBACK_API");
-            chain.proceed();
-        }
-        forget(previous);
-        logOnce("V2_THAWED");
-        return null;
-    }
-
-    private boolean sameProcess(Owned previous) throws IOException, ReflectiveOperationException {
-        try { return identity(previous.target.pid, previous.uid).start == previous.start; }
-        catch (java.nio.file.NoSuchFileException gone) { return false; }
-    }
-
-    private void forget(Owned previous) {
-        owned.remove(previous.target.pid, previous);
-    }
-
-    private void retire(Owned previous) {
-        try { if (!sameProcess(previous)) forget(previous); }
-        catch (IOException | ReflectiveOperationException failure) { logOnce("CLEANUP_" + failure.getClass().getSimpleName()); }
-    }
-
-    /** Release owned V2 freezes when a protection applies or the rule returns to native execution. */
-    void reconcile() {
-        Object manager = host.manager();
-        if (manager == null || owned.isEmpty()) return;
-        try {
-            synchronized (manager) {
-                synchronized (procLock.get(manager)) {
-                    for (Owned previous : owned.values()) {
-                        Target original = previous.target;
-                        if (!sameProcess(previous)) { forget(previous); continue; }
-                        if ((Integer) pid.invoke(original.process) != original.pid
-                                || (Long) sequence.invoke(original.process) != original.sequence) continue;
-                        if (!eligibility.shouldFreeze(original.process)) {
-                            thaw.invoke(original.optimizer, original.process, 0);
-                        }
-                    }
-                }
-            }
-        } catch (IOException | ReflectiveOperationException | RuntimeException failure) {
-            logOnce("RECONCILE_" + failure.getClass().getSimpleName());
-        }
     }
 
     /** Older preview builds could leave stopped processes on a same-boot host restart. */
@@ -194,15 +118,12 @@ final class BackgroundFreezerAccess {
             File[] files = directory.listFiles((dir, name) -> name.matches("[1-9][0-9]{0,8}-[0-9]+"));
             if (files == null) throw new IOException("signal journal entries");
             Object freezer = files.length == 0 ? null : getFreezer.invoke(host.manager());
-            boolean pending = false;
             for (File file : files) {
                 try { recoverMarker(file, freezer, boot); }
                 catch (IOException | ErrnoException | ReflectiveOperationException | RuntimeException failure) {
-                    pending = true;
                     logOnce("KILL19_RECOVERY_" + failure.getClass().getSimpleName());
                 }
             }
-            if (pending) host.worker.postDelayed(() -> recoverLegacySignals(root), 5000);
         } catch (IOException | ReflectiveOperationException | RuntimeException failure) {
             logOnce("KILL19_JOURNAL_" + failure.getClass().getSimpleName());
         }
@@ -242,24 +163,6 @@ final class BackgroundFreezerAccess {
         try {
             return new Identity(Long.parseLong(fields[19]), "T".equals(fields[0]) || "t".equals(fields[0]));
         } catch (NumberFormatException invalid) { throw new IOException("invalid process start time", invalid); }
-    }
-
-    private static void setV2(int pid, int uid, boolean freeze) throws IOException, ErrnoException {
-        String group = "/uid_" + uid + "/pid_" + pid;
-        Path proc = Path.of("/proc", Integer.toString(pid), "cgroup");
-        var membership = Files.readAllLines(proc);
-        if (membership.contains("0::/apps" + group)) group = "/apps" + group;
-        else if (!membership.contains("0::" + group)) throw new IOException("per-process cgroup missing");
-        Path directory = Path.of("/sys/fs/cgroup" + group);
-        if (!Files.readString(directory.resolve("cgroup.procs")).trim().equals(Integer.toString(pid))) {
-            throw new IOException("cgroup membership is not exclusive");
-        }
-        FileDescriptor descriptor = Os.open(directory.resolve("cgroup.freeze").toString(),
-            OsConstants.O_WRONLY | OsConstants.O_CLOEXEC | OsConstants.O_NOFOLLOW, 0);
-        try {
-            byte[] payload = {(byte) (freeze ? '1' : '0')};
-            if (Os.write(descriptor, payload, 0, payload.length) != payload.length) throw new IOException("cgroup write incomplete");
-        } finally { Os.close(descriptor); }
     }
 
     private void logOnce(String key) { if (logged.add(key)) host.freezerEvent(key); }

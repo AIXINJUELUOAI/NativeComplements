@@ -8,12 +8,14 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,14 +40,17 @@ fun AppListPicker(
     apps: List<LaunchableApp>, title: String?, bottomInset: Dp,
     emptyText: String = "暂无可显示的应用", modifier: Modifier = Modifier,
     loaded: Boolean = true, header: @Composable () -> Unit = {}, footer: @Composable () -> Unit = {},
+    groups: Map<String, List<LaunchableApp>>? = null,
     row: @Composable (LaunchableApp) -> Unit,
 ) {
     val query = LocalAppQuery.current.trim()
     val state = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var scrollJob by remember { mutableStateOf<Job?>(null) }
-    val sections by produceState<Map<String, String>?>(null, apps) {
-        value = withContext(Dispatchers.Default) { apps.associate { it.packageName to AppCatalog.sectionForLabel(it.label) } }
+    val sections by produceState<Map<String, String>?>(null, apps, groups) {
+        value = if (groups != null) null else withContext(Dispatchers.Default) {
+            apps.associate { it.packageName to AppCatalog.sectionForLabel(it.label) }
+        }
     }
     val indexed = remember(apps, query, sections) {
         if (sections == null) emptyMap() else apps.indices.filter { query.isBlank() || apps[it].label.contains(query, true) || apps[it].packageName.contains(query, true) }
@@ -56,6 +61,9 @@ fun AppListPicker(
         indexed.mapValues { (_, indices) -> offset.also { offset += 1 + indices.size } }
     }
     val firstSection = targets.values.minOrNull()
+    val visibleGroups = remember(groups, query) {
+        groups?.mapValues { (_, members) -> members.filter { query.isBlank() || it.label.contains(query, true) || it.packageName.contains(query, true) } }
+    }
     var railDragging by remember { mutableStateOf(false) }
     val wanted by remember(firstSection) {
         derivedStateOf { indexRailVisible(state.firstVisibleItemIndex, firstSection, state.isScrollInProgress, railDragging) }
@@ -80,10 +88,20 @@ fun AppListPicker(
                     header()
                     if (title != null) GroupTitle(title.ifBlank { "应用列表" })
                     if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (loaded && indexed.isEmpty()) Hint(if (query.isEmpty()) emptyText else "没有匹配的应用")
+                    val empty = visibleGroups?.values?.all { it.isEmpty() } ?: indexed.isEmpty()
+                    if (loaded && empty) Hint(if (query.isEmpty()) emptyText else "没有匹配的应用")
                 }
             }
-            indexed.forEach { (section, indices) ->
+            if (visibleGroups != null) visibleGroups.forEach { (title, members) ->
+                if (members.isNotEmpty()) {
+                    item(key = "group:$title") { GroupTitle(title.format(members.size)) }
+                    itemsIndexed(members, key = { _, app -> "app:${app.packageName}" }) { index, app ->
+                        val top = if (index == 0) 20.dp else 4.dp
+                        val bottom = if (index == members.lastIndex) 20.dp else 4.dp
+                        Box(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom))) { row(app) }
+                    }
+                }
+            } else indexed.forEach { (section, indices) ->
                 item(key = "section:$section") {
                     Text(section, Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp),
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

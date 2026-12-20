@@ -21,9 +21,12 @@ open class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         dev.local.sunwindowdemo.features.diagnostics.Diagnostics.initialize(this, dev.local.sunwindowdemo.features.diagnostics.Diagnostics.APP)
         controller = WindowController(this)
-        setContent { ComplementsTheme { ModuleApp(controller, initialPage, ::openPage, ::finish, initialAppPackage,
-            { openAppSettings(Page.IconApp, it) }, { openAppSettings(Page.BackgroundApp, it) },
-            { openAppSettings(Page.BackgroundAdvanced, it) }) } }
+        setContent {
+            ComplementsTheme {
+                ModuleApp(controller, initialPage, ::openPage, ::finish, initialAppPackage,
+                    openIconApp = { openAppSettings(Page.IconApp, it) })
+            }
+        }
         if (intent.action == "recover") controller.restore()
         requestStartupRoot()
     }
@@ -55,7 +58,7 @@ class SettingsActivity : MainActivity() {
         get() {
             val destination = intent.getStringExtra(PAGE_EXTRA) ?: return Page.Window
             if (destination == "GameApps") return Page.GameMode
-            if (destination == "Tombstone") return Page.Background
+            if (destination in setOf("Tombstone", "Background", "BackgroundApp", "BackgroundAdvanced")) return Page.Startup
             return Page.entries.firstOrNull { it.name == destination } ?: Page.Home
         }
     override val initialAppPackage: String? get() = intent.getStringExtra(APP_EXTRA)

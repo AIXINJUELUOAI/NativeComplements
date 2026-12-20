@@ -152,40 +152,9 @@ public final class SettingsBackup {
         Context app = ownContext(context);
         if (snapshot == null) throw invalid("缺少备份");
         synchronized (app) {
-            if (snapshot.groups.containsKey("corner")) requireWindowInitialized(app);
-            Map<String, SharedPreferences> stores = new LinkedHashMap<>();
-            Map<String, Map<String, Object>> before = new LinkedHashMap<>();
-            // Read every affected store before making the first edit (including absent supported keys).
-            for (String group : snapshot.groups.keySet()) {
-                SharedPreferences store = prefs(app, group);
-                Map<String, Object> values = new LinkedHashMap<>();
-                for (var field : SCHEMA.get(group).entrySet()) if (store.contains(field.getKey()))
-                    values.put(field.getKey(), field.getValue().read(store, field.getKey()));
-                if (group.equals("barrage") && store.contains("migrated")) values.put("migrated", store.getBoolean("migrated", false));
-                stores.put(group, store); before.put(group, values);
-            }
-            List<String> attempted = new ArrayList<>();
-            try {
-                for (var group : snapshot.groups.entrySet()) {
-                    attempted.add(group.getKey()); // commit(false) can still have changed in-memory values.
-                    Map<String, Object> values = new LinkedHashMap<>(group.getValue());
-                    // Missing means legacy-on to Config; explicit false is today's default, not a migration request.
-                    if (group.getKey().equals("corner")) values.putIfAbsent("longBackWindow", false);
-                    // Derived local compatibility state, never accepted from the backup document.
-                    if (group.getKey().equals("barrage")) values.put("migrated", true);
-                    if (!replace(stores.get(group.getKey()), group.getKey(), values))
-                        throw new IllegalStateException("设置写入失败: " + group.getKey());
-                }
-            } catch (RuntimeException failure) {
-                IllegalStateException error = new IllegalStateException("恢复失败，已尝试回滚；跨设置存储不保证原子性", failure);
-                for (int i = attempted.size() - 1; i >= 0; i--) {
-                    String group = attempted.get(i);
-                    try {
-                        if (!replace(stores.get(group), group, before.get(group)))
-                            error.addSuppressed(new IllegalStateException("回滚写入失败: " + group));
-                    } catch (RuntimeException rollback) { error.addSuppressed(rollback); }
-                }
-                throw error;
+            // Activation, switch edits and backup rollback must see one ordering for startup rules.
+            synchronized (snapshot.groups.containsKey("background_management") ? BackgroundStore.class : app) {
+                restoreValues(app, snapshot);
             }
             RuntimeException notifyFailure = null;
             for (String group : snapshot.groups.keySet()) try { notifyChanged(app, group); }
@@ -193,6 +162,44 @@ public final class SettingsBackup {
                 if (notifyFailure == null) notifyFailure = failure; else notifyFailure.addSuppressed(failure);
             }
             if (notifyFailure != null) throw new NotificationException(notifyFailure);
+        }
+    }
+
+    private static void restoreValues(Context app, Snapshot snapshot) {
+        if (snapshot.groups.containsKey("corner")) requireWindowInitialized(app);
+        Map<String, SharedPreferences> stores = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> before = new LinkedHashMap<>();
+        // Read every affected store before making the first edit (including absent supported keys).
+        for (String group : snapshot.groups.keySet()) {
+            SharedPreferences store = prefs(app, group);
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (var field : SCHEMA.get(group).entrySet()) if (store.contains(field.getKey()))
+                values.put(field.getKey(), field.getValue().read(store, field.getKey()));
+            if (group.equals("barrage") && store.contains("migrated")) values.put("migrated", store.getBoolean("migrated", false));
+            stores.put(group, store); before.put(group, values);
+        }
+        List<String> attempted = new ArrayList<>();
+        try {
+            for (var group : snapshot.groups.entrySet()) {
+                attempted.add(group.getKey()); // commit(false) can still have changed in-memory values.
+                Map<String, Object> values = new LinkedHashMap<>(group.getValue());
+                // Missing means legacy-on to Config; explicit false is today's default, not a migration request.
+                if (group.getKey().equals("corner")) values.putIfAbsent("longBackWindow", false);
+                // Derived local compatibility state, never accepted from the backup document.
+                if (group.getKey().equals("barrage")) values.put("migrated", true);
+                if (!replace(app, stores.get(group.getKey()), group.getKey(), values))
+                    throw new IllegalStateException("设置写入失败: " + group.getKey());
+            }
+        } catch (RuntimeException failure) {
+            IllegalStateException error = new IllegalStateException("恢复失败，已尝试回滚；跨设置存储不保证原子性", failure);
+            for (int i = attempted.size() - 1; i >= 0; i--) {
+                String group = attempted.get(i);
+                try {
+                    if (!replace(app, stores.get(group), group, before.get(group)))
+                        error.addSuppressed(new IllegalStateException("回滚写入失败: " + group));
+                } catch (RuntimeException rollback) { error.addSuppressed(rollback); }
+            }
+            throw error;
         }
     }
 
@@ -218,12 +225,15 @@ public final class SettingsBackup {
                 .getSharedPreferences(group, Context.MODE_PRIVATE);
     }
 
-    private static boolean replace(SharedPreferences prefs, String group, Map<String, Object> values) {
+    private static boolean replace(Context context, SharedPreferences prefs, String group, Map<String, Object> values) {
         SharedPreferences.Editor edit = prefs.edit();
         for (String key : SCHEMA.get(group).keySet()) edit.remove(key);
         if (group.equals("barrage")) edit.remove("migrated");
         for (var entry : values.entrySet()) {
             String key = entry.getKey(); Object value = entry.getValue();
+            if (group.equals("background_management") && key.equals("rules")) {
+                value = BackgroundStore.rulesForRestore(context, (String) value);
+            }
             if (value instanceof Boolean) edit.putBoolean(key, (Boolean) value);
             else if (value instanceof Integer) edit.putInt(key, (Integer) value);
             else if (value instanceof Float) edit.putFloat(key, (Float) value);
