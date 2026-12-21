@@ -70,6 +70,8 @@ Thanox 的安装与 Binder 存活由 Android 采集。运行时决定临时让�
 
 [WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)仍负责原生协调，不是纯平台无关核心；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)是反射预检／缓存，不是完整可替换平台接口。真正不同的签名或安装时机由功能侧 Access／Targets 解析，相同 Hook 和普通规则不复制，也不按 ROM 名分叉安全条件。
 
+[全量接入合同](<contracts/README.md>)按功能列出现有 EVL／EXL、原生回执与恢复，供适配者选择最小改动范围。原生 ABI 或时序可映射到共用语义时复用规则；发行版自带小窗并改写 Task／Surface 所有权时，需先[确定专用的交接与恢复逻辑](<contracts/window.md#发行版自带小窗>)。
+
 ## 配置与通信
 
 - 管理器写本包配置，经各功能 UID 校验 Provider 向宿主提供最小数据；不同 Provider 的授权范围不能统一放宽为“系统应用可读”。

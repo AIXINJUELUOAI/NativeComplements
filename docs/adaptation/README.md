@@ -4,6 +4,8 @@
 
 静态作用域为 `system`、SystemUI、Pixel Launcher、Launcher3、电话（`com.android.phone`，仅短信拦截）及系统设置（`com.android.settings`，仅设置内图标）。桌面桥接只信任已知系统实际 HOME 及其本用户 UID；包存在、ROM 名或同一 Android API 均不等于授权或兼容证明。当前产品配置以[构建配置](<../../app/build.gradle.kts>)为准，社区接入说明见[轻量协作](<../community-adaptation-plan.md>)。
 
+**适配全新发行版：** 从[完整接入合同](<contracts/README.md>)开始。每条功能路径都列出实际 EVL 事件入口、EXL 执行／恢复端和完成标准；发行版自带小窗等语义差异另按[所有权例外](<contracts/window.md#发行版自带小窗>)处理。
+
 ## 阅读入口
 
 | 范围 | 文档 |
@@ -21,7 +23,7 @@
 
 ## 目标归档检查
 
-系统文件仅保留在本地忽略的 `verification`，不随源码发布。当前 dada／PixelOS 样本为 Android 17、CP2A.260605.016；PixelUI 样本为 Pixel 10 Pro Android 17 QPR2、CP4A.261105.040.A1。ROM 名称不参与运行时目标选择。
+系统文件仅保留在本地忽略的 `verification`，不随源码发布。当前 dada／PixelOS 样本为 Android 17、CP2A.260605.016；PixelUI 样本为 Pixel 10 Pro Android 17 QPR2、CP4A.261105.040.A1。社区署名记录不参与目标选择；现有局部设备／版本资格见[完整接入合同](<contracts/README.md>)各功能页。
 
 - [窗口与共享宿主](<../../tests/verify_pixel_window_targets.py>)、[外观／图标](<../../tests/verify_icon_target.py>)与[导航](<../../tests/verify_navbar_target.py>)直接读取两套归档，核实际声明、精确签名及列出的调用关系。
 - [来电](<../../tests/verify_pixel_call_targets.py>)与[短信](<../../tests/verify_pixel_sms_targets.py>)读取两套实际 Telecom（telephonycore APEX）／Telephony 归档；PixelUI 的 `isInEmergencySmsMode` 取自 framework.jar，不以相近 AOSP 或另一系统代替。

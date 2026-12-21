@@ -161,7 +161,7 @@ python -X utf8 tests/package_release.py
 
 管理界面按功能组织，小窗运行代码保留 Demo8.2 包路径；不可变原始基线及变更登记用于回归检查，不能当作临时文件清理。开发约定见 [AGENTS.md](<AGENTS.md>)，小窗实机检查要点见 [DEVICE_ACCEPTANCE.md](<DEVICE_ACCEPTANCE.md>)。
 
-参与其他系统适配前，请读[接入索引](<docs/adaptation/README.md>)、[现有架构](<docs/adaptation/architecture.md>)与[社区协作约定](<docs/community-adaptation-plan.md>)。保留共同规则，只隔离真正不同的宿主接口；不要求补测试报告，不凭构建成功宣称设备兼容。旧独立小窗包已退役，迁回主版见[兼容说明](<docs/adaptation/standalone-window.md>)。
+适配其他系统请从[完整接入合同](<docs/adaptation/contracts/README.md>)开始，按功能核对现有事件入口、原生执行和失败恢复。架构与各宿主说明见[接入索引](<docs/adaptation/README.md>)，协作见[社区约定](<docs/community-adaptation-plan.md>)。旧独立小窗包已退役，迁回主版见[兼容说明](<docs/adaptation/standalone-window.md>)。
 
 公开仓库保留当前源码、必要依赖／测试／基线及正式维护说明；内部讨论、设备现场、实验 Demo、一次性评审包和发布草稿不进入主线。历史变更由 Git 保留，不在文档重复记录逐轮会话。
 
