@@ -77,4 +77,4 @@
 
 ## 接入检查
 
-按实际改动复用[基线与主机检查](<../../tests/verify_runtime.py>)、[接口检查](<../../tests/verify_target.py>)及既有输入／通知／恢复定向用例。成员存在、测试通过或构建成功不能证明 ART 回调、输入注入、Surface 合成或目标设备效果；仓库外资料缺失应记 SKIP。PR 简述实际差异与未核部分即可，不强制额外报告；可选设备场景见[检查清单](<../../DEVICE_ACCEPTANCE.md>)。
+按实际改动复用[基线与主机检查](<../../tests/verify_runtime.py>)、[接口检查](<../../tests/verify_target.py>)及既有输入／通知／恢复定向用例。成员存在、测试通过或构建成功不能证明 ART 回调、输入注入、Surface 合成或目标设备效果；仓库外资料缺失应记 SKIP。PR 简述实际差异与未核部分即可，不强制额外报告；可选设备场景见[检查清单](<../testing/device-acceptance.md>)。

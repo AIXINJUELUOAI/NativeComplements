@@ -2,7 +2,7 @@
 
 正式产品仅为主模块 `full`。小窗与系统功能共用“平台事件输入 → 规则／状态 → 平台执行与恢复”的边界；相同 Hook 共用，真实 ABI 差异放在功能侧局部 Access／Targets，不建立 ROM 插件框架。
 
-静态作用域为 `system`、SystemUI、Pixel Launcher、Launcher3、电话（`com.android.phone`，仅短信拦截）及系统设置（`com.android.settings`，仅设置内图标）。桌面桥接只信任已知系统实际 HOME 及其本用户 UID；包存在、ROM 名或同一 Android API 均不等于授权或兼容证明。当前产品配置以[构建配置](<../../app/build.gradle.kts>)为准，社区接入说明见[轻量协作](<../community-adaptation-plan.md>)。
+静态作用域为 `system`、SystemUI、Pixel Launcher、Launcher3、电话（`com.android.phone`，仅短信拦截）及系统设置（`com.android.settings`，仅设置内图标）。桌面桥接只信任已知系统实际 HOME 及其本用户 UID；包存在、ROM 名或同一 Android API 均不等于授权或兼容证明。当前产品配置以[构建配置](<../../app/build.gradle.kts>)为准，社区接入说明见[轻量协作](<../development/contributing.md>)。
 
 **适配全新发行版：** 从[完整接入合同](<contracts/README.md>)开始。每条功能路径都列出实际 EVL 事件入口、EXL 执行／恢复端和完成标准；发行版自带小窗等语义差异另按[所有权例外](<contracts/window.md#发行版自带小窗>)处理。
 
@@ -36,6 +36,6 @@
 - Hook 目标按实际成员、类型、唯一性及调用语义预检；失败保持原生或按该功能的局部恢复路径退出。未知不能伪装成失败，也不额外显示逐功能兼容提醒。
 - 保留 UID、用户、显示器、认证、任务所有权、nonce、租约与恢复记录；规则输出不是原生执行成功。
 - 复用必要的现有定向检查。主机规则、目标接口检查、构建／签名核验与设备效果分开判断，缺少仓库外资料的检查应为 SKIP，不记为通过。
-- 贡献说明围绕实际改动即可，不要求额外测试模板、报告或社区认证。安装、完整重启和设备配置由用户操作；可选场景见[检查清单](<../../DEVICE_ACCEPTANCE.md>)，仓库约定见[AGENTS](<../../AGENTS.md>)。
+- 贡献说明围绕实际改动即可，不要求额外测试模板、报告或社区认证。安装、完整重启和设备配置由用户操作；可选场景见[检查清单](<../testing/device-acceptance.md>)，仓库约定见[AGENTS](<../../AGENTS.md>)。
 
 本目录只维护当前合同。讨论过程、逐轮检查和发布回执不在此复制；历史可由 Git 查询。

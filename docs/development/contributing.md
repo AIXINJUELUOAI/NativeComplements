@@ -26,4 +26,4 @@
 - 管理界面不能代替其他进程扫描 Hook；不因为 ROM 名称、测试资料缺失或未收到结果就关闭功能。Hook 安装成功也不表示视觉、性能和恢复均已实机验证。
 - 新增作用域、权限、协议以及认证／电源行为变化仍需审阅，不以适配为由放宽安全边界。
 
-适配全新发行版从[完整接入合同](<adaptation/contracts/README.md>)按路径找实际事件入口和执行／恢复端，照其完成标准核实范围。架构与行为详见[接入索引](<adaptation/README.md>)，具体 ABI 差异示例见 [LOS24 接入说明](<adaptation/lineageos-24.0.md>)。
+适配全新发行版从[完整接入合同](<../adaptation/contracts/README.md>)按路径找实际事件入口和执行／恢复端，照其完成标准核实范围。架构与行为详见[接入索引](<../adaptation/README.md>)，具体 ABI 差异示例见 [LOS24 接入说明](<../adaptation/lineageos-24.0.md>)。
