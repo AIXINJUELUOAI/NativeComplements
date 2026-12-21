@@ -8,6 +8,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ResolveInfo;
 import android.os.Process;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.util.WeakHashMap;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -37,12 +38,9 @@ final class BackgroundStartAccess {
     static void install(Hooks module, ClassLoader loader, BackgroundHost host) {
         try { installProcessJournal(module, loader, host); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_JOURNAL", failure); }
-        try { installActivityGate(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_ACTIVITY", failure); }
-        try { installBroadcastGate(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_BROADCAST", failure); }
-        try { BackgroundProviderAccess.installAdmission(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_PROVIDER", failure); }
+        host.installPath(Path.ACTIVITY, "LAUNCH_ACTIVITY", () -> installActivityGate(module, loader, host));
+        host.installPath(Path.BROADCAST, "LAUNCH_BROADCAST", () -> installBroadcastGate(module, loader, host));
+        host.installPath(Path.PROVIDER, "LAUNCH_PROVIDER", () -> BackgroundProviderAccess.installAdmission(module, loader, host));
     }
 
     private static final class ActivityRequest {
@@ -200,9 +198,9 @@ final class BackgroundStartAccess {
                     int sourceUid = fromAlarm ? alarm.schedulerUid() : senderUid;
                     if (fromAlarm) {
                         var origin = sourceUid == targetApp.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
-                        if (host.launch(targetApp, component, activity.processName, origin) != StartupControl.Mode.DENY)
+                        if (host.launch(Path.ACTIVITY, targetApp, component, activity.processName, origin) != StartupControl.Mode.DENY)
                             return result;
-                    } else if (!host.blocksBackgroundStart(sourceUid, targetApp, component, activity.processName)) {
+                    } else if (!host.blocksBackgroundStart(Path.ACTIVITY, sourceUid, targetApp, component, activity.processName)) {
                         return result;
                     }
                     try { host.recordLaunch(fromAlarm ? "ALARM" : "ACTIVITY", "BLOCKED_BACKGROUND", sourceUid, targetApp,
@@ -387,24 +385,28 @@ final class BackgroundStartAccess {
                     String senderPackage = (String) callerPackage.get(active);
                     var original = (Intent) intent.get(active);
                     String action = original == null ? null : original.getAction();
-                    String reason = "ALLOWED_NATIVE";
+                    var decision = StartupControl.Mode.NATIVE;
                     boolean cold = !registered && coldBroadcast.get() == q;
                     Object running = currentApp.get(q);
                     boolean waking = cold || running != null && uid.getInt(running) == targetApp.uid
                             && (Integer) procState.invoke(running) > 2 && !host.foreground(targetApp.uid);
                     Source source = backgroundRequests.get(active);
                     if (waking && userId == 0 && source != null) {
-                        reason = broadcastDecision(host, source.uid, targetApp, component, processName, cold);
+                        decision = broadcastDecision(host, source.uid, targetApp, component, processName);
                     } else if (waking && !registered && senderUid == triggerUid && senderUid == Process.SYSTEM_UID
                             && senderPid == Process.myPid() && (senderPackage == null || "android".equals(senderPackage))
                             && (userId == 0 || userId == -1) && systemBackgroundBroadcast(action)) {
-                        reason = broadcastDecision(host, targetApp.uid, targetApp, component, processName, cold);
+                        decision = broadcastDecision(host, targetApp.uid, targetApp, component, processName);
                     }
                     String route = source != null && source.alarm ? "ALARM" : broadcastRoute(action);
-                    boolean denied = reason.startsWith("BLOCKED_");
+                    String reason = switch (decision) {
+                        case NATIVE -> "ALLOWED_NATIVE";
+                        case ALLOW -> "ALLOWED_ON";
+                        case DENY -> cold && source != null && source.uid != targetApp.uid ? "BLOCKED_COLD" : "BLOCKED_OFF";
+                    };
                     try { host.recordLaunch(route, reason, source == null ? triggerUid : source.uid, targetApp, component, processName, -1); }
                     catch (RuntimeException ignored) { /* Diagnostic only. */ }
-                    return denied ? "NativeComplements: background broadcast" : result;
+                    return StartupExecution.launch(decision, () -> result, "NativeComplements: background broadcast");
                 } catch (ReflectiveOperationException | RuntimeException ignored) { return result; }
             });
             group.commit();
@@ -412,14 +414,10 @@ final class BackgroundStartAccess {
         host.launchEvent("BROADCAST_READY");
     }
 
-    private static String broadcastDecision(BackgroundHost host, int source, ApplicationInfo target, String component,
-            String process, boolean cold) {
+    private static StartupControl.Mode broadcastDecision(BackgroundHost host, int source, ApplicationInfo target,
+            String component, String process) {
         var event = source == target.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
-        return switch (host.launch(target, component, process, event)) {
-            case ALLOW -> "ALLOWED_ON";
-            case DENY -> cold && source != target.uid ? "BLOCKED_COLD" : "BLOCKED_OFF";
-            case NATIVE -> "ALLOWED_NATIVE";
-        };
+        return host.launch(Path.BROADCAST, target, component, process, event);
     }
 
     static String broadcastRoute(String action) {

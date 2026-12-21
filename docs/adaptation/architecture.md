@@ -62,9 +62,11 @@ EVL 和 EXL 是职责，可在同一运行时按调用时序实现。同步判�
 
 自启动准入与划卡停止沿用这条分工。AD 核实解析后的组件、原始调用方和当次前台操作，包括系统转发的绑定；系统 UID 或组件类型本身不赋予启动许可。用户划卡时，AD 使用原生最近任务事务及移除事件核实所属包，EVL 去重，CORE 决定关闭项是否整包停止，EXL 通过 Android 端口执行原生包级停止。现有同包卡片不改变这次决定。
 
-自启动以实时配置、安装身份和 Thanox 仲裁作为共用事实。准入、停止观察、划卡和各项运行保护分别安装。缺少可用的停止基线时，不额外授权后台执行或保活；已核实的关闭项启动请求和真实划卡仍按各自的规则处理。前台或来源证据缺失只影响需要该证据的入口。Job 和闹钟的准入不依赖额度、待机或冻结适配。
+自启动以实时配置、安装身份和 Thanox 仲裁作为共用事实。[StartupControl](<../../background-runtime/src/main/java/dev/local/sunwindowdemo/features/background/StartupControl.java>) 按 `Path` 接收 `UNKNOWN`／`READY`／`UNAVAILABLE`。`BackgroundHost.installPath` 在该组接线完成后发布结果；准入在当次实际入口查对应路径。`READY` 只表示可接入，不等于已取得实时配置、原生回调已命中或实机效果通过。缺少可用的停止基线时，不额外授权后台执行或保活；已核实的关闭项启动请求和真实划卡仍按各自的规则处理。Job 和闹钟的准入不依赖额度、待机或冻结适配。
 
-整包停止端口调用 Android `forceStopPackage`，执行进程终止及服务清理。调用回执和原进程实际退出是两个可分别核实的结果；PID 死亡与服务清理的证据由 AD 提供，CORE 不依据活跃度、缓存或冻结状态判定停止成功。
+Thanox 的安装与 Binder 存活由 Android 采集。运行时决定临时让权、确认后的配置清除、何时请求重新读取；保存回执和构建配置快照各是独立的事件。旧服务发布代次的回执不能解除新冲突。输入法豁免绑定当次选择的安装身份；早先同名安装或单纯包名不能继续享用。
+
+最近任务适配用具体 `Task` 对象核对增删，后端只把已认证、实际移除的卡片交给 `StartupControl`。整包停止端口消费一次申请，原生 `forceStopPackage` 返回、未调用和结果未知分别处理；PID 死亡与服务清理仍由系统事件核实。结果未知不重新调用。划卡的服务清理由独立组接入，缺少其调度链不会关闭整包停止。
 
 [WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)仍负责原生协调，不是纯平台无关核心；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)是反射预检／缓存，不是完整可替换平台接口。真正不同的签名或安装时机由功能侧 Access／Targets 解析，相同 Hook 和普通规则不复制，也不按 ROM 名分叉安全条件。
 

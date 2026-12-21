@@ -9,6 +9,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /** Feeds the native Compose shade-mode flow; never rewrites its readonly StateFlow. */
@@ -77,11 +78,12 @@ final class ComposeShadeLayout {
     }
 
     static void install(Hooks module, ClassLoader loader, List<Hooks.HookHandle> hooks,
-                        Predicate<Resources> force) throws Exception {
+                        BooleanSupplier enabled, Predicate<Resources> force) throws Exception {
         Targets targets = resolve(loader);
         hooks.add(module.hook(Resources.class.getDeclaredMethod("getBoolean", int.class))
                 .intercept(chain -> {
                     Object original = chain.proceed();
+                    if (!enabled.getAsBoolean()) return original;
                     return readBoolean(original, (Resources) chain.getThisObject(), (Integer) chain.getArg(0), force);
                 }));
         if (targets.emit() != null) hooks.add(module.hook(targets.emit())

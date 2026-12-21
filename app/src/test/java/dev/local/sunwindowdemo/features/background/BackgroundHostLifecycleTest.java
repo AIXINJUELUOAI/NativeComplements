@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.contracts.BackgroundProtection.Eligibility;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 
 import android.Manifest;
 import android.content.ComponentName;
@@ -81,6 +82,9 @@ public class BackgroundHostLifecycleTest {
         Constructor<BackgroundHost> constructor = BackgroundHost.class.getDeclaredConstructor(Consumer.class, StartupControl.class);
         constructor.setAccessible(true);
         host = constructor.newInstance((Consumer<String>) message -> {}, new StartupControl());
+        for (var path : new Path[]{Path.BOOT, Path.ACTIVITY, Path.SERVICE_BIND, Path.RECENTS}) {
+            host.startup.control.capability(path, StartupControl.Capability.READY);
+        }
         Field live = BackgroundHost.class.getDeclaredField("live");
         live.setAccessible(true); previous = live.get(null); live.set(null, host);
         Class<?> snapshot = Class.forName(BackgroundHost.class.getName() + "$Snapshot");
@@ -114,27 +118,27 @@ public class BackgroundHostLifecycleTest {
     }
 
     private StartupControl.Mode boot(ApplicationInfo target) {
-        return host.launch(target, null, target.packageName, StartupControl.Origin.SELF_START);
+        return host.launch(Path.BOOT, target, null, target.packageName, StartupControl.Origin.SELF_START);
     }
 
     @Test public void newBackgroundExecutionDoesNotInheritAnEarlierForegroundSession() {
         var target = app(OTHER, "example.other");
         startup(true, StartupControl.Mode.ALLOW);
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         startup(true, StartupControl.Mode.DENY);
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
-        assertTrue(host.blocksBackgroundStart(OTHER, target, null, target.packageName + ":worker"));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, OTHER, target, null, target.packageName + ":worker"));
         visibleWindows(UID);
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         visibleWindows();
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         visibleWindows(OTHER);
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName + ":provider"));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName + ":provider"));
         visibleWindows();
         host.playback(Set.of(UID));
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         startup(false, StartupControl.Mode.DENY);
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
     }
 
     @Test public void startupNeedsLiveConfigAndHonorsThanoxAndExplicitModes() {
@@ -143,20 +147,20 @@ public class BackgroundHostLifecycleTest {
         startup(false, StartupControl.Mode.ALLOW);
         assertEquals(StartupControl.Mode.NATIVE, boot(target));
         assertFalse(host.startupLive());
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         startup(true, StartupControl.Mode.DENY);
         assertEquals(StartupControl.Mode.DENY, boot(target));
         assertTrue(host.startupLive());
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
-        assertTrue(host.blocksBackgroundStart(OTHER, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, OTHER, target, null, target.packageName));
         host.startup.control.restoreStops(Set.of(), true);
         startup(true, StartupControl.Mode.ALLOW);
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         assertEquals(StartupControl.Mode.ALLOW, boot(target));
         startup(true, StartupControl.Mode.DENY);
-        assertTrue(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertTrue(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         visibleWindows(UID);
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         target.uid = UID;
         assertEquals(StartupControl.Mode.NATIVE, boot(target));
         target.uid = OTHER;
@@ -176,16 +180,33 @@ public class BackgroundHostLifecycleTest {
         assertFalse(host.strictSignalsReady());
         assertFalse(host.startup.control.stopStateKnown());
         assertEquals(StartupControl.Mode.DENY, boot(target));
-        assertEquals(StartupControl.Mode.DENY, host.launch(target, "example.other/.Listener", "example.other:aux",
+        assertEquals(StartupControl.Mode.DENY, host.launch(Path.SERVICE_BIND, target, "example.other/.Listener", "example.other:aux",
                 StartupControl.Origin.ASSOCIATED_WAKE));
-        assertEquals(StartupControl.Mode.NATIVE, host.launch(target, "example.other/.Companion", "example.other:aux",
+        assertEquals(StartupControl.Mode.NATIVE, host.launch(Path.SERVICE_BIND, target, "example.other/.Companion", "example.other:aux",
                 StartupControl.Origin.ACTIVE_SESSION));
-        assertFalse(host.blocksBackgroundStart(UID, target, null, target.packageName));
+        assertFalse(host.blocksBackgroundStart(Path.ACTIVITY, UID, target, null, target.packageName));
         var owner = host.startup.target(target);
-        host.startup.control.cardAdded(21, OTHER);
-        var dismissal = host.startup.control.cardRemoved(21, owner);
-        assertTrue(StartupExecution.stopAfterRemoval(host.startup.control, dismissal, app -> assertEquals(owner, app)));
+        var dismissal = host.startup.control.cardDismissed(owner);
+        assertEquals(StartupExecution.StopReceipt.NATIVE_RETURNED,
+                StartupExecution.stopAfterRemoval(host.startup.control, dismissal, app -> {
+                    assertEquals(owner, app);
+                    return StartupExecution.StopReceipt.NATIVE_RETURNED;
+                }));
         assertFalse(host.protects(OTHER));
+    }
+
+    @Test public void reusedTaskIdCannotBeConsumedByAStaleRemovalOrOwnerChange() {
+        var cards = new StartupLifecycleAccess.Cards();
+        var first = new Object();
+        var replacement = new Object();
+        cards.added(21, first, UID);
+        cards.added(21, replacement, UID);
+        cards.ownerChanged(21, first, OTHER);
+        assertEquals(-1, cards.removed(21, first));
+        assertEquals(UID, cards.owner(21, replacement));
+        cards.ownerChanged(21, replacement, OTHER);
+        assertEquals(OTHER, cards.removed(21, replacement));
+        assertEquals(-1, cards.removed(21, replacement));
     }
 
     @Test public void currentInputMethodIsAllowedWithItsSavedSwitchOffOnlyWhileSelected() throws Exception {
@@ -204,22 +225,22 @@ public class BackgroundHostLifecycleTest {
         Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, firstId);
         host.startup.readInputMethod(identities);
         host.startup.configure(saved, identities, false);
-        assertEquals(StartupControl.Mode.NATIVE, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.NATIVE, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
         host.startup.configure(saved, identities, true);
-        assertEquals(StartupControl.Mode.ALLOW, control.launch(first, null, null, StartupControl.Origin.SELF_START));
-        assertEquals(StartupControl.Mode.DENY, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.ALLOW, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
         assertTrue(control.recordStop(new StartupControl.Stop(first, StartupControl.Kind.PACKAGE, "")));
-        assertEquals(StartupControl.Mode.DENY, control.launch(first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
 
         Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, secondId);
         host.startup.readInputMethod(identities);
-        assertEquals(StartupControl.Mode.DENY, control.launch(first, null, null, StartupControl.Origin.SELF_START));
-        assertEquals(StartupControl.Mode.ALLOW, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.ALLOW, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
         assertTrue(saved.allowed().isEmpty());
 
         inputMethod(context, second, null);
         host.startup.readInputMethod(identities);
-        assertEquals(StartupControl.Mode.DENY, control.launch(second, null, null, StartupControl.Origin.SELF_START));
+        assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
     }
 
     private static String inputMethod(Context context, StartupControl.Identity identity, String permission) {

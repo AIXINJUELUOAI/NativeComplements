@@ -32,10 +32,11 @@ with tempfile.TemporaryDirectory(prefix="callblocking-check-") as output:
                         str(source.parent / "background/BackgroundLaunchLog.java"),
                         str(source.parent / "background/BackgroundStore.java"),
                         *map(str, (root / "background-runtime/src/main/java/dev/local/sunwindowdemo/features/background").glob("*.java")),
+                        str(root / "background-core/src/main/java/dev/local/sunwindowdemo/background/internal/StartupRules.java"),
                         *map(str, (source.parent / "diagnostics").glob("*.java")),
                         str(source.parent.parent / "core/HostSnapshot.java"),
                         str(source.parent.parent / "core/ModuleIdentity.java"),
-                         str(source.parent.parent / "core/LauncherTargets.java")], check=True)
+                        str(source.parent.parent / "core/LauncherTargets.java")], check=True)
         print("Call blocking Android Java compilation: PASS")
 
 # Integration invariants that can be checked without Android or the Xposed runtime.

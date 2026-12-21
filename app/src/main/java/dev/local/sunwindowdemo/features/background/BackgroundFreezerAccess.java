@@ -13,7 +13,10 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -22,6 +25,35 @@ import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 final class BackgroundFreezerAccess {
     interface Protection { boolean keepRunnable(Object process) throws ReflectiveOperationException; }
     record Identity(long start, boolean stopped) {}
+
+    /** Force is an input to the native scheduler, but Android's queued message only carries the process. */
+    static final class ForcedFreezes {
+        private static final long PENDING = -1;
+        private final Map<Object, Long> records = Collections.synchronizedMap(new WeakHashMap<>());
+
+        boolean contains(Object record) { return records.containsKey(record); }
+
+        void scheduled(Object record, boolean wasPending, boolean force, boolean pending) {
+            if (force && pending) {
+                records.put(record, PENDING);
+            } else if (!wasPending || !pending) {
+                // A canceled request cannot authorize the next routine freeze for this process.
+                records.remove(record, PENDING);
+            }
+        }
+
+        boolean takePending(Object record) { return records.remove(record, PENDING); }
+
+        void frozen(Object record, long since) { records.put(record, since); }
+
+        boolean nativeOwns(Object record, boolean pending, boolean frozen, long since) {
+            Long marker = records.get(record);
+            if (marker == null) return false;
+            boolean current = marker == PENDING ? pending : frozen && marker == since;
+            if (!current) records.remove(record, marker);
+            return current;
+        }
+    }
 
     private final BackgroundHost host;
     private final Field optimizerOwner;
@@ -72,35 +104,75 @@ final class BackgroundFreezerAccess {
         var optimizer = access.optimizerOwner.getType();
         Method freeze = method(handler, "freezeProcess", void.class, process);
         Method schedule = method(optimizer, "freezeAppAsyncInternalLSP", void.class, process, long.class, boolean.class);
-        // This overload directly calls the common scheduler in the device DEX.
-        // The source-only freezeAppAsyncImmediateLSP wrapper is absent there.
+        // The ordinary delayed overload directly calls this scheduler in the official DEX.
+        // The optional outgoing-broadcast route and its immediate wrapper can be compiled out.
         for (Method caller : new Method[]{
                 method(optimizer, "freezeAppAsyncLSP", void.class, process, long.class),
+                method(optimizer, "forceFreezeAppAsyncLSP", void.class, process),
                 method(handler, "handleMessage", void.class, Message.class),
                 method(adjuster, "updateAppFreezeStateLSP", void.class, state, int.class, boolean.class, int.class, int.class)}) {
             if (!module.deoptimize(caller)) throw new IllegalStateException("process freezer dispatch: " + caller.getName());
         }
         var optimizerState = field(process, "mOptRecord", opt);
         var sticky = method(opt, "isFreezeSticky", boolean.class);
+        var pending = method(opt, "isPendingFreeze", boolean.class);
+        var frozen = method(opt, "isFrozen", boolean.class);
+        var freezeTime = method(opt, "getFreezeUnfreezeTime", long.class);
+        var forces = new ForcedFreezes();
+        var explicitDispatch = new ThreadLocal<Object>();
         try (var group = module.group()) {
-            hook(group, canFreeze, chain ->
-                    StartupExecution.protect(protection.keepRunnable(chain.getArg(0)), chain::proceed, false));
+            hook(group, canFreeze, chain -> {
+                Object app = chain.getArg(0);
+                if (!protection.keepRunnable(app)) return chain.proceed();
+                Object record = optimizerState.get(app);
+                boolean nativeOwns = forces.contains(record) && forces.nativeOwns(record, (Boolean) pending.invoke(record),
+                        (Boolean) frozen.invoke(record), (Long) freezeTime.invoke(record));
+                return StartupExecution.protect(!nativeOwns, chain::proceed, false);
+            });
             hook(group, schedule, chain -> {
-                boolean routine = !Boolean.TRUE.equals(chain.getArg(2));
-                return StartupExecution.protect(routine && protection.keepRunnable(chain.getArg(0)), chain::proceed, null);
+                Object app = chain.getArg(0);
+                boolean force = Boolean.TRUE.equals(chain.getArg(2)) || app != null && explicitDispatch.get() == app;
+                if (!force && protection.keepRunnable(app)) return null;
+                Object record = optimizerState.get(app);
+                if (!force && !forces.contains(record)) return chain.proceed();
+                // Android holds the AM and process locks until the request is posted.
+                // The handler cannot consume it before the force fact is recorded.
+                boolean wasPending = (Boolean) pending.invoke(record);
+                Object result = chain.proceed();
+                forces.scheduled(record, wasPending, force, (Boolean) pending.invoke(record));
+                return result;
             });
             hook(group, freeze, chain -> {
                 Object app = chain.getArg(0);
                 Object manager = host.manager();
-                if (host.startupLive() && manager != null && Thread.holdsLock(access.amLock.get(manager))) {
-                    synchronized (access.procLock.get(manager)) {
-                        if (!(Boolean) sticky.invoke(optimizerState.get(app)) && protection.keepRunnable(app)) {
-                            access.thaw.invoke(access.optimizerOwner.get(chain.getThisObject()), app, 0);
-                            return null;
-                        }
+                if (manager == null || !Thread.holdsLock(access.amLock.get(manager))) return chain.proceed();
+                Object procLock = access.procLock.get(manager);
+                Object record = optimizerState.get(app);
+                boolean explicit;
+                synchronized (procLock) {
+                    explicit = forces.takePending(record) && (Boolean) pending.invoke(record);
+                    if (!explicit && protection.keepRunnable(app) && !(Boolean) sticky.invoke(record)
+                            && !(forces.contains(record) && forces.nativeOwns(record, (Boolean) pending.invoke(record),
+                                    (Boolean) frozen.invoke(record), (Long) freezeTime.invoke(record)))) {
+                        access.thaw.invoke(access.optimizerOwner.get(chain.getThisObject()), app, 0);
+                        return null;
                     }
                 }
-                return chain.proceed();
+                if (!explicit) return chain.proceed();
+                Object previous = explicitDispatch.get();
+                explicitDispatch.set(app);
+                try { return chain.proceed(); }
+                finally {
+                    if (previous == null) explicitDispatch.remove(); else explicitDispatch.set(previous);
+                    try { synchronized (procLock) {
+                        // A successful non-sticky freeze remains native until Android thaws it.
+                        // If native Binder handling requeued this request, keep its pending marker.
+                        if (!(Boolean) pending.invoke(record) && (Boolean) frozen.invoke(record))
+                            forces.frozen(record, (Long) freezeTime.invoke(record));
+                    } } catch (ReflectiveOperationException | RuntimeException failure) {
+                        access.logOnce("EXPLICIT_FREEZE_OBSERVATION_" + failure.getClass().getSimpleName());
+                    }
+                }
             });
             group.commit();
         }

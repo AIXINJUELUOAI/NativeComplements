@@ -8,13 +8,14 @@ import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Message;
 import android.os.Process;
+import android.util.SparseArray;
 import dev.local.sunwindowdemo.core.LauncherTargets;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -28,10 +29,39 @@ final class StartupLifecycleAccess {
     private static final ThreadLocal<Removal> removal = new ThreadLocal<>();
     private final ThreadLocal<RemovedCard> removingCard = new ThreadLocal<>();
     private final ThreadLocal<ServiceCleanup> taskCleanup = new ThreadLocal<>();
+    private final Cards cards = new Cards();
     private final Map<Intent, ServiceCleanup> queuedCleanup = Collections.synchronizedMap(new WeakHashMap<>());
     private record Removal(int taskId, String reason, ArrayList<StartupControl.Dismissal> confirmed) {}
     private record RemovedCard(Removal request, Object task, StartupControl.Identity app) {}
     private record ServiceCleanup(Object am, ComponentName component, StartupControl.Identity app) {}
+
+    /** IDs can be reused even for the same UID. A late callback can only consume the original Task. */
+    static final class Cards {
+        private record Card(WeakReference<Object> task, int uid) {}
+        private final SparseArray<Card> current = new SparseArray<>();
+
+        synchronized void added(int id, Object task, int uid) {
+            current.put(id, new Card(new WeakReference<>(task), uid));
+        }
+
+        synchronized void ownerChanged(int id, Object task, int uid) {
+            int previous = owner(id, task);
+            if (previous >= 0 && previous != uid) added(id, task, uid);
+        }
+
+        synchronized int owner(int id, Object task) {
+            var card = current.get(id);
+            return card != null && card.task.get() == task ? card.uid : -1;
+        }
+
+        synchronized int removed(int id, Object task) {
+            int uid = owner(id, task);
+            if (uid >= 0) current.remove(id);
+            return uid;
+        }
+
+        synchronized void clear() { current.clear(); }
+    }
 
     static boolean removingFromRecents() { return removal.get() != null; }
 
@@ -98,7 +128,7 @@ final class StartupLifecycleAccess {
             hook(group, onRecentAdded, chain -> {
                 Object card = chain.getArg(0);
                 if (access.taskUser.getInt(card) == 0) {
-                    host.startup.control.cardAdded(access.taskId.getInt(card), access.taskUid.getInt(card));
+                    access.cards.added(access.taskId.getInt(card), card, access.taskUid.getInt(card));
                 }
                 return chain.proceed();
             });
@@ -110,24 +140,23 @@ final class StartupLifecycleAccess {
             });
             hook(group, reset, chain -> {
                 Object result = chain.proceed();
-                host.startup.control.restoreCards(Map.of());
+                access.cards.clear();
+                host.startup.control.recentsRebuilt();
                 return result;
             });
             hook(group, setIntent, chain -> {
                 Object result = chain.proceed();
                 Object card = chain.getThisObject();
                 if (access.taskUser.getInt(card) == 0) {
-                    host.startup.control.cardOwnerChanged(access.taskId.getInt(card), access.taskUid.getInt(card));
+                    access.cards.ownerChanged(access.taskId.getInt(card), card, access.taskUid.getInt(card));
                 }
                 return result;
             });
             hook(group, removalCleanup, access::cleanTask);
             group.commit();
         }
-        try { access.installServiceCleanup(module, loader, atm); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            host.unavailable("STARTUP_RECENTS_SERVICES", failure);
-        }
+        host.installPath(StartupControl.Path.RECENTS_SERVICES, "STARTUP_RECENTS_SERVICES",
+                () -> access.installServiceCleanup(module, loader, atm));
     }
 
     private void installServiceCleanup(Hooks module, ClassLoader loader, Class<?> atm) throws ReflectiveOperationException {
@@ -189,11 +218,11 @@ final class StartupLifecycleAccess {
     }
 
     private void restoreCards(Object recents) throws ReflectiveOperationException {
-        var owners = new HashMap<Integer, Integer>();
+        cards.clear();
         for (Object task : (ArrayList<?>) rawTasks.invoke(recents)) {
-            if (taskUser.getInt(task) == 0) owners.put(taskId.getInt(task), taskUid.getInt(task));
+            if (taskUser.getInt(task) == 0) cards.added(taskId.getInt(task), task, taskUid.getInt(task));
         }
-        host.startup.control.restoreCards(owners);
+        host.startup.control.recentsRebuilt();
     }
 
     private Object cardRemoved(Hooks.Chain chain) throws Throwable {
@@ -208,14 +237,17 @@ final class StartupLifecycleAccess {
                 && request.taskId == id && !trimmed && !kill && chain.getArg(3) == null;
         // The list has already removed the entry. Native callbacks can recursively remove the
         // same Task while detaching it; let the outer event consume the entry first.
-        var pending = host.startup.control.cardRemoved(id, userRemoved && card != null ? card.app : null);
-        if (pending != null) request.confirmed.add(pending);
+        int owner = cards.removed(id, task);
+        if (userRemoved && card != null && owner == card.app.uid()) {
+            var pending = host.startup.control.cardDismissed(card.app);
+            if (pending != null) request.confirmed.add(pending);
+        }
         return clearCard ? withRemovedCard(chain, card) : chain.proceed();
     }
 
     private RemovedCard trackedCard(Removal request, Object task, int id) throws ReflectiveOperationException {
         var app = taskOwner(task);
-        return app != null && host.startup.control.hasCard(id, app.uid()) ? new RemovedCard(request, task, app) : null;
+        return app != null && cards.owner(id, task) == app.uid() ? new RemovedCard(request, task, app) : null;
     }
 
     private Object withRemovedCard(Hooks.Chain chain, RemovedCard card) throws Throwable {
@@ -270,15 +302,26 @@ final class StartupLifecycleAccess {
                     | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
             if (!BackgroundStore.startupEligible(info) || app.uid() != info.applicationInfo.uid
                     || app.installed() != info.firstInstallTime) return;
+            StartupExecution.StopReceipt receipt;
             synchronized (amLock.get(manager)) {
-                StartupExecution.stopAfterRemoval(host.startup.control, pending, target -> {
-                    StartupStopAccess.dismiss(target, forceStop, manager);
-                });
+                receipt = StartupExecution.stopAfterRemoval(host.startup.control, pending, target -> stopPackage(manager, target));
             }
+            if (receipt != StartupExecution.StopReceipt.NOT_ISSUED)
+                host.worker.post(() -> host.launchEvent("STARTUP_RECENTS_STOP_" + receipt + " uid=" + app.uid()));
         } catch (ReflectiveOperationException | PackageManager.NameNotFoundException | RuntimeException error) {
             host.unavailable("STARTUP_RECENTS_STOP", error);
         } finally {
             Binder.restoreCallingIdentity(caller);
+        }
+    }
+
+    private StartupExecution.StopReceipt stopPackage(Object manager, StartupControl.Identity target) {
+        try {
+            StartupStopAccess.dismiss(target, forceStop, manager);
+            return StartupExecution.StopReceipt.NATIVE_RETURNED;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            host.unavailable("STARTUP_RECENTS_STOP", failure);
+            return StartupExecution.StopReceipt.OUTCOME_UNKNOWN;
         }
     }
 

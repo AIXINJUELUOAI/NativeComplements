@@ -11,6 +11,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.ArraySet;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -71,7 +72,7 @@ final class StartupScheduleAccess {
 
     private record JobTarget(StartupControl.Identity app, String component, String process, StartupControl.Origin origin, String route) {
         boolean blocked(BackgroundHost host) {
-            return host.startup.control.launch(app, component, process, origin) == StartupControl.Mode.DENY;
+            return host.startup.control.launch(Path.JOB_ADMISSION, app, component, process, origin) == StartupControl.Mode.DENY;
         }
         boolean allowed(BackgroundHost host) {
             return host.startup.control.protect(app, component, process);
@@ -377,7 +378,7 @@ final class StartupScheduleAccess {
                 var app = alarmIdentity(host, record, uid, creator, pkg, source);
                 var callback = (IInterface) listener.get(record);
                 if (callback == null || app == null || !host.strictSignalsReady() || host.foreground(app.uid())
-                        || host.startup.control.launch(app, null, null, StartupControl.Origin.SELF_START)
+                        || host.startup.control.launch(Path.ALARM_ADMISSION, app, null, null, StartupControl.Origin.SELF_START)
                         != StartupControl.Mode.DENY) return chain.proceed();
                 // The alarm is already out of the store. Match the native listener cleanup;
                 // deliverAlarmsLocked balances the outstanding alarm count.

@@ -748,32 +748,45 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             return null;
         }catch(RuntimeException unavailable){return null;}
     }
-    void openNotification(android.service.notification.StatusBarNotification notice,android.app.PendingIntent pending,Intent fill){
-        if(cleaned)return;
-        if(Looper.myLooper()!=main.getLooper()){main.post(()->openNotification(notice,pending,fill));return;}
-        cancelOpenWait();hideFan();hidePanel();
-        notifications.open(SystemUiLaunchers.notification(this,main,pending,fill),notice.getPackageName(),
-            result->notificationFallback(result,pending,fill));
+    /** False means this request was never handed to the module and the native call may proceed. */
+    boolean openNotification(android.service.notification.StatusBarNotification notice,android.app.PendingIntent pending,Intent fill){
+        if(cleaned||live!=this)return false;
+        if(Looper.myLooper()!=main.getLooper()){
+            return main.post(()->{
+                if(!openNotification(notice,pending,fill))notificationFallback(
+                    dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED,pending,fill);
+            });
+        }
+        try{
+            if(!notificationWindowReady())return false;
+            cancelOpenWait();hideFan();hidePanel();
+        }catch(RuntimeException | LinkageError unavailable){return false;}
+        try{
+            notifications.open(SystemUiLaunchers.notification(this,main,pending,fill),notice.getPackageName(),
+                result->notificationFallback(result.status(),pending,fill));
+        }catch(RuntimeException | LinkageError uncertain){
+            // This boundary may already have submitted OPEN. Only a verified rejection may resend.
+            android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_HANDOFF_FAILED "+uncertain.getClass().getSimpleName());
+        }
+        return true;
     }
-    // Runs in SystemUI; check the host UID's actual permission before moving any task.
-    @android.annotation.SuppressLint("MissingPermission")
-    private void notificationFallback(dev.local.sunwindowdemo.contracts.WindowLauncher.Result result,
+    private void notificationFallback(dev.local.sunwindowdemo.contracts.WindowLauncher.Status status,
                                       android.app.PendingIntent pending,Intent fill){
-            var status=result.status();
-            if(status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED
-                &&status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.FAILED_AFTER_DISPATCH)return;
-            try{
-                if(status==dev.local.sunwindowdemo.contracts.WindowLauncher.Status.FAILED_AFTER_DISPATCH){
-                    int task=result.taskId();
-                    if(task>=0&&checkSelfPermission(android.Manifest.permission.REORDER_TASKS)==android.content.pm.PackageManager.PERMISSION_GRANTED){
-                        getSystemService(android.app.ActivityManager.class).moveTaskToFront(task,0);return;
-                    }
-                    throw new IllegalStateException("notification target unavailable after dispatch");
-                }
+        if(status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED
+            &&status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.FAILED_AFTER_DISPATCH)return;
+        try{
+            if(cleaned||live!=this||!getSystemService(android.os.PowerManager.class).isInteractive()
+                ||getSystemService(KeyguardManager.class).isKeyguardLocked())return;
+            if(status==dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED){
                 android.app.ActivityOptions options=android.app.ActivityOptions.makeBasic();
                 options.setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
-                pending.send(SystemUiHost.this,0,fill,null,null,null,options.toBundle());
-            }catch(Exception error){android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_FAILED "+error.getClass().getSimpleName());Toast.makeText(SystemUiHost.this,"通知页面打开失败，请从应用内查看",Toast.LENGTH_LONG).show();}
+                pending.send(this,0,fill,null,null,null,options.toBundle());
+                return;
+            }
+        }catch(Exception error){
+            android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_FAILED "+error.getClass().getSimpleName());
+        }
+        Toast.makeText(this,"通知页面打开失败，请从应用内查看",Toast.LENGTH_LONG).show();
     }
     private void floatCurrent(int attempt,boolean quiet){
         if(!ready()||!WindowHostPolicy.slotConfigured(config.enabled(),backendReady,dropAvailable())||getSystemService(KeyguardManager.class).isKeyguardLocked()){

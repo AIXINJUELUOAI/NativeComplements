@@ -68,7 +68,7 @@ final class Wire {
             .putExtra("token", token).putExtra("landscape", landscape).putExtra("hideRecents",new Config(context).hideRecents());
         sendRequest(context,i);
     }
-    static void openIntent(Context context,String pkg,Intent original,ResultReceiver reply){
+    static Intent intentRequest(Context context,String pkg,Intent original,ResultReceiver reply){
         if(!allowedPackage(pkg)||original==null||!pkg.equals(original.getPackage()))throw new IllegalArgumentException("suggestion target");
         Intent target=new Intent(original).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ActivityOptions options=ActivityOptions.makeBasic();
@@ -78,7 +78,7 @@ final class Wire {
         Intent request=new Intent(COMMAND).setPackage("android").putExtra("protocol",PROTOCOL).putExtra("op","OPEN")
             .putExtra("package",pkg).putExtra("taskId",-1).putExtra("token",token())
             .putExtra("hideRecents",new Config(context).hideRecents()).putExtra("shortcutLaunch",launch).putExtra("shortcutUser",android.os.Process.myUserHandle());
-        request.putExtra("openReply",reply);sendRequest(context,request);
+        request.putExtra("openReply",reply);prepareRequest(context,request);return request;
     }
     static void openShortcut(Context context,String pkg,PendingIntent launch,ResultReceiver reply,boolean returnToMain){
         openShortcut(context,pkg,launch,reply,null,-1,returnToMain,-1);

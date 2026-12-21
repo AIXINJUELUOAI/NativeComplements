@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService;
 
 public final class HbmTileService extends TileService {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private long requestGeneration;
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
@@ -28,11 +29,13 @@ public final class HbmTileService extends TileService {
     @Override
     public void onStopListening() {
         handler.removeCallbacks(refresh);
+        requestGeneration++;
     }
 
     @Override
     public void onDestroy() {
         handler.removeCallbacks(refresh);
+        requestGeneration++;
         super.onDestroy();
     }
 
@@ -43,12 +46,13 @@ public final class HbmTileService extends TileService {
     }
 
     private void request(boolean toggle) {
+        long generation = ++requestGeneration;
         Intent intent = new Intent(HbmControl.ACTION).setPackage("android")
                 .putExtra(HbmControl.TOGGLE, toggle);
         sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent result) {
-                updateTile(getResultCode());
+                if (generation == requestGeneration) updateTile(getResultCode());
             }
         }, null, HbmControl.UNAVAILABLE, null, null);
     }

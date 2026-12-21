@@ -9,10 +9,10 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.net.Uri;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import dev.local.sunwindowdemo.core.HostSnapshot;
+import dev.local.sunwindowdemo.foundation.CoalescedRead;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -34,6 +34,7 @@ public final class LandscapeShade {
     private static Context context;
     private static Handler main;
     private static ExecutorService worker;
+    private static final CoalescedRead reads = new CoalescedRead(LandscapeShade::readSettings);
     private static Method updateResources;
     private static Consumer<String> logger = ignored -> {};
     private static String lastDecision = "";
@@ -52,7 +53,8 @@ public final class LandscapeShade {
                 shouldUse = controller.getDeclaredMethod("shouldUseSplitNotificationShade", Resources.class);
             } catch (ClassNotFoundException | NoSuchMethodException sceneRepository) {
                 main=new Handler(Looper.getMainLooper());
-                ComposeShadeLayout.install(module,loader,hooks,value->ready&&forceSplit(enabled,new Configuration(value.getConfiguration())));
+                ComposeShadeLayout.install(module,loader,hooks,()->ready&&enabled,
+                        value->forceSplit(enabled,value.getConfiguration()));
                 ready=true;
                 note("SHADE_READY hydrated repository");
                 return;
@@ -96,8 +98,8 @@ public final class LandscapeShade {
     private static boolean installCompose(Hooks module, ClassLoader loader) {
         List<Hooks.HookHandle> composeHooks = new ArrayList<>();
         try {
-            ComposeShadeLayout.install(module, loader, composeHooks,
-                    value -> ready && forceSplit(enabled, new Configuration(value.getConfiguration())));
+            ComposeShadeLayout.install(module, loader, composeHooks, () -> ready && enabled,
+                    value -> forceSplit(enabled, value.getConfiguration()));
             hooks.addAll(composeHooks);
             return true;
         } catch (Throwable unavailable) {
@@ -200,7 +202,7 @@ public final class LandscapeShade {
     }
 
     static boolean forceSplit(boolean userEnabled, Configuration config) {
-        return userEnabled && ShadePolicy.forceSplit(true, config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenWidthDp);
+        return ShadePolicy.forceSplit(userEnabled, config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenWidthDp);
     }
 
     /** Called after Application.onCreate regardless of whether SystemUiHost connected. */
@@ -232,23 +234,37 @@ public final class LandscapeShade {
 
     private static void load() {
         if (!ready) return;
+        main.removeCallbacks(retryLoad);
+        reads.request();
+    }
+
+    private static void readSettings(CoalescedRead.Ticket ticket) {
         worker.execute(() -> {
+            if (!ticket.current()) { main.post(ticket::finish); return; }
             // The module process may be stopped; the last stored snapshot keeps the user's choice, including off.
-            HostSnapshot snapshot = HostSnapshot.open(context, "shade");
-            HostSnapshot.Result read = snapshot.read(() ->
-                    context.getContentResolver().call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
-            if (read.report()) note("SHADE_SETTINGS " + read.summary());
-            boolean next = read.config() != null && read.config().getBoolean("enabled", false), failed = !read.live();
-            long delay = snapshot.retryDelay(3000);
-            main.post(() -> {
-                if (!ready) return;
-                boolean changed = enabled != next;
-                if (changed) { enabled = next; refresh(); }
-                if (changed || read.report() || !failed && !configLogged) note("SHADE_CONFIG enabled=" + enabled + " panels=" + panels.size() + " live=" + !failed);
-                if (!failed) configLogged = true;
-                main.removeCallbacks(retryLoad);
-                if (failed) main.postDelayed(retryLoad, delay);
-            });
+            try {
+                HostSnapshot snapshot = HostSnapshot.open(context, "shade");
+                HostSnapshot.Result read = snapshot.read(() ->
+                        context.getContentResolver().call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
+                if (read.report()) note("SHADE_SETTINGS " + read.summary());
+                boolean next = read.config() != null && read.config().getBoolean("enabled", false);
+                long delay = snapshot.retryDelay(3000);
+                main.post(() -> {
+                    if (!ticket.finish() || !ready) return;
+                    boolean changed = enabled != next;
+                    if (changed) { enabled = next; refresh(); }
+                    if (changed || read.report() || read.live() && !configLogged)
+                        note("SHADE_CONFIG enabled=" + enabled + " panels=" + panels.size() + " live=" + read.live());
+                    if (read.live()) configLogged = true;
+                    else if (ready) main.postDelayed(retryLoad, delay);
+                });
+            } catch (RuntimeException | LinkageError failure) {
+                main.post(() -> {
+                    if (!ticket.finish() || !ready) return;
+                    note("SHADE_SETTINGS_UNAVAILABLE " + failure.getClass().getSimpleName());
+                    main.postDelayed(retryLoad, 3000);
+                });
+            }
         });
     }
     private static final Runnable retryLoad = LandscapeShade::load;

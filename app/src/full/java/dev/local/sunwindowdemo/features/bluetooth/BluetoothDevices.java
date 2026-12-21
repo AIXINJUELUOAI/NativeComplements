@@ -27,7 +27,13 @@ import static dev.local.sunwindowdemo.features.bluetooth.BluetoothFooterAccess.p
 
 final class BluetoothDevices {
     interface Listener {
-        void changed(Map<BluetoothDevice, BluetoothPanel.Device> devices, BluetoothDevice newHeadset);
+        void changed(Map<BluetoothDevice, Connection> devices, BluetoothDevice newHeadset);
+    }
+
+    /** Native connection lifetime and one immutable UI reading of it. */
+    record Connection(Tracked owner, BluetoothPanel.Device device) {
+        boolean current() { return owner.current; }
+        boolean sameConnection(Connection other) { return other != null && owner == other.owner; }
     }
 
     private static final String SYSTEM_UI = "com.android.systemui.";
@@ -149,11 +155,12 @@ final class BluetoothDevices {
             Object result = chain.proceed();
             Object tracker = chain.getArg(trackerParameter);
             try {
-                userTracker = tracker;
                 Object instance = chain.getThisObject();
                 synchronized (this) {
-                    if (worker == null) controller = instance;
-                    else worker.post(() -> attach(instance));
+                    if (worker == null) {
+                        controller = instance;
+                        userTracker = tracker;
+                    } else worker.post(() -> attach(instance, tracker));
                 }
             } catch (RuntimeException error) {
                 note.accept("BLUETOOTH_CENTER_CONTROLLER " + error.getClass().getSimpleName());
@@ -185,7 +192,8 @@ final class BluetoothDevices {
         this.worker = worker;
         this.listener = listener;
         Object initial = controller;
-        if (initial != null) worker.post(() -> attach(initial));
+        Object tracker = userTracker;
+        if (initial != null) worker.post(() -> attach(initial, tracker));
     }
 
     boolean isOwner() {
@@ -200,11 +208,13 @@ final class BluetoothDevices {
     }
 
     // Controller state and both kinds of device subscription are confined to the worker.
-    private void attach(Object instance) {
+    private void attach(Object instance, Object tracker) {
         try {
             if (subscription != null) removeCallback.invoke(controller, subscription);
-            if (controller != instance) hasSnapshot = false;
+            if (controller != instance) clear();
             controller = instance;
+            userTracker = tracker;
+            subscription = null;
             subscription = proxy(controllerCallback, (unused, method, args) -> {
                 // Both native state callbacks can arrive together for one connection change.
                 worker.removeCallbacks(refreshPending);
@@ -276,8 +286,8 @@ final class BluetoothDevices {
     }
 
     private void emit(BluetoothDevice newcomer) {
-        var result = new LinkedHashMap<BluetoothDevice, BluetoothPanel.Device>();
-        for (Tracked tracked : devices.values()) result.put(tracked.device, tracked.read());
+        var result = new LinkedHashMap<BluetoothDevice, Connection>();
+        for (Tracked tracked : devices.values()) result.put(tracked.device, new Connection(tracked, tracked.read()));
         listener.changed(java.util.Collections.unmodifiableMap(result), newcomer);
     }
 
@@ -286,6 +296,7 @@ final class BluetoothDevices {
         final Object cached;
         final EarbudModel model;
         final boolean audioHeadset;
+        volatile boolean current = true;
         Bitmap icon;
         Object cachedSubscription;
         Object metadataSubscription;
@@ -346,6 +357,7 @@ final class BluetoothDevices {
         }
 
         void close() {
+            current = false;
             try {
                 if (cachedSubscription != null) unregisterCached.invoke(cached, cachedSubscription);
             } catch (ReflectiveOperationException | RuntimeException ignored) { }

@@ -293,6 +293,7 @@ def verify_lineage_admission(base):
     companion = 'Lcom/android/server/companion/devicepresence/CompanionServiceConnector;'
     connector = 'Lcom/android/internal/infra/ServiceConnector$Impl;'
     phantom = AM + 'PhantomProcessList;'
+    shell = AM + 'ActivityManagerShellCommand;'
     concurrency = 'Lcom/android/server/job/JobConcurrencyManager;'
     job_status = 'Lcom/android/server/job/controllers/JobStatus;'
     scheduler = 'Lcom/android/server/job/JobSchedulerService;'
@@ -313,9 +314,12 @@ def verify_lineage_admission(base):
         connector: {'bindService': '(Landroid/content/ServiceConnection;)Z',
                     'enqueueJobThread': '(Lcom/android/internal/infra/ServiceConnector$Job;)V'},
         OPTIMIZER: {'freezeAppAsyncInternalLSP': f'({PROC}JZ)V', 'freezeAppAsyncLSP': f'({PROC}J)V',
+                    'forceFreezeAppAsyncLSP': f'({PROC})V',
                     'unfreezeAppLSP': f'({PROC}I)V'},
         FREEZE_HANDLER: {'handleMessage': '(Landroid/os/Message;)V', 'freezeProcess': f'({PROC})V'},
-        CACHED_RECORD: {'isFreezeSticky': '()Z'},
+        CACHED_RECORD: {'isFreezeSticky': '()Z', 'isPendingFreeze': '()Z', 'isFrozen': '()Z',
+                        'getFreezeUnfreezeTime': '()J'},
+        shell: {'runFreeze': '(Ljava/io/PrintWriter;Z)I'},
         ANDROID_PROCESS: {'getUidForPid': '(I)I'},
         AM + 'psc/OomAdjuster;': {'getFreezePolicy': f'({STATE})Z', 'updateAppFreezeStateLSP': f'({STATE}IZII)V'},
         FREEZER: {'freezeBinder': '(IZI)I'},
@@ -373,10 +377,14 @@ def verify_lineage_admission(base):
     assert needed <= available, (base.name, 'freezer reflection preflight', sorted(needed - available))
     for owner, caller, callee in (
             (OPTIMIZER, 'freezeAppAsyncLSP', 'freezeAppAsyncInternalLSP'),
+            (OPTIMIZER, 'forceFreezeAppAsyncLSP', 'freezeAppAsyncInternalLSP'),
             (FREEZE_HANDLER, 'handleMessage', 'freezeProcess'),
             (AMS_LOCAL, 'cleanUpServices', 'cleanUpServices'),
             (SERVICES, 'performServiceRestartLocked', 'bringUpServiceLocked')):
         assert callee in calls(instructions(code, owner, caller, members[owner][caller])), (base.name, caller)
+    refs = instructions(code, shell, 'runFreeze', members[shell]['runFreeze'])
+    names = calls(refs)
+    assert names.index('setFreezeSticky') < names.index('forceFreezeAppAsyncLSP'), 'native explicit freeze'
 
     refs = instructions(code, ACCOUNT_SESSION, 'bindToAuthenticator', f'({STRING})Z')
     i = next(i for i, r in enumerate(refs) if r.get('method') == {

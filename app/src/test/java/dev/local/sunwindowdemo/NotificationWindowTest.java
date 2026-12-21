@@ -26,9 +26,12 @@ public class NotificationWindowTest {
         WindowCommands.observe(reply->{
             var receiver=SystemUiLaunchers.receiver(main,reply);
             receiver.send(-1,null);
+            receiver.send(1,null);
             receiver.send(0,new Bundle());
             Bundle wrong=new Bundle();
             wrong.putString("dispatched","false");wrong.putBoolean("superseded",false);
+            receiver.send(0,wrong);
+            wrong.putBoolean("dispatched",false);
             receiver.send(0,wrong);
             Bundle dispatched=new Bundle();
             dispatched.putBoolean("dispatched",true);dispatched.putBoolean("superseded",false);dispatched.putInt("taskId",83);

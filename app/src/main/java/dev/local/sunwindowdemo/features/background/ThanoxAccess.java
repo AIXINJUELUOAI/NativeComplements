@@ -13,7 +13,7 @@ final class ThanoxAccess {
     private static final String DESCRIPTOR = "github.tornaco.android.thanos.core.IThanos";
     private static final String[] PACKAGES = {"github.tornaco.android.thanos", "github.tornaco.android.thanos.pro"};
     private static final String[] SERVICES = {"thanos", Context.TV_INPUT_SERVICE};
-    record Probe(StartupControl.Arbitration state, IBinder binder) {}
+    record Probe(boolean installed, IBinder binder) {}
 
     private ThanoxAccess() {}
 
@@ -24,10 +24,9 @@ final class ThanoxAccess {
             Object result = chain.proceed();
             String name = (String) chain.getArg(0);
             if ("thanos".equals(name) || Context.TV_INPUT_SERVICE.equals(name)) {
-                // Registry calls can come from a service holding its own lock. Verify remote
-                // descriptors only on the worker; a local interface can be recognized inline.
-                boolean matches = chain.getArg(1) instanceof IBinder binder && binder.queryLocalInterface(DESCRIPTOR) != null;
-                startup.thanoxChanged(matches);
+                // Either name can publish a remote Binder. Invalidate first and verify the
+                // package and descriptor on the worker, outside the service's locks.
+                startup.thanoxChanged(true);
             }
             return result;
         });
@@ -41,10 +40,10 @@ final class ThanoxAccess {
             IBinder candidate = (IBinder) check.invoke(null, name);
             if (candidate != null && candidate.isBinderAlive() && DESCRIPTOR.equals(candidate.getInterfaceDescriptor())
                     && candidate.pingBinder()) {
-                return new Probe(arbitration(installed, true), candidate);
+                return new Probe(installed, candidate);
             }
         }
-        return new Probe(arbitration(installed, false), null);
+        return new Probe(installed, null);
     }
 
     private static boolean installed(PackageManager pm) {
@@ -63,9 +62,4 @@ final class ThanoxAccess {
         return false;
     }
 
-    static StartupControl.Arbitration arbitration(boolean installed, boolean running) {
-        if (installed && running) return StartupControl.Arbitration.THANOX;
-        // Other transports are possible, and a loaded service can outlive its installed package.
-        return installed || running ? StartupControl.Arbitration.UNKNOWN : StartupControl.Arbitration.AVAILABLE;
-    }
 }

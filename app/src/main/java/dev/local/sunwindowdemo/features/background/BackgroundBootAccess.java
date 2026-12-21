@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -56,7 +57,7 @@ final class BackgroundBootAccess {
                 return nativeResult;
             }
             String component = receiver.name == null ? null : new ComponentName(receiver.packageName, receiver.name).flattenToString();
-            var mode = host.launch(receiver.applicationInfo, component, receiver.processName, StartupControl.Origin.SELF_START);
+            var mode = host.launch(Path.BOOT, receiver.applicationInfo, component, receiver.processName, StartupControl.Origin.SELF_START);
             if (mode == StartupControl.Mode.NATIVE) return nativeResult;
             boolean blocked = mode == StartupControl.Mode.DENY;
             try {
@@ -74,8 +75,7 @@ final class BackgroundBootAccess {
             return "NativeComplements: boot autostart off";
         });
         host.freezerEvent("AUTOSTART_BOOT_READY");
-        try { scheduleOriginal(module, loader, host, record, boot); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_BOOT_SCHEDULE", failure); }
+        host.installPath(Path.BOOT_SCHEDULING, "STARTUP_BOOT_SCHEDULE", () -> scheduleOriginal(module, loader, host, record, boot));
     }
 
     private static void scheduleOriginal(Hooks module, ClassLoader loader, BackgroundHost host, Class<?> record, BootRecord boot)
@@ -131,7 +131,7 @@ final class BackgroundBootAccess {
                         && resolved.activityInfo != null && (Integer) getState.invoke(broadcast, i) == DELIVERY_DELIVERED) {
                     var app = resolved.activityInfo;
                     var component = app.name == null ? null : new ComponentName(app.packageName, app.name);
-                    if (component != null && host.launch(app.applicationInfo, component.flattenToString(), app.processName,
+                    if (component != null && host.launch(Path.BOOT_SCHEDULING, app.applicationInfo, component.flattenToString(), app.processName,
                             StartupControl.Origin.SELF_START) == StartupControl.Mode.ALLOW) {
                         host.recordLaunch(Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(bootIntent.getAction()) ? "BOOT_LOCKED" : "BOOT",
                                 "DELIVERED", Process.SYSTEM_UID, app.applicationInfo,

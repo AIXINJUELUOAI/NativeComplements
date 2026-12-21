@@ -84,7 +84,7 @@
   "PanelViews.java": "Provide shared panel size, artwork and app grid access without giving game mode a task control interface.",
   "WindowRouting.java": "Project launch, share, installer, fullscreen and parking decisions into synchronous value operations.",
   "WindowCommands.java": "Own separate per-click receipt observations and expose cancellable deadlines without undoing committed launches. Timer cleanup failures cannot hide a final verdict or prevent another cancellation.",
-  "SystemUiLaunchers.java": "Bind native targets to typed launch commands and distinguish a local rejection from transport uncertainty.",
+  "SystemUiLaunchers.java": "Bind native targets to typed launch commands. Notifications and suggestions share a preparation/submission boundary; an incomplete receipt or transport uncertainty never authorizes resending. NotificationWindow hands off only to the current host. SystemUiHost never reorders from a receipt's task number: WindowEngine carries the bound Task through START, restores any owned layout before attempting presentation, rechecks the original focus and live lease within the launch deadline, and reports the actual outcome over protocol 16.",
   "FreeformEnablePolicy.java": "Build existing enablement checks in window-runtime, keeping the manager's prompt and confirmation flow.",
   "SuggestionEnvironment.java": "Share WMS foreground and input-method observations with companion hosts. Inject the optional input handler separately and sample external services outside the WM lock.",
   "CleanupGrace.java": "Track cleanup protection using explicit elapsed time, independently of native task references.",

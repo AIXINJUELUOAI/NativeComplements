@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix="smsblocking-check-") as output:
                         str(source.parent / "background/BackgroundLaunchLog.java"),
                         str(source.parent / "background/BackgroundStore.java"),
                         *map(str, (root / "background-runtime/src/main/java/dev/local/sunwindowdemo/features/background").glob("*.java")),
+                        str(root / "background-core/src/main/java/dev/local/sunwindowdemo/background/internal/StartupRules.java"),
                         str(source.parent.parent / "core/HostSnapshot.java"),
                         str(source.parent.parent / "core/ModuleIdentity.java"),
                         str(source.parent.parent / "core/LauncherTargets.java")], check=True)

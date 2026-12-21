@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import android.Manifest;
 import android.content.ComponentName;
 import android.content.Context;
@@ -162,7 +163,7 @@ final class BackgroundBindAccess {
                 bind.lookedUp = true;
                 Object result = chain.proceed();
                 try {
-                    var decision = result != null && access.blocks(bind, result) ? StartupControl.Mode.DENY : StartupControl.Mode.NATIVE;
+                    var decision = result == null ? StartupControl.Mode.NATIVE : access.admit(bind, result);
                     return StartupExecution.launch(decision, () -> result, null);
                 }
                 catch (ReflectiveOperationException | RuntimeException failure) { return result; }
@@ -172,14 +173,11 @@ final class BackgroundBindAccess {
         host.launchEvent("READY");
         try { access.installServiceStopDiagnostics(module, loader); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("SERVICE_STOP_DIAGNOSTICS", failure); }
-        try { access.installStartService(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_START_SERVICE", failure); }
+        host.installPath(Path.SERVICE_START, "LAUNCH_START_SERVICE", () -> access.installStartService(module, loader));
         try { access.installPendingServiceScope(module, loader); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_PENDING_SERVICE", failure); }
-        try { access.installSyncScopes(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_SYNC", failure); }
-        try { access.installCompanionScope(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_COMPANION", failure); }
+        host.installPath(Path.SYNC_BIND, "LAUNCH_SYNC", () -> access.installSyncScopes(module, loader));
+        host.installPath(Path.COMPANION_BIND, "LAUNCH_COMPANION", () -> access.installCompanionScope(module, loader));
     }
 
     private void installCompanionScope(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
@@ -388,77 +386,87 @@ final class BackgroundBindAccess {
         finally { if (previous == null) current.remove(); else current.set(previous); }
     }
 
-    private boolean blocks(Bind bind, Object result) throws ReflectiveOperationException {
+    private StartupControl.Mode admit(Bind bind, Object result) throws ReflectiveOperationException {
         Object service = record.get(result);
-        if (service == null || targetUser.getInt(service) != 0) return false;
+        if (service == null || targetUser.getInt(service) != 0) return StartupControl.Mode.NATIVE;
         ApplicationInfo target = (ApplicationInfo) targetApp.get(service);
         if (target == null || !host.startupLive() || !host.startupManaged(target)
-                || (Integer) serviceUid.invoke(service) != target.uid) return false;
+                || (Integer) serviceUid.invoke(service) != target.uid) return StartupControl.Mode.NATIVE;
         var detail = (ServiceInfo) serviceInfo.get(service);
         String name = (String) targetProcess.get(service);
         Object manager = am.get(bind.services);
         if (detail == null || name == null || !target.packageName.equals(detail.packageName)
                 || definingUid.getInt(service) != target.uid || !target.packageName.equals(definingPackage.get(service))
                 || (detail.flags & ServiceInfo.FLAG_EXTERNAL_SERVICE) != 0 || sandboxService.getBoolean(service)
-                || manager != host.manager() || !Thread.holdsLock(globalLock.get(manager))) return false;
-        if (detail.name == null || !(bind.intent instanceof Intent request)) return false;
+                || manager != host.manager() || !Thread.holdsLock(globalLock.get(manager))) return StartupControl.Mode.NATIVE;
+        if (detail.name == null || !(bind.intent instanceof Intent request)) return StartupControl.Mode.NATIVE;
         ComponentName component = new ComponentName(detail.packageName, detail.name);
+        String resolved = component.flattenToString();
         if (bind.start && bind.caller == null && (bind.uid == 0 || bind.uid == 2000)) {
-            bind.explicitResume = host.startup.control.serviceStop(host.startup.target(target), component.flattenToString());
-            return false;
+            bind.explicitResume = host.startup.control.serviceStop(host.startup.target(target), resolved);
+            return StartupControl.Mode.NATIVE;
         }
         Object existingHost = serviceHost.invoke(service);
         boolean cold = existingHost == null || !(Boolean) isThreadReady.invoke(existingHost);
-        boolean wakes = bind.start || wakesService(bind, service, existingHost, request);
+        boolean wakes = bind.start || wakesService(bind, service, cold, request);
         String route = serviceRoute(bind.start, detail.permission, request.getAction());
-        String decision;
+        Path path = bind.start ? Path.SERVICE_START : Path.SERVICE_BIND;
         int source = bind.uid;
+        boolean systemRequest = bind.uid == Process.SYSTEM_UID && bind.pid == Process.myPid()
+                && "android".equals(bind.pkg) && component.equals(request.getComponent());
+        StartupControl.Origin origin;
         var companion = companionBind.get();
         var syncRequest = sync.get();
-        if ("COMPANION".equals(route) && companion != null && companion.component.equals(component)
-                && bind.uid == Process.SYSTEM_UID && bind.pid == Process.myPid()
-                && "android".equals(bind.pkg) && component.equals(request.getComponent())) {
+        if (systemRequest && "COMPANION".equals(route) && companion != null && component.equals(companion.component)) {
             route = companion.primary ? "COMPANION_PRIMARY" : "COMPANION_SECONDARY";
+            path = Path.COMPANION_BIND;
             companionRoles.put(service, companion.primary);
-            if (companion.primary) {
-                var mode = host.launch(target, component.flattenToString(), name, StartupControl.Origin.ACTIVE_SESSION);
-                decision = wakes && mode == StartupControl.Mode.DENY ? "BLOCKED_OFF" : "ALLOWED_ROLE";
-            } else {
-                decision = wakes ? requestDecision(source, target, component, name, "BLOCKED_OFF") : "ALLOWED_NATIVE";
-            }
-        } else if ("SYNC".equals(route) && syncRequest != null && syncRequest.uid == target.uid
-                && target.packageName.equals(syncRequest.pkg) && bind.uid == Process.SYSTEM_UID && bind.pid == Process.myPid()
-                && "android".equals(bind.pkg) && component.equals(request.getComponent())) {
+            origin = companion.primary ? StartupControl.Origin.COMPANION_PRIMARY : StartupControl.Origin.COMPANION_SECONDARY;
+        } else if (systemRequest && "SYNC".equals(route) && syncRequest != null && syncRequest.uid == target.uid
+                && target.packageName.equals(syncRequest.pkg)) {
             // startSync follows even if the binder was already published.
             route = syncRequest.route;
+            path = Path.SYNC_BIND;
             source = syncRequest.source;
-            decision = requestDecision(source, target, component, name, "BLOCKED_OFF");
+            origin = backgroundSource(source, target.uid);
         } else if (bind.automaticSource >= 0) {
             source = bind.automaticSource;
             if (StartupScheduleAccess.alarmSource() != null) route = "ALARM";
-            decision = requestDecision(source, target, component, name, "BLOCKED_OFF");
-        } else if ("NOTIFICATION_LISTENER".equals(route) && bind.uid == Process.SYSTEM_UID
-                && bind.pid == Process.myPid() && "android".equals(bind.pkg) && component.equals(request.getComponent())
-                && (bind.flags & Context.BIND_AUTO_CREATE) != 0) {
+            origin = backgroundSource(source, target.uid);
+        } else if (systemRequest && "NOTIFICATION_LISTENER".equals(route) && (bind.flags & Context.BIND_AUTO_CREATE) != 0) {
             // ManagedServices establishes a new listener connection even if onBind needn't run.
-            decision = requestDecision(source, target, component, name, "BLOCKED_OFF");
+            origin = StartupControl.Origin.ASSOCIATED_WAKE;
+        } else if (systemRequest && "NFC_HCE".equals(route)) {
+            origin = StartupControl.Origin.HCE_UNRESOLVED;
         } else if (!wakes) {
-            decision = "ALLOWED_NATIVE";
+            origin = StartupControl.Origin.EXISTING_CONNECTION;
         } else if (bind.uid == Process.SYSTEM_UID) {
-            decision = systemDecision(bind, request, component, route, detail, target, name);
+            origin = systemRequest && systemColdBind(route, detail.permission, bind.noActivityToken, bind.flags, request.getFlags())
+                    ? StartupControl.Origin.ASSOCIATED_WAKE : StartupControl.Origin.UNKNOWN;
         } else {
-            decision = appDecision(bind, target, manager, cold, component, name);
+            origin = appOrigin(bind, target, manager);
         }
+        var mode = host.launch(path, target, resolved, name, origin);
+        String decision = switch (mode) {
+            case ALLOW -> "ALLOWED_ON";
+            case DENY -> cold && bind.caller != null && origin == StartupControl.Origin.ASSOCIATED_WAKE
+                    ? "BLOCKED_COLD" : "BLOCKED_OFF";
+            case NATIVE -> switch (origin) {
+                case COMPANION_PRIMARY, HCE_UNRESOLVED -> "ALLOWED_ROLE";
+                case UNKNOWN -> "ALLOWED_UNKNOWN";
+                default -> "ALLOWED_NATIVE";
+            };
+        };
         try { host.recordLaunch(route, decision, source, target, component.flattenToShortString(), name, -1); }
         catch (RuntimeException ignored) { /* Diagnostic only. */ }
-        boolean denied = decision.startsWith("BLOCKED_");
+        boolean denied = mode == StartupControl.Mode.DENY;
         note(denied ? blocked : bind.uid == Process.SYSTEM_UID ? system : observed, source, target.uid,
                 bind.start ? "START_SERVICE" : "BIND", decision.toLowerCase(java.util.Locale.ROOT));
-        return denied;
+        return mode;
     }
 
-    private boolean wakesService(Bind bind, Object service, Object app, Intent intent) throws ReflectiveOperationException {
-        if (app == null || !(Boolean) isThreadReady.invoke(app)) return (bind.flags & Context.BIND_AUTO_CREATE) != 0;
+    private boolean wakesService(Bind bind, Object service, boolean cold, Intent intent) throws ReflectiveOperationException {
+        if (cold) return (bind.flags & Context.BIND_AUTO_CREATE) != 0;
         var binding = ((ArrayMap<?, ?>) bindings.get(service)).get(new Intent.FilterComparison(intent));
         if (binding == null) return true;
         if (received.getBoolean(binding)) {
@@ -467,44 +475,26 @@ final class BackgroundBindAccess {
         return !requested.getBoolean(binding);
     }
 
-    private String systemDecision(Bind bind, Intent request, ComponentName component, String route,
-            ServiceInfo info, ApplicationInfo target, String processName) {
-        if (bind.pid != Process.myPid() || !"android".equals(bind.pkg) || !component.equals(request.getComponent())) {
-            return "ALLOWED_UNKNOWN";
-        }
-        if (!systemColdBind(route, info.permission, bind.noActivityToken, bind.flags, request.getFlags())) {
-            return "NFC_HCE".equals(route) ? "ALLOWED_ROLE" : "ALLOWED_UNKNOWN";
-        }
-        return requestDecision(bind.uid, target, component, processName, "BLOCKED_OFF");
-    }
-
-    private String appDecision(Bind bind, ApplicationInfo target, Object manager, boolean cold,
-                                ComponentName component, String processName)
+    private StartupControl.Origin appOrigin(Bind bind, ApplicationInfo target, Object manager)
             throws ReflectiveOperationException {
         if (bind.caller == null || bind.pid <= 0 || bind.pkg == null
-                || bind.uid < 10000 || bind.uid >= 100000) return "ALLOWED_UNKNOWN";
+                || bind.uid < 10000 || bind.uid >= 100000) return StartupControl.Origin.UNKNOWN;
         Object caller = findCaller.invoke(manager, bind.caller);
         if (caller == null || callerUid.getInt(caller) != bind.uid || (Integer) pid.invoke(caller) != bind.pid
                 || (Boolean) isKilled.invoke(caller)) {
-            return "ALLOWED_UNKNOWN";
+            return StartupControl.Origin.UNKNOWN;
         }
         var source = (ApplicationInfo) callerApp.get(caller);
-        if (source == null || source.uid != bind.uid || !bind.pkg.equals(source.packageName)) return "ALLOWED_UNKNOWN";
-        boolean self = source.uid == target.uid && source.packageName.equals(target.packageName);
+        if (source == null || source.uid != bind.uid || !bind.pkg.equals(source.packageName)) return StartupControl.Origin.UNKNOWN;
         Object window = windowProcess.invoke(caller);
         if ((window != null && (Boolean) visibleActivities.invoke(window)) || host.foreground(bind.uid)
                 || (Integer) uidState.invoke(manager, bind.uid) <= 2)
-            return "ALLOWED_NATIVE";
-        return requestDecision(source.uid, target, component, processName, cold && !self ? "BLOCKED_COLD" : "BLOCKED_OFF");
+            return StartupControl.Origin.INTERACTION;
+        return backgroundSource(source.uid, target.uid);
     }
 
-    private String requestDecision(int source, ApplicationInfo target, ComponentName component, String processName, String denied) {
-        var origin = source == target.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
-        return switch (host.launch(target, component.flattenToString(), processName, origin)) {
-            case ALLOW -> "ALLOWED_ON";
-            case DENY -> denied;
-            case NATIVE -> "ALLOWED_NATIVE";
-        };
+    private static StartupControl.Origin backgroundSource(int source, int target) {
+        return source == target ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
     }
 
     static String serviceRoute(boolean start, String permission, String action) {
@@ -514,7 +504,7 @@ final class BackgroundBindAccess {
                 && android.nfc.cardemulation.HostApduService.SERVICE_INTERFACE.equals(action)) return "NFC_HCE";
         if (!start && COMPANION_PERMISSION.equals(permission) && COMPANION_ACTION.equals(action)) return "COMPANION";
         if ("android.permission.BIND_JOB_SERVICE".equals(permission)) return "JOB";
-        if ("android.accounts.AccountAuthenticator".equals(action)
+        if (ACCOUNT_ACTION.equals(action)
                 || "android.permission.BIND_ACCOUNT_AUTHENTICATOR".equals(permission)) return "ACCOUNT";
         if ("android.content.SyncAdapter".equals(action)
                 || "android.permission.BIND_SYNC_ADAPTER".equals(permission)) return "SYNC";

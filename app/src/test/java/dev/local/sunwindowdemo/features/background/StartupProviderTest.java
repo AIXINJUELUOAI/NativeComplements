@@ -74,10 +74,11 @@ public class StartupProviderTest {
     }
 
     @Test public void bothInstallationAndRunningEvidenceAreRequired() {
-        assertEquals(AVAILABLE, ThanoxAccess.arbitration(false, false));
-        assertEquals(UNKNOWN, ThanoxAccess.arbitration(false, true));
-        assertEquals(UNKNOWN, ThanoxAccess.arbitration(true, false));
-        assertEquals(THANOX, ThanoxAccess.arbitration(true, true));
+        assertEquals(AVAILABLE, StartupControl.thanoxEvidence(false, false, false));
+        assertEquals(UNKNOWN, StartupControl.thanoxEvidence(false, true, false));
+        assertEquals(UNKNOWN, StartupControl.thanoxEvidence(true, false, false));
+        assertEquals(AVAILABLE, StartupControl.thanoxEvidence(true, false, true));
+        assertEquals(THANOX, StartupControl.thanoxEvidence(true, true, false));
     }
 
     @Test public void activationWinsBeforeOrAfterAnEnableAndSurvivesProviderRecreation() throws Exception {

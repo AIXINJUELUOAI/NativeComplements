@@ -15,19 +15,13 @@ final class BackgroundStartup {
     private final BackgroundHost host;
     private Context context;
     private StartupStops journal;
-    private boolean resetPending;
-    private boolean waitingForLiveConfig;
-    private boolean releaseConfirmed;
     private final Object selectionLock = new Object();
     private long nativeSelection;
     private boolean providerReachable;
-    private StartupControl.Arbitration evidence = StartupControl.Arbitration.UNKNOWN;
-    private record Report(StartupControl.Arbitration status, String inputMethod) {}
-    private Report reported;
+    private StartupControl.ArbitrationReport reported;
     private String lastStatus;
     private final Object arbitrationLock = new Object();
     private long publication;
-    private long verifiedPublication;
     private IBinder thanoxBinder;
     private IBinder.DeathRecipient thanoxDeath;
     private boolean thanoxExited;
@@ -40,15 +34,17 @@ final class BackgroundStartup {
     }
 
     void thanoxChanged(boolean activation) {
+        invalidateThanox(activation);
+        host.worker.post(this::checkThanox);
+    }
+
+    private void invalidateThanox(boolean activation) {
+        boolean changed;
         synchronized (arbitrationLock) {
             publication++;
-            // Yield immediately. The worker still verifies installation before clearing preferences.
-            if (activation && control.arbitration() == StartupControl.Arbitration.AVAILABLE) {
-                control.arbitration(StartupControl.Arbitration.UNKNOWN);
-            }
+            changed = control.serviceRegistryChanged(activation);
         }
-        if (activation) host.startupProtectionChanged();
-        host.worker.post(this::checkThanox);
+        if (changed) host.startupProtectionChanged();
     }
 
     void connect(Context system, boolean observingStops) {
@@ -69,7 +65,7 @@ final class BackgroundStartup {
         long before;
         synchronized (selectionLock) { before = nativeSelection; }
         try {
-            String selected = StartupInputMethod.selectedPackage(context, identities);
+            var selected = StartupInputMethod.selectedIdentity(context, identities);
             synchronized (selectionLock) {
                 if (before == nativeSelection) inputMethodChanged(selected);
             }
@@ -81,11 +77,11 @@ final class BackgroundStartup {
         var app = target(info);
         synchronized (selectionLock) {
             nativeSelection++;
-            inputMethodChanged(app == null ? null : app.pkg());
+            inputMethodChanged(app);
         }
     }
 
-    private void inputMethodChanged(String selected) {
+    private void inputMethodChanged(StartupControl.Identity selected) {
         if (control.selectInputMethod(selected)) {
             host.startupProtectionChanged();
             host.worker.post(this::publishStatus);
@@ -97,17 +93,15 @@ final class BackgroundStartup {
         reported = null;
     }
 
+    void thanoxPackageChanged() {
+        thanoxExited = false;
+        invalidateThanox(true);
+        checkThanox();
+    }
+
     void configurationLoaded(boolean live) {
         providerReachable = live;
-        synchronized (arbitrationLock) {
-            if (live && releaseConfirmed && verifiedPublication == publication
-                    && evidence == StartupControl.Arbitration.AVAILABLE) {
-                waitingForLiveConfig = false;
-                releaseConfirmed = false;
-                control.arbitration(evidence);
-                host.startupProtectionChanged();
-            }
-        }
+        if (control.configurationLoaded(live)) host.startupProtectionChanged();
         if (stopsDirty) schedulePersist();
         publishStatus();
     }
@@ -174,69 +168,52 @@ final class BackgroundStartup {
 
     void checkThanox() {
         if (context == null) return;
-        StartupControl.Arbitration before;
         long observed;
         synchronized (arbitrationLock) { observed = publication; }
         StartupControl.Arbitration probe;
+        boolean exited = thanoxExited;
         try {
             var state = ThanoxAccess.state(context);
-            if (state.binder() != null) thanoxExited = false;
-            else if (thanoxBinder != null && evidence == StartupControl.Arbitration.THANOX
-                    && !thanoxBinder.isBinderAlive()) thanoxExited = true;
+            if (state.binder() != null) exited = false;
+            else if (thanoxBinder != null && control.arbitrationEvidence() == StartupControl.Arbitration.THANOX) exited = true;
             watchThanox(state.binder());
-            // After a verified live registration, disappearance of its Binder and absence of
-            // another live registration is stronger evidence than installation alone.
-            probe = thanoxExited ? StartupControl.Arbitration.AVAILABLE : state.state();
+            probe = StartupControl.thanoxEvidence(state.installed(), state.binder() != null, exited);
         } catch (ReflectiveOperationException | RemoteException | RuntimeException | LinkageError unavailable) {
             probe = control.arbitration() == StartupControl.Arbitration.THANOX
                     ? StartupControl.Arbitration.THANOX : StartupControl.Arbitration.UNKNOWN;
         }
+        boolean changed;
         synchronized (arbitrationLock) {
             if (observed != publication) return;
-            verifiedPublication = observed;
-            before = control.arbitration();
-            evidence = probe;
-            if (probe == StartupControl.Arbitration.THANOX) {
-                resetPending |= before != StartupControl.Arbitration.THANOX;
-                waitingForLiveConfig = true;
-                releaseConfirmed = false;
-            }
-            control.arbitration(probe != StartupControl.Arbitration.THANOX && waitingForLiveConfig
-                    ? StartupControl.Arbitration.UNKNOWN : probe);
+            thanoxExited = exited;
+            changed = control.arbitration(probe);
         }
-        if (before != control.arbitration()) host.startupProtectionChanged();
+        if (changed) host.startupProtectionChanged();
         publishStatus();
     }
 
     private void publishStatus() {
         if (context == null) return;
-        var visible = evidence == StartupControl.Arbitration.THANOX ? evidence
-                : host.startupLive() ? StartupControl.Arbitration.AVAILABLE : StartupControl.Arbitration.UNKNOWN;
-        String status = "status=" + visible + " config_live=" + providerReachable
+        var report = control.arbitrationReport();
+        String status = "status=" + report.status() + " config_live=" + providerReachable
                 + " stops_known=" + control.stopStateKnown();
         if (!status.equals(lastStatus)) {
             lastStatus = status;
             host.launchEvent("STARTUP_STATE " + status);
         }
         if (!providerReachable) return;
-        var report = new Report(visible, visible == StartupControl.Arbitration.AVAILABLE ? control.inputMethod() : null);
-        if (!report.equals(reported) || resetPending) try {
+        if (!report.equals(reported)) try {
             Bundle extras = new Bundle();
-            extras.putBoolean(BackgroundStore.RESET_AUTOSTART, resetPending);
+            extras.putBoolean(BackgroundStore.RESET_AUTOSTART, report.reset());
             extras.putString(BackgroundStore.STARTUP_INPUT_METHOD, report.inputMethod());
             Bundle ack = context.getContentResolver().call(BackgroundStore.URI, BackgroundStore.REPORT_STARTUP_STATUS,
-                    visible.name(), extras);
-            if (ack != null) {
-                resetPending = !ack.getBoolean("saved");
+                    report.status().name(), extras);
+            if (ack != null && ack.getBoolean("saved")) {
                 reported = report;
+                if (control.arbitrationSaved(report)) host.requestReload();
             } else {
                 reported = null;
             }
         } catch (RuntimeException ignored) { reported = null; /* Provider may not be available before boot. */ }
-        if (reported != null && waitingForLiveConfig && !releaseConfirmed && !resetPending
-                && evidence == StartupControl.Arbitration.AVAILABLE) {
-            releaseConfirmed = true;
-            host.requestReload();
-        }
     }
 }

@@ -16,8 +16,8 @@ import android.os.HandlerThread;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
+import dev.local.sunwindowdemo.features.shade.OutdoorRefreshPolicy.Trigger;
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Options;
-import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Trigger;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
@@ -56,42 +56,51 @@ public final class OutdoorRefreshModule {
             var notifyChanged = director.getMethod("notifyDesiredDisplayModeSpecsChangedLocked");
             var getVotes = storageField.getType().getMethod("getVotes", int.class);
             if (getVotes.getReturnType() != SparseArray.class) throw new NoSuchMethodException("display votes");
-            module.hook(getVotes).intercept(chain -> {
-                Object result = chain.proceed();
-                var current = session;
-                if (current == null || chain.getThisObject() != current.storage
-                        || (int) chain.getArg(0) != DISPLAY) return result;
-                Object activeVote = current.activeVote;
-                if (activeVote == null || result == null) return result;
-                @SuppressWarnings("unchecked")
-                var votes = (SparseArray<Object>) result;
-                if (votes.indexOfKey(priority) >= 0) return result;
-                var scopedVotes = votes.clone();
-                scopedVotes.put(priority, activeVote);
-                return scopedVotes;
-            });
-            module.deoptimize(director.getMethod("getDesiredDisplayModeSpecs", int.class));
-            module.hook(director.getMethod("start", SensorManager.class))
-                    .intercept(chain -> {
-                Object result = chain.proceed();
-                if (session != null) return result;
-                try {
-                    var instance = chain.getThisObject();
-                    var context = (Context) contextField.get(instance);
-                    if (!PixelOsShade.supports(context)) return result;
-                    var worker = new HandlerThread(TAG);
-                    worker.start();
-                    var handler = new Handler(worker.getLooper());
-                    var current = new Session(context, handler,
-                            (SensorManager) chain.getArg(0), instance, lockField.get(instance),
-                            storageField.get(instance), notifyChanged, physical, supported, combinedVote);
-                    session = current;
-                    handler.post(current::start);
-                } catch (ReflectiveOperationException | RuntimeException error) {
-                    Log.w(TAG, "Could not attach display policy", error);
-                }
-                return result;
-            });
+            var start = director.getMethod("start", SensorManager.class);
+            if (!module.deoptimize(director.getMethod("getDesiredDisplayModeSpecs", int.class)))
+                throw new IllegalStateException("display vote dispatch");
+            try (var hooks = module.group()) {
+                hooks.hook(getVotes).intercept(chain -> {
+                    Object result = chain.proceed();
+                    var current = session;
+                    if (current == null || chain.getThisObject() != current.storage
+                            || (int) chain.getArg(0) != DISPLAY) return result;
+                    Object activeVote = current.activeVote;
+                    if (activeVote == null || result == null) return result;
+                    @SuppressWarnings("unchecked")
+                    var votes = (SparseArray<Object>) result;
+                    if (votes.indexOfKey(priority) >= 0) return result;
+                    var scopedVotes = votes.clone();
+                    scopedVotes.put(priority, activeVote);
+                    return scopedVotes;
+                });
+                hooks.hook(start).intercept(chain -> {
+                    Object result = chain.proceed();
+                    synchronized (this) {
+                        if (session != null) return result;
+                        HandlerThread worker = null;
+                        try {
+                            var instance = chain.getThisObject();
+                            var context = (Context) contextField.get(instance);
+                            if (!PixelOsShade.supports(context)) return result;
+                            worker = new HandlerThread(TAG);
+                            worker.start();
+                            var handler = new Handler(worker.getLooper());
+                            var current = new Session(context, handler, (SensorManager) chain.getArg(0),
+                                    instance, lockField.get(instance), storageField.get(instance), notifyChanged,
+                                    physical, supported, combinedVote);
+                            session = current;
+                            if (!handler.post(current::start)) throw new IllegalStateException("display worker stopped");
+                        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                            session = null;
+                            if (worker != null) worker.quit();
+                            Log.w(TAG, "Could not attach display policy", error);
+                        }
+                    }
+                    return result;
+                });
+                hooks.commit();
+            }
             Log.i(TAG, "Outdoor refresh hook installed, priority " + priority);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.w(TAG, "Outdoor refresh unavailable", error);
@@ -118,10 +127,11 @@ public final class OutdoorRefreshModule {
         private final Method notifyChanged, physical, supported;
         private final Constructor<?> combined;
         private final Runnable readSettings = this::readSettings;
+        private Display.Mode fixedMode;
         private Object fixedVote;
         private volatile Object activeVote;
         private Options options = DEFAULTS;
-        private boolean started, listeningToLight, screenOn;
+        private boolean started, listeningToLight, screenOn, refreshPending;
         private float lastLux = Float.NaN;
 
         Session(Context context, Handler handler, SensorManager sensors, Object director, Object lock,
@@ -152,40 +162,26 @@ public final class OutdoorRefreshModule {
 
         private void startMonitoring() {
             if (started) return;
+            boolean displayRegistered = false, packagesRegistered = false;
+            var packagesChanged = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                            && Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())) return;
+                    readSettings();
+                }
+            };
             try {
-                var display = displays.getDisplay(DISPLAY);
-                if (display == null) return;
-                var currentMode = display.getMode();
-                for (var mode : display.getSupportedModes()) {
-                    if (mode.getPhysicalWidth() == currentMode.getPhysicalWidth()
-                            && mode.getPhysicalHeight() == currentMode.getPhysicalHeight()
-                            && Math.abs(mode.getRefreshRate() - TARGET_HZ) < 0.01f
-                            && mode.getAlternativeRefreshRates().length == 0) {
-                        float rate = mode.getRefreshRate();
-                        fixedVote = combined.newInstance(List.of(physical.invoke(null, rate, rate),
-                                supported.invoke(null, List.of(mode.getModeId()))));
-                        Log.i(TAG, "Fixed 120 Hz group available, display mode " + mode.getModeId());
-                        break;
-                    }
-                }
-                if (fixedVote == null) {
-                    Log.w(TAG, "No fixed 120 Hz group found on the default display");
-                    return;
-                }
-                displays.registerDisplayListener(handler::post, DisplayManager.EVENT_TYPE_DISPLAY_STATE
-                        | DisplayManager.EVENT_TYPE_DISPLAY_BRIGHTNESS, this);
+                displays.registerDisplayListener(handler::post, DisplayManager.EVENT_TYPE_DISPLAY_ADDED
+                        | DisplayManager.EVENT_TYPE_DISPLAY_REMOVED | DisplayManager.EVENT_TYPE_DISPLAY_CHANGED
+                        | DisplayManager.EVENT_TYPE_DISPLAY_STATE | DisplayManager.EVENT_TYPE_DISPLAY_BRIGHTNESS, this);
+                displayRegistered = true;
                 var packages = new IntentFilter();
                 packages.addAction(Intent.ACTION_PACKAGE_ADDED);
                 packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
                 packages.addDataScheme("package");
                 packages.addDataSchemeSpecificPart(APP_PACKAGE, android.os.PatternMatcher.PATTERN_LITERAL);
-                context.registerReceiver(new BroadcastReceiver() {
-                    @Override public void onReceive(Context context, Intent intent) {
-                        if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
-                                && Intent.ACTION_PACKAGE_REMOVED.equals(intent.getAction())) return;
-                        readSettings();
-                    }
-                }, packages, null, handler, Context.RECEIVER_NOT_EXPORTED);
+                context.registerReceiver(packagesChanged, packages, null, handler, Context.RECEIVER_NOT_EXPORTED);
+                packagesRegistered = true;
                 context.getContentResolver().registerContentObserver(OutdoorRefreshSettings.URI, false,
                         new ContentObserver(handler) {
                             @Override public void onChange(boolean selfChange) {
@@ -194,10 +190,16 @@ public final class OutdoorRefreshModule {
                             }
                         });
                 started = true;
-                readSettings();
-            } catch (ReflectiveOperationException | RuntimeException error) {
+            } catch (RuntimeException error) {
+                if (packagesRegistered) {
+                    try { context.unregisterReceiver(packagesChanged); } catch (RuntimeException ignored) {}
+                }
+                if (displayRegistered) {
+                    try { displays.unregisterDisplayListener(this); } catch (RuntimeException ignored) {}
+                }
                 Log.w(TAG, "Could not monitor outdoor refresh triggers", error);
             }
+            if (started) readSettings();
         }
 
         private void readSettings() {
@@ -214,40 +216,80 @@ public final class OutdoorRefreshModule {
         }
 
         private void update(boolean reset) {
-            var display = displays.getDisplay(DISPLAY);
-            screenOn = display != null && display.getState() == Display.STATE_ON;
-            boolean useLight = screenOn && options.enabled() && options.trigger() == Trigger.LIGHT;
+            try {
+                var display = displays.getDisplay(DISPLAY);
+                screenOn = display != null && display.getState() == Display.STATE_ON;
+                updateMode(screenOn && options.enabled() ? display : null);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                fixedMode = null;
+                fixedVote = null;
+                Log.w(TAG, "Could not read the default display mode", error);
+            }
+            boolean useLight = fixedVote != null && options.trigger() == Trigger.LIGHT;
             if (useLight != listeningToLight) {
                 lastLux = Float.NaN;
-                if (useLight) {
-                    var sensor = sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
-                    listeningToLight = sensor != null && sensors.registerListener(this, sensor,
-                            SensorManager.SENSOR_DELAY_NORMAL, handler);
-                } else {
-                    sensors.unregisterListener(this);
+                try {
+                    if (useLight) {
+                        var sensor = sensors.getDefaultSensor(Sensor.TYPE_LIGHT);
+                        listeningToLight = sensor != null && sensors.registerListener(this, sensor,
+                                SensorManager.SENSOR_DELAY_NORMAL, handler);
+                    } else {
+                        listeningToLight = false;
+                        sensors.unregisterListener(this);
+                    }
+                } catch (RuntimeException unavailable) {
                     listeningToLight = false;
+                    Log.w(TAG, "Could not change ambient light observation", unavailable);
                 }
             }
             evaluate(reset);
         }
 
+        private void updateMode(Display display) throws ReflectiveOperationException {
+            Display.Mode next = null;
+            if (display != null) {
+                var current = display.getMode();
+                for (var mode : display.getSupportedModes()) {
+                    if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                            && mode.getPhysicalHeight() == current.getPhysicalHeight()
+                            && Math.abs(mode.getRefreshRate() - TARGET_HZ) < 0.01f
+                            && mode.getAlternativeRefreshRates().length == 0) {
+                        next = mode;
+                        break;
+                    }
+                }
+            }
+            if (java.util.Objects.equals(fixedMode, next)) return;
+            fixedMode = next;
+            if (next == null) fixedVote = null;
+            else {
+                float rate = next.getRefreshRate();
+                fixedVote = combined.newInstance(List.of(physical.invoke(null, rate, rate),
+                        supported.invoke(null, List.of(next.getModeId()))));
+            }
+        }
+
         private void evaluate(boolean reset) {
-            boolean alreadyActive = !reset && activeVote != null;
-            boolean active = options.enabled() && screenOn && switch (options.trigger()) {
-                case MANUAL -> true;
-                case BRIGHTNESS -> readBrightness() >= (alreadyActive
-                        ? Math.max(1, options.brightness() - 3) : options.brightness());
-                case LIGHT -> lastLux >= (alreadyActive ? options.light() * 0.85f : options.light());
-            };
-            if (active == (activeVote != null)) return;
+            var trigger = options.trigger();
+            float sample = lastLux;
+            if (options.enabled() && screenOn && trigger == Trigger.BRIGHTNESS) sample = readBrightness();
+            int threshold = trigger == Trigger.BRIGHTNESS ? options.brightness() : options.light();
+            boolean active = !refreshPending && OutdoorRefreshPolicy.vote(options.enabled(), screenOn, fixedVote != null,
+                    trigger, sample, threshold, !reset && activeVote == fixedVote);
+            Object vote = active ? fixedVote : null;
+            if (!refreshPending && vote == activeVote) return;
             synchronized (lock) {
-                activeVote = active ? fixedVote : null;
+                activeVote = vote;
                 try {
                     notifyChanged.invoke(director);
+                    refreshPending = false;
                     Log.i(TAG, (active ? "Requested fixed 120 Hz" : "Restored default display policy")
                             + " (" + options.trigger() + ")");
-                } catch (ReflectiveOperationException | RuntimeException error) {
+                } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
                     activeVote = null;
+                    // Native may have already consumed an override. Restore on the next display
+                    // or configuration event even though this adapter no longer supplies a vote.
+                    refreshPending = true;
                     Log.w(TAG, "Could not update display policy", error);
                 }
             }
@@ -267,7 +309,7 @@ public final class OutdoorRefreshModule {
         @Override public void onDisplayChanged(int id) { if (id == DISPLAY) update(false); }
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) {}
         @Override public void onSensorChanged(SensorEvent event) {
-            if (!listeningToLight) return;
+            if (!listeningToLight || event.values.length == 0) return;
             lastLux = event.values[0];
             evaluate(false);
         }

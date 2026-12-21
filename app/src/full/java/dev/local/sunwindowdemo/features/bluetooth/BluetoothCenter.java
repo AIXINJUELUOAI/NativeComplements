@@ -54,12 +54,15 @@ public final class BluetoothCenter {
         static final FooterState HIDDEN = new FooterState(false, "", false);
     }
     private record OpenDialog(Dialog dialog, BluetoothPanel panel, BluetoothDevice headset,
-                              Map<BluetoothDevice, Accessory> accessories) {}
+                              BluetoothDevices.Connection connection, Map<BluetoothDevice, Accessory> accessories) {}
     private static final class Accessory {
+        final BluetoothDevices.Connection connection;
         EarbudControl.Snapshot confirmed;
         EarbudControl.Request request;
         EarbudMonitor monitor;
         String error = "";
+
+        Accessory(BluetoothDevices.Connection connection) { this.connection = connection; }
 
         void close() {
             if (request != null) request.cancel();
@@ -84,7 +87,7 @@ public final class BluetoothCenter {
     private boolean centerEnabled;
     private boolean popupEnabled;
     private volatile boolean viewModelReady;
-    private volatile Map<BluetoothDevice, BluetoothPanel.Device> connected = Map.of();
+    private volatile Map<BluetoothDevice, BluetoothDevices.Connection> connected = Map.of();
     private final Map<BluetoothDevice, EarbudControl.Battery> batteries = new LinkedHashMap<>();
     private final Map<BluetoothDevice, EarbudControl.Strength> knownStrengths = new LinkedHashMap<>();
     private final Map<BluetoothDevice, Object> batteryAttempts = new java.util.concurrent.ConcurrentHashMap<>();
@@ -97,11 +100,12 @@ public final class BluetoothCenter {
         footerState = access.newState(FooterState.HIDDEN);
     }
 
-    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
+    public static synchronized void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT != 37 || installed != null) return;
-        try {
+        try (var group = module.group()) {
             var center = new BluetoothCenter(loader, note);
-            center.installHooks(module);
+            center.installHooks(group);
+            group.commit();
             installed = center;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             note.accept("BLUETOOTH_CENTER_UNAVAILABLE " + unavailable.getClass().getSimpleName());
@@ -122,8 +126,9 @@ public final class BluetoothCenter {
         });
         hookViewModels(module, access.createViewModel);
         if (access.createViewModelStatic != null) hookViewModels(module, access.createViewModelStatic);
-        try {
-            access.installBluetoothLayout(module, icon -> icon != null && (icon == bluetoothIcon || icon == headsetIcon));
+        try (var layout = module.group()) {
+            access.installBluetoothLayout(layout, icon -> icon != null && (icon == bluetoothIcon || icon == headsetIcon));
+            layout.commit();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
             note.accept("BLUETOOTH_CENTER_FOOTER_LAYOUT " + unavailable.getClass().getSimpleName());
         }
@@ -195,6 +200,7 @@ public final class BluetoothCenter {
                                 access.securityButtonClick.set(button, BluetoothFooterAccess.proxy(access.function2,
                                         (ignored, invoke, input) -> {
                                             if (!"invoke".equals(invoke.getName())) return null;
+                                            Boolean previous = centerClick.get();
                                             centerClick.set(true);
                                             try {
                                                 // Keep the native falsing check and the supplied transition source.
@@ -202,7 +208,8 @@ public final class BluetoothCenter {
                                             } catch (InvocationTargetException failure) {
                                                 throw failure.getCause();
                                             } finally {
-                                                centerClick.remove();
+                                                if (previous == null) centerClick.remove();
+                                                else centerClick.set(previous);
                                             }
                                         }));
                             }
@@ -291,10 +298,15 @@ public final class BluetoothCenter {
 
     private final Runnable retry = this::loadSettings;
 
-    private void update(Map<BluetoothDevice, BluetoothPanel.Device> current, BluetoothDevice newcomer) {
+    private void update(Map<BluetoothDevice, BluetoothDevices.Connection> current, BluetoothDevice newcomer) {
         for (var entry : current.entrySet()) {
             var previous = connected.get(entry.getKey());
-            if (previous != null && previous.battery() != entry.getValue().battery()) {
+            var next = entry.getValue();
+            if (!next.sameConnection(previous)) {
+                batteries.remove(entry.getKey());
+                knownStrengths.remove(entry.getKey());
+                batteryAttempts.remove(entry.getKey());
+            } else if (previous.device().battery() != next.device().battery()) {
                 batteryAttempts.remove(entry.getKey());
             }
         }
@@ -306,7 +318,7 @@ public final class BluetoothCenter {
         if (open != null) {
             BluetoothDevice headset = open.headset();
             if (!canShow()) open.dialog().dismiss();
-            else if (headset != null && !current.containsKey(headset)) open.panel().dismiss();
+            else if (headset != null && !visible(open, headset)) open.panel().dismiss();
             else updatePanel(open);
         }
         if (newcomer != null && popupEnabled && open == null && canShow()) {
@@ -339,14 +351,16 @@ public final class BluetoothCenter {
         OpenDialog panel = open;
         for (var entry : connected.entrySet()) {
             var key = entry.getKey();
-            if (!entry.getValue().model().hasVendorBattery() || entry.getValue().completeBattery()
+            var connection = entry.getValue();
+            var device = connection.device();
+            if (!connection.current() || !device.model().hasVendorBattery() || device.completeBattery()
                     || batteryAttempts.containsKey(key)
                     || panel != null && panel.accessories().containsKey(key)) continue;
             Object token = new Object();
             batteryAttempts.put(key, token);
-            earbudControl.request(key, entry.getValue().model(), null, false, true,
-                    () -> batteryAttempts.get(key) == token && connected.containsKey(key) && canShow(), result -> {
-                if (batteryAttempts.get(key) == token) {
+            earbudControl.request(key, device.model(), null, false, true,
+                    () -> batteryAttempts.get(key) == token && connection.current() && canShow(), result -> {
+                if (batteryAttempts.get(key) == token && connection.current()) {
                     updateBattery(key, result.snapshot() == null ? null : result.snapshot().battery());
                     if (open != null && !open.panel().isClosing()) render(open);
                 }
@@ -359,7 +373,7 @@ public final class BluetoothCenter {
         if (centerEnabled && !connected.isEmpty()) {
             var available = new ArrayList<BluetoothPanel.Device>(connected.size());
             for (var entry : connected.entrySet()) {
-                available.add(entry.getValue().withBattery(batteries.get(entry.getKey())));
+                if (entry.getValue().current()) available.add(entry.getValue().device().withBattery(batteries.get(entry.getKey())));
             }
             var device = footerDevice(available);
             state = device == null ? new FooterState(true, "蓝牙设备", false)
@@ -384,6 +398,8 @@ public final class BluetoothCenter {
 
     private boolean show(Object utils, Context context, Object source, BluetoothDevice headset) {
         boolean popup = headset != null;
+        var connection = popup ? connected.get(headset) : null;
+        if (popup && (connection == null || !connection.current())) return false;
         if (open != null) {
             if (open.headset() == null && open.dialog().isShowing()) return true;
             open.dialog().dismiss();
@@ -403,7 +419,7 @@ public final class BluetoothCenter {
                 note.accept("BLUETOOTH_CENTER_CONTENT " + failure.getClass().getSimpleName());
                 main.post(shownDialog::dismiss);
             });
-            OpenDialog candidate = new OpenDialog(dialog, panel, headset, new LinkedHashMap<>());
+            OpenDialog candidate = new OpenDialog(dialog, panel, headset, connection, new LinkedHashMap<>());
             open = candidate;
             dialog.setOnDismissListener(ignored -> {
                 main.removeCallbacksAndMessages(candidate);
@@ -460,21 +476,22 @@ public final class BluetoothCenter {
     private void updatePanel(OpenDialog panel) {
         if (panel.panel().isClosing()) return;
         panel.accessories().entrySet().removeIf(entry -> {
-            if (monitored(panel, entry.getKey())) return false;
+            if (entry.getValue().connection.current() && monitored(panel, entry.getKey())) return false;
             entry.getValue().close();
             return true;
         });
         for (var entry : connected.entrySet()) {
             BluetoothDevice key = entry.getKey();
-            if (!entry.getValue().model().hasVendorBattery() || !monitored(panel, key)
+            var connection = entry.getValue();
+            EarbudModel model = connection.device().model();
+            if (!model.hasVendorBattery() || !monitored(panel, key)
                     || panel.accessories().containsKey(key)) continue;
-            Accessory accessory = new Accessory();
+            Accessory accessory = new Accessory(connection);
             panel.accessories().put(key, accessory);
-            EarbudModel model = entry.getValue().model();
             if (panel.headset() == null && !model.vivo && model.noise != EarbudModel.Noise.NONE) {
                 accessory.monitor = new EarbudMonitor(app, main, key, model,
-                        () -> open == panel && !panel.panel().isClosing() && monitored(panel, key) && canShow(), result -> {
-                    if (open != panel || panel.accessories().get(key) != accessory || !monitored(panel, key)) return;
+                        () -> currentAccessory(panel, key, accessory), result -> {
+                    if (!currentAccessory(panel, key, accessory) || panel.accessories().get(key) != accessory) return;
                     accessory.confirmed = result.snapshot();
                     accessory.error = result.error();
                     var noise = result.snapshot() == null ? null : result.snapshot().noise();
@@ -492,11 +509,12 @@ public final class BluetoothCenter {
     private void changeNoise(BluetoothDevice key, EarbudControl.NoiseSetting desired) {
         OpenDialog panel = open;
         if (panel == null || panel.panel().isClosing() || !canShow() || !monitored(panel, key)) return;
-        BluetoothPanel.Device device = connected.get(key);
-        if (device == null || !device.model().supportsSetting(desired)) return;
         Accessory accessory = panel.accessories().get(key);
-        var current = accessory == null || accessory.confirmed == null ? null : accessory.confirmed.noise();
-        if (accessory == null || !EarbudControl.canChangeMode(current, accessory.busy(), accessory.error)
+        if (accessory == null || !currentAccessory(panel, key, accessory)) return;
+        var device = accessory.connection.device();
+        if (!device.model().supportsSetting(desired)) return;
+        var current = accessory.confirmed == null ? null : accessory.confirmed.noise();
+        if (!EarbudControl.canChangeMode(current, accessory.busy(), accessory.error)
                 || desired.matches(current)) return;
         if (panel.headset() != null) main.removeCallbacksAndMessages(panel);
         accessory.error = "";
@@ -511,12 +529,12 @@ public final class BluetoothCenter {
 
     private void queryAccessory(OpenDialog panel, BluetoothDevice key, Accessory accessory,
                                 EarbudControl.NoiseSetting desired) {
-        BluetoothPanel.Device profile = connected.get(key);
-        if (profile == null) return;
-        boolean readMode = profile.model().noise != EarbudModel.Noise.NONE;
-        accessory.request = earbudControl.request(key, profile.model(), desired, readMode, true,
-                () -> open == panel && monitored(panel, key) && canShow(), result -> {
-            if (open != panel || panel.panel().isClosing() || !monitored(panel, key)
+        if (!currentAccessory(panel, key, accessory)) return;
+        var model = accessory.connection.device().model();
+        boolean readMode = model.noise != EarbudModel.Noise.NONE;
+        accessory.request = earbudControl.request(key, model, desired, readMode, true,
+                () -> currentAccessory(panel, key, accessory), result -> {
+            if (!currentAccessory(panel, key, accessory)
                     || panel.accessories().get(key) != accessory) return;
             accessory.request = null;
             accessory.error = result.error();
@@ -536,11 +554,18 @@ public final class BluetoothCenter {
     }
 
     private boolean visible(OpenDialog panel, BluetoothDevice key) {
-        return connected.containsKey(key) && (panel.headset() == null || panel.headset().equals(key));
+        var connection = connected.get(key);
+        return connection != null && connection.current() && (panel.headset() == null
+                || panel.headset().equals(key) && connection.sameConnection(panel.connection()));
     }
 
     private boolean monitored(OpenDialog panel, BluetoothDevice key) {
         return visible(panel, key) && (panel.headset() != null || key.equals(panel.panel().expanded()));
+    }
+
+    private boolean currentAccessory(OpenDialog panel, BluetoothDevice key, Accessory accessory) {
+        return open == panel && !panel.panel().isClosing() && accessory.connection.current()
+                && accessory.connection.sameConnection(connected.get(key)) && monitored(panel, key) && canShow();
     }
 
     private void render(OpenDialog panel) {
@@ -550,7 +575,7 @@ public final class BluetoothCenter {
             if (!visible(panel, key)) continue;
             Accessory accessory = panel.accessories().get(key);
             EarbudControl.Snapshot current = accessory == null ? null : accessory.confirmed;
-            var device = entry.getValue().withBattery(batteries.get(key));
+            var device = entry.getValue().device().withBattery(batteries.get(key));
             rows.add(new BluetoothPanel.Row(key, device, current == null ? null : current.noise(),
                     accessory != null && accessory.busy(), accessory == null ? "" : accessory.error));
         }

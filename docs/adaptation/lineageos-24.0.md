@@ -43,6 +43,8 @@
 
 `BatteryOptimizeUtils`／`BatteryUtils.setForceAppStandby` 的后台用量设置可改变 `OP_RUN_ANY_IN_BACKGROUND` 和电源名单。服务按 `getAppStartModeLOSP`、AppStateTracker 的限制查询、后台 FGS 准入及类型配额判定；Job 分别核对待机、Doze 就绪／在途停止和省电超时，闹钟核对投递策略槽与原生待发队列。进程保护覆盖 OOM／缓存回收、待机清理、冻结的入队与执行、框架后台 CPU 清理和有已核实同 UID 父进程的子进程例行裁剪。电源和网络只投影目标的部分唤醒锁与省电策略，不改系统设置或通用数据策略。
 
-冻结使用发行版仍调用的 `freezeAppAsyncInternalLSP` 和 `FreezeHandler` 原生派发，源码中出现的小包装方法可能未保留在发行 DEX 中。冻结、回收与启动准入分别预检；归档检查核对反射成员及开机、认证、Job、闹钟和划卡进入原生执行或拒绝的路径。
+冻结保护覆盖 `OomAdjuster.getFreezePolicy`、`CachedAppOptimizer.freezeAppAsyncInternalLSP` 和 `FreezeHandler` 原生派发；启用后通过框架 OOM 更新撤销待冻结或解冻同一进程。原生显式 `am freeze`（含 `--sticky`）沿用框架队列和 Binder／cgroup 操作，分别关联在途请求与已完成的同一次冻结。原生可以自行解冻；显式来源不延续到后续例行冻结。冻结、回收与启动准入分别预检。
+
+以 [astonc 官方 2026-12-18 Nightly 构建清单](https://mirrorbits.lineageos.org/full/astonc/20261218/build-manifest.xml)为例，`frameworks/base` 提交 `1688fd18778d` 中，`freezeAppAsyncImmediateLSP` 只从 `deferOutgoingBroadcasts` 可选路径调用。该发行 DEX 不含这条分支及包装方法，常规冻结、已排队冻结和解冻路径均保留。归档检查核对实际反射成员及原生调用关系。
 
 系统自动转发如果与用户操作在原生入口无法区分，保留原生结果。全屏来电／闹钟通知、用户已启用的真实系统功能、自带通信通道中的既有工作仍由 Android 管理。设备资源竞争、应用任务本身的条件、权限、崩溃和内核强杀不属于模块的后台用量豁免。确认保活须核对原 PID、启动代次、服务、连接与原有任务。

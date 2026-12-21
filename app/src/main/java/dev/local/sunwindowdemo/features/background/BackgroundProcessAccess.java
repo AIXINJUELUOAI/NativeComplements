@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import android.app.ApplicationExitInfo;
 import android.content.pm.ApplicationInfo;
 import java.lang.reflect.Field;
@@ -22,16 +23,11 @@ final class BackgroundProcessAccess {
     private final Field appInfo;
     private final Field realUid;
     private final Field name;
-    private final Method getAdj;
-    private final Method setAdj;
     private final Method getPid;
     private final Method getStartSequence;
     private final Method getThread;
-    private final Method kill;
     private final Method isKilled;
     private final Method isRemoved;
-    private final Field waitingToKill, processList, globalLock, procLock;
-    private final Method uidRecord, forEachProcess, updateOom;
     private BackgroundProcessAccess(ClassLoader loader, BackgroundHost host) throws ReflectiveOperationException {
         this.host = host;
         process = target(loader, "am.ProcessRecord");
@@ -40,26 +36,11 @@ final class BackgroundProcessAccess {
         appInfo = field(process, "info", ApplicationInfo.class);
         realUid = field(record, "uid", int.class);
         name = field(record, "processName", String.class);
-        getAdj = method(record, "getCurAdj", int.class);
-        setAdj = method(record, "setCurAdj", void.class, int.class);
         getPid = method(process, "getPid", int.class);
         getStartSequence = method(process, "getStartSeq", long.class);
         getThread = method(process, "getThread", type(loader, "android.app.IApplicationThread"));
-        kill = method(process, "killLocked", void.class, String.class, String.class, int.class, int.class,
-            type(loader, "android.app.ApplicationExitInfo$AnrInfo"), boolean.class, boolean.class);
         isKilled = method(record, "isKilledByAm", boolean.class);
         isRemoved = method(process, "isRemoved", boolean.class);
-        waitingToKill = field(record, "mWaitingToKill", String.class);
-        var am = target(loader, "am.ActivityManagerService");
-        var list = target(loader, "am.ProcessList");
-        var lock = target(loader, "am.ActivityManagerGlobalLock");
-        var uid = target(loader, "am.UidRecord");
-        processList = field(am, "mProcessList", list);
-        globalLock = field(am, "mGlobalLock", lock);
-        procLock = field(am, "mProcLock", lock);
-        uidRecord = method(list, "getUidRecordLOSP", uid, int.class);
-        forEachProcess = method(uid, "forEachProcess", void.class, Consumer.class);
-        updateOom = method(am, "updateOomAdjLocked", boolean.class, process, int.class);
     }
 
     static void install(Hooks module, ClassLoader loader, BackgroundHost host, Consumer<String> log) {
@@ -70,10 +51,15 @@ final class BackgroundProcessAccess {
             host.unavailable("PROCESS_IDENTITY", failure);
             return;
         }
-        host.startupProcessRefresh(access::refresh);
-        try {
+        boolean canRefresh = access.installRefresh(loader);
+        host.installPath(Path.RECLAIM, "PROCESS", () -> {
             Class<?> adjuster = target(loader, "am.psc.OomAdjuster");
             Class<?> record = target(loader, "am.psc.ProcessRecordInternal");
+            var getAdj = method(record, "getCurAdj", int.class);
+            var setAdj = method(record, "setCurAdj", void.class, int.class);
+            var waitingToKill = field(record, "mWaitingToKill", String.class);
+            var kill = method(access.process, "killLocked", void.class, String.class, String.class, int.class, int.class,
+                    type(loader, "android.app.ApplicationExitInfo$AnrInfo"), boolean.class, boolean.class);
             Method apply = method(adjuster, "applyOomAdjLSP", void.class, record, boolean.class);
             Method standbyKill = method(target(loader, "am.ProcessList"), "killAppIfBgRestrictedAndCachedIdleLocked",
                     long.class, record, long.class);
@@ -83,12 +69,16 @@ final class BackgroundProcessAccess {
             try (var group = module.group()) {
                 hook(group, apply, chain -> {
                     Object app = chain.getArg(0);
-                    if (host.startupLive()) access.apply(app);
+                    if (access.keepRunnable(app)) {
+                        if ("remove task".equals(waitingToKill.get(app))) waitingToKill.set(app, null);
+                        int adj = (Integer) getAdj.invoke(app);
+                        if (adj > RETAINED_ADJ && adj <= CACHED_MAX_ADJ) setAdj.invoke(app, RETAINED_ADJ);
+                    }
                     return chain.proceed();
                 });
                 hook(group, standbyKill, chain ->
                         StartupExecution.protect(access.keepRunnable(chain.getArg(0)), chain::proceed, 0L));
-                hook(group, access.kill, chain -> {
+                hook(group, kill, chain -> {
                     boolean protect = backgroundReclaim((Integer) chain.getArg(2), (Integer) chain.getArg(3))
                             && access.keepRunnable(chain.getThisObject());
                     return StartupExecution.protect(protect, chain::proceed, null);
@@ -96,8 +86,8 @@ final class BackgroundProcessAccess {
                 group.commit();
             }
             log.accept("BACKGROUND_PROCESS_READY");
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROCESS", failure); }
-        try {
+        });
+        host.installPath(Path.CPU_RECLAIM, "STARTUP_CPU_RECLAIM", () -> {
             var am = target(loader, "am.ActivityManagerService");
             var cpu = method(am, "checkExcessivePowerUsageLPr", boolean.class, long.class, boolean.class, long.class,
                     String.class, String.class, int.class, access.process);
@@ -105,19 +95,21 @@ final class BackgroundProcessAccess {
                     int.class, access.process);
             if (!module.deoptimize(applyTime)) throw new IllegalStateException("background CPU dispatch");
             hook(module, cpu, chain -> StartupExecution.protect(access.keepRunnable(chain.getArg(6)), chain::proceed, false));
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_CPU_RECLAIM", failure); }
-        try { access.installPhantomTrim(module, loader); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_CHILD_RECLAIM", failure); }
-        try { host.freezerAccess(BackgroundFreezerAccess.install(module, loader, host, access::keepRunnable)); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_FREEZER", failure); }
+        });
+        host.installPath(Path.CHILD_RECLAIM, "STARTUP_CHILD_RECLAIM", () -> access.installPhantomTrim(module, loader));
+        host.installPath(Path.FREEZER, "STARTUP_FREEZER", () -> {
+            if (!canRefresh) throw new IllegalStateException("native same-process refresh");
+            host.freezerAccess(BackgroundFreezerAccess.install(module, loader, host, access::keepRunnable));
+        });
     }
 
     private void installPhantomTrim(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         var list = target(loader, "am.PhantomProcessList");
         var phantom = target(loader, "am.PhantomProcessRecord");
         var pidMap = target(loader, "am.ActivityManagerService$PidMap");
-        var owner = field(list, "mService", globalLock.getDeclaringClass());
-        var pids = field(globalLock.getDeclaringClass(), "mPidsSelfLocked", pidMap);
+        var am = target(loader, "am.ActivityManagerService");
+        var owner = field(list, "mService", am);
+        var pids = field(am, "mPidsSelfLocked", pidMap);
         var entry = method(pidMap, "get", process, int.class);
         var children = field(list, "mAppPhantomProcessMap", android.util.SparseArray.class);
         var childPid = field(phantom, "mPid", int.class);
@@ -172,30 +164,46 @@ final class BackgroundProcessAccess {
                 && host.protects(app, null, (String) name.get(record));
     }
 
-    private void apply(Object record) throws ReflectiveOperationException {
-        if (!keepRunnable(record)) return;
-        if ("remove task".equals(waitingToKill.get(record))) waitingToKill.set(record, null);
-        int adj = (Integer) getAdj.invoke(record);
-        if (adj > RETAINED_ADJ && adj <= CACHED_MAX_ADJ) setAdj.invoke(record, RETAINED_ADJ);
-    }
-
-    private void refresh(Set<Integer> uids) {
-        Object am = host.manager();
-        if (am == null) return;
+    private boolean installRefresh(ClassLoader loader) {
         try {
-            synchronized (globalLock.get(am)) {
-                Object list = processList.get(am);
-                for (int uid : uids) {
-                    var records = new java.util.ArrayList<>();
-                    synchronized (procLock.get(am)) {
-                        Object active = uidRecord.invoke(list, uid);
-                        if (active != null) forEachProcess.invoke(active, (Consumer<Object>) records::add);
+            var am = target(loader, "am.ActivityManagerService");
+            var list = target(loader, "am.ProcessList");
+            var lock = target(loader, "am.ActivityManagerGlobalLock");
+            var uidClass = target(loader, "am.UidRecord");
+            var processList = field(am, "mProcessList", list);
+            var globalLock = field(am, "mGlobalLock", lock);
+            var procLock = field(am, "mProcLock", lock);
+            var uidRecord = method(list, "getUidRecordLOSP", uidClass, int.class);
+            var forEachProcess = method(uidClass, "forEachProcess", void.class, Consumer.class);
+            var updateOom = method(am, "updateOomAdjLocked", boolean.class, process, int.class);
+            host.startupProcessRefresh(uids -> {
+                Object manager = host.manager();
+                if (manager == null) return;
+                try {
+                    synchronized (globalLock.get(manager)) {
+                        Object recordsByUid = processList.get(manager);
+                        var records = new java.util.ArrayList<>();
+                        synchronized (procLock.get(manager)) {
+                            for (int uid : uids) {
+                                Object active = uidRecord.invoke(recordsByUid, uid);
+                                if (active != null) forEachProcess.invoke(active, (Consumer<Object>) records::add);
+                            }
+                        }
+                        for (Object record : records) {
+                            try { updateOom.invoke(manager, record, 0); }
+                            catch (ReflectiveOperationException | RuntimeException failure) {
+                                host.unavailable("STARTUP_PROCESS_CHANGE", failure);
+                            }
+                        }
                     }
-                    for (Object record : records) updateOom.invoke(am, record, 0);
+                } catch (ReflectiveOperationException | RuntimeException failure) {
+                    host.unavailable("STARTUP_PROCESS_CHANGE", failure);
                 }
-            }
-        } catch (ReflectiveOperationException | RuntimeException failure) {
-            host.unavailable("STARTUP_PROCESS_CHANGE", failure);
+            });
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            host.unavailable("STARTUP_PROCESS_REFRESH", failure);
+            return false;
         }
     }
 

@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo.features.background;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import android.content.ComponentName;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
@@ -104,7 +105,7 @@ final class BackgroundProviderAccess {
                 current.resolved = null;
                 var component = new ComponentName(target.packageName, target.name);
                 if ((Integer) uidState.invoke(owner, current.uid) <= 2
-                        || !host.blocksBackgroundStart(current.uid, target.applicationInfo, component.flattenToString(),
+                        || !host.blocksBackgroundStart(Path.PROVIDER, current.uid, target.applicationInfo, component.flattenToString(),
                         target.processName)) return result;
                 try {
                     host.recordLaunch("PROVIDER", "BLOCKED_BACKGROUND", current.uid, target.applicationInfo,

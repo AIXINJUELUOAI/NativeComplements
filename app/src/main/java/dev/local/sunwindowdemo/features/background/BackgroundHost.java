@@ -20,6 +20,7 @@ import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.core.LauncherTargets;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import dev.local.sunwindowdemo.features.background.BackgroundStore.WakeLockRule;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
@@ -42,7 +43,6 @@ public final class BackgroundHost {
     private static volatile BackgroundHost live;
     private volatile Snapshot state = EMPTY;
     final BackgroundStartup startup;
-    private boolean observingStops;
     private Consumer<Set<Integer>> refreshJobs = uids -> {};
     private Consumer<Set<Integer>> refreshAlarms = uids -> {};
     private Consumer<Set<Integer>> refreshProcesses = uids -> {};
@@ -114,40 +114,25 @@ public final class BackgroundHost {
         if (android.os.Build.VERSION.SDK_INT == 37) {
             try { ThanoxAccess.observePublication(module, loader, host.startup); }
             catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_THANOX", failure); }
-            try {
-                StartupStopAccess.install(module, loader, host);
-                host.observingStops = true;
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_STOPS", failure); }
-            try { StartupLifecycleAccess.install(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_RECENTS", failure); }
-            try { StartupServiceRestartAccess.install(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_SERVICE_RESTART", failure); }
-            try { StartupScheduleAccess.installJobAdmission(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_JOB_ADMISSION", failure); }
-            try { host.refreshJobs = StartupScheduleAccess.installJobs(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_JOB_PROTECTION", failure); }
-            try { StartupScheduleAccess.installAlarmAdmission(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_ALARM_ADMISSION", failure); }
-            try { host.refreshAlarms = StartupScheduleAccess.installAlarms(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_ALARM_PROTECTION", failure); }
-            try { StartupRestrictionAccess.install(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_SERVICE_POLICY", failure); }
-            try { host.refreshServiceTimeouts = StartupServiceTimeoutAccess.install(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_SERVICE_TIMEOUT", failure); }
-            try { host.refreshNetwork = StartupNetworkAccess.install(module, loader, host); }
-            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_NETWORK", failure); }
+            host.installPath(Path.STOP_OBSERVATION, "STARTUP_STOPS", () -> StartupStopAccess.install(module, loader, host));
+            host.installPath(Path.RECENTS, "STARTUP_RECENTS", () -> StartupLifecycleAccess.install(module, loader, host));
+            host.installPath(Path.SERVICE_RESTART, "STARTUP_SERVICE_RESTART", () -> StartupServiceRestartAccess.install(module, loader, host));
+            host.installPath(Path.JOB_ADMISSION, "STARTUP_JOB_ADMISSION", () -> StartupScheduleAccess.installJobAdmission(module, loader, host));
+            host.installPath(Path.JOB_PROTECTION, "STARTUP_JOB_PROTECTION", () -> host.refreshJobs = StartupScheduleAccess.installJobs(module, loader, host));
+            host.installPath(Path.ALARM_ADMISSION, "STARTUP_ALARM_ADMISSION", () -> StartupScheduleAccess.installAlarmAdmission(module, loader, host));
+            host.installPath(Path.ALARM_PROTECTION, "STARTUP_ALARM_PROTECTION", () -> host.refreshAlarms = StartupScheduleAccess.installAlarms(module, loader, host));
+            host.installPath(Path.SERVICE_POLICY, "STARTUP_SERVICE_POLICY", () -> StartupRestrictionAccess.install(module, loader, host));
+            host.installPath(Path.SERVICE_TIMEOUT, "STARTUP_SERVICE_TIMEOUT", () -> host.refreshServiceTimeouts = StartupServiceTimeoutAccess.install(module, loader, host));
+            host.installPath(Path.NETWORK, "STARTUP_NETWORK", () -> host.refreshNetwork = StartupNetworkAccess.install(module, loader, host));
             try { StartupInputMethod.install(module, loader, host); }
             catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_INPUT_METHOD", failure); }
         }
         try { host.wakeLockAccess = BackgroundWakeLockAccess.install(module, loader, host); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("WAKE_LOCK", failure); }
-        try { BackgroundBootAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("AUTOSTART_BOOT", failure); }
+        host.installPath(Path.BOOT, "AUTOSTART_BOOT", () -> BackgroundBootAccess.install(module, loader, host));
         BackgroundStartAccess.install(module, loader, host);
-        try { StartupAccountAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_ACCOUNT", failure); }
-        try { BackgroundBindAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH", failure); }
+        host.installPath(Path.ACCOUNT, "LAUNCH_ACCOUNT", () -> StartupAccountAccess.install(module, loader, host));
+        host.installPath(Path.SERVICE_BIND, "LAUNCH", () -> BackgroundBindAccess.install(module, loader, host));
         BackgroundProcessAccess.install(module, loader, host, log);
         try { BackgroundProviderAccess.install(module, loader, host); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
@@ -388,7 +373,7 @@ public final class BackgroundHost {
         } catch (RuntimeException failure) { unavailable("CONFIG_USER_EVENTS", failure); }
         manager = service;
         context = system;
-        startup.connect(system, observingStops);
+        startup.connect(system, startup.control.capability(Path.STOP_OBSERVATION) == StartupControl.Capability.READY);
         loadInventory();
         readInputMethod();
         startup.checkThanox();
@@ -516,7 +501,7 @@ public final class BackgroundHost {
         catch (RuntimeException failure) { unavailable("STARTUP_PACKAGE", failure); }
         if ("com.android.settings".equals(pkg)) settingsUid = systemSettingsUid();
         if (LauncherTargets.isLauncher(pkg)) recentsUid = launcherUid();
-        if (ThanoxAccess.isThanox(pkg)) startup.checkThanox();
+        if (ThanoxAccess.isThanox(pkg)) startup.thanoxPackageChanged();
         if (ModuleIdentity.CURRENT.packageName().equals(pkg)) {
             if (!moduleInstalled()) {
                 unlinkProvider();
@@ -603,18 +588,24 @@ public final class BackgroundHost {
         for (var app : previous) if (!current.contains(app)) uids.add(app.uid());
         for (var app : current) if (!previous.contains(app)) uids.add(app.uid());
         if (uids.isEmpty()) return;
-        refreshProcesses.accept(uids);
-        refreshServiceTimeouts.accept(uids);
-        refreshNetwork.accept(uids);
-        refreshJobs.accept(uids);
-        refreshAlarms.accept(uids);
+        var changed = Set.copyOf(uids);
+        refresh("PROCESS", refreshProcesses, changed);
+        refresh("SERVICE_TIMEOUT", refreshServiceTimeouts, changed);
+        refresh("NETWORK", refreshNetwork, changed);
+        refresh("JOB", refreshJobs, changed);
+        refresh("ALARM", refreshAlarms, changed);
         var wake = wakeLockAccess;
         if (wake != null) wake.startupChanged();
     }
 
+    private void refresh(String feature, Consumer<Set<Integer>> port, Set<Integer> uids) {
+        try { port.accept(uids); }
+        catch (RuntimeException | LinkageError failure) { unavailable("STARTUP_" + feature + "_REFRESH", failure); }
+    }
+
     boolean startupLive() { return startup.control.enabled(); }
-    StartupControl.Mode launch(ApplicationInfo target, String component, String process, StartupControl.Origin origin) {
-        return startup.control.launch(startup.target(target), component, process, origin);
+    StartupControl.Mode launch(Path path, ApplicationInfo target, String component, String process, StartupControl.Origin origin) {
+        return startup.control.launch(path, startup.target(target), component, process, origin);
     }
 
     boolean protects(int uid, String pkg) {
@@ -716,10 +707,24 @@ public final class BackgroundHost {
 
     Context context() { return context; } // worker only
 
-    boolean blocksBackgroundStart(int sourceUid, ApplicationInfo target, String component, String process) {
+    boolean blocksBackgroundStart(Path path, int sourceUid, ApplicationInfo target, String component, String process) {
         if (!strictSignalsReady() || foreground(sourceUid)) return false;
         var origin = sourceUid == target.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
-        return launch(target, component, process, origin) == StartupControl.Mode.DENY;
+        return launch(path, target, component, process, origin) == StartupControl.Mode.DENY;
+    }
+
+    @FunctionalInterface
+    interface StartupInstallation { void install() throws ReflectiveOperationException; }
+
+    void installPath(Path path, String diagnostic, StartupInstallation installation) {
+        try {
+            installation.install();
+            startup.control.capability(path, StartupControl.Capability.READY);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            startup.control.capability(path, StartupControl.Capability.UNAVAILABLE);
+            unavailable(diagnostic, failure);
+        }
+        launchEvent("PATH " + path + " " + startup.control.capability(path));
     }
 
     void unavailable(String feature, Throwable failure) {

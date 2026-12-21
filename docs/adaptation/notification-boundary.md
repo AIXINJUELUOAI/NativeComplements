@@ -20,6 +20,6 @@
 
 原生通知观察由 BackBridge 入口安装的 `CompanionEvents` 在已投递／移除回调之后转发，不拦截普通应用发送或 NMS 投递前路径。短信需用户授予 RECEIVE_SMS，标准接收器仅向 SystemUI 定向发送命中 OTP 的有界内容并共享发送身份，不记录正文。两类功能独立于小窗总开关，但仍依赖 SystemUiHost。
 
-快捷建议的「以小窗打开」沿用 `suggestions` 的 `window` 键，默认关闭。只有该开关与小窗总开关都开启、实际后端就绪且用户点击建议按钮时，才由 [SystemUiLaunchers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/SystemUiLaunchers.java>)绑定原始 Intent，经 `Wire.openIntent` 交给既有 OPEN 路由。`LatestOperation` 管理本次等待，[WindowCommands](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowCommands.java>)在 15 秒后超时；关闭后或过期的回复不得完成后续请求。
+快捷建议的「以小窗打开」沿用 `suggestions` 的 `window` 键，默认关闭。只有该开关与小窗总开关都开启、实际后端就绪且用户点击建议按钮时，才由 [SystemUiLaunchers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/SystemUiLaunchers.java>)绑定原始 Intent，经 `Wire.intentRequest` 准备后提交给既有 OPEN 路由。准备失败可以确定未派发，传输异常继续等回执。`LatestOperation` 管理本次等待，[WindowCommands](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowCommands.java>)在 15 秒后超时；关闭后或过期的回复不得完成后续请求。
 
 Launcher 旋转桥接使用实际 SystemUI UID、Binder 租约及逐提议 ACK；超时／死亡恢复原生，Launcher 目标须为已知系统实际 HOME／本用户 UID。原生 Hook 可能局部安装，不承诺统一动态卸载；既有针对性检查不代替设备或跨系统兼容验证。

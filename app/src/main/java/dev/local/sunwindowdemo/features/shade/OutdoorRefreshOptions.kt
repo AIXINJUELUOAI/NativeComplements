@@ -8,7 +8,7 @@ import dev.local.sunwindowdemo.core.ui.SettingRow
 import dev.local.sunwindowdemo.core.ui.SliderRow
 import dev.local.sunwindowdemo.core.ui.ToggleRow
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Options
-import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Trigger
+import dev.local.sunwindowdemo.features.shade.OutdoorRefreshPolicy.Trigger
 
 @Composable
 internal fun OutdoorRefreshOptions() {

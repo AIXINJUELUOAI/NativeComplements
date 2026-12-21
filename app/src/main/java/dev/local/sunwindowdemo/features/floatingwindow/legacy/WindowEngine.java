@@ -480,6 +480,7 @@ final class WindowEngine {
     private Runnable recoveryRetry;
 
     private Intent recoveryOpen;
+    private static final long OPEN_TIMEOUT_MS=12000;
     private int endedTaskId=-1;
     private volatile long openGeneration;
     private final java.util.concurrent.atomic.AtomicReference<AndroidWindowLaunch> pendingShortcutLaunch=
@@ -495,6 +496,8 @@ final class WindowEngine {
         LaunchCover launchFlow;
         boolean explicitWindow,shortcutReturnMain,returnMainPending;
         boolean parked,restoreForeground,endOnClose,surfaceHidden;
+        NotificationRestore notificationRestore;
+        boolean notificationPresented;
         TaskVisibilityGuard startMask,rotationMask;
         TaskCover cover;boolean coverDrawn,coverFullscreen,coverCommitPending,coverNeedsFreshDraw;
         int coverGeneration,coverDrawSerial,coverDrawSeq;
@@ -650,6 +653,15 @@ final class WindowEngine {
             if(!controlUid(senderUid))return;
             if("CONTACT_SURFACE".equals(i.getStringExtra("op")))return; // Surface capabilities use only the authenticated Binder channel.
             if(("CONTACTS".equals(i.getStringExtra("op"))||i.hasExtra("contactToken"))&&senderUid!=uiUid)return;
+            if(i.getBooleanExtra("notificationLaunch",false)){
+                if(senderUid!=uiUid)return;
+                boolean canReorder=false;
+                try{
+                    canReorder=context.getPackageManager().checkPermission(android.Manifest.permission.REORDER_TASKS,
+                        BackBridge.PACKAGE)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+                }catch(RuntimeException ignored){/* Only the optional native recovery needs this permission. */}
+                i.putExtra("notificationCanReorder",canReorder);
+            }
             if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&i.hasExtra("windowExcludedPackages")){
                 java.util.ArrayList<String> excluded=i.getStringArrayListExtra("windowExcludedPackages");
                 java.util.HashSet<String> valid=new java.util.HashSet<>();
@@ -708,7 +720,12 @@ final class WindowEngine {
         } catch (Exception e) { return "能力读取失败：" + FrameworkAccess.reason(e); }
     }
 
-    private void command(Intent i) {
+    private record LaunchedTask(Object task,int id,int user,String pkg,long generation,Object previousFocus) {}
+    private record NotificationRestore(Intent request,LaunchedTask target) {}
+
+    private void command(Intent i) { command(i,null); }
+
+    private void command(Intent i,LaunchedTask launched) {
         try {
             String op = i.getStringExtra("op");
             if(i.getIntExtra("protocol",0)==Wire.PROTOCOL&&i.hasExtra("hideRecents")){
@@ -751,22 +768,23 @@ final class WindowEngine {
                 refresh(s); note("CANVAS：逻辑画布已切换"); return;
             }
             if (!"START".equals(op)) return;
-            if(waitForRecovery(i,()->command(i)))return;
+            requireNotificationHost(i);
+            if(waitForRecovery(i,()->command(i,launched)))return;
             if (Build.VERSION.SDK_INT != 37) throw new IllegalStateException("首版仅验证 Android 17 / API 37");
             requireUnlocked("先解锁屏幕");
             String pkg = i.getStringExtra("package"), token = i.getStringExtra("token");
             if (!Wire.allowedPackage(pkg) || !Wire.validToken(token)) throw new IllegalArgumentException("目标或标识不匹配");
             if(windowExcludedPackages.contains(pkg))synchronized(lock){
+                requireLaunchedTask(launched);
                 Object target=find(i.getIntExtra("taskId",-1));
                 ComponentName component=target==null?null:(ComponentName)a.field(target,"realActivity");
                 if(target!=null&&component!=null&&pkg.equals(component.getPackageName())
                     &&(Integer)a.field(target,"mUserId")==0&&sessionFor(target)==null){
                     cancelBackPreparation(token);
-                    a.call(target,"moveToFront",new Class<?>[]{String.class},"NativeComplements-excluded-native");
-                    completeOpen(i,true);return;
+                    completeOpen(i,presentNativeLaunch(i,launched,target,"NativeComplements-excluded-native"));
+                    return;
                 }
             }
-            Bundle extras = i.getExtras();
             IBinder lease = uiLease;
             if (lease == null || !lease.isBinderAlive()) throw new IllegalStateException("控制进程已退出");
             Session previous=active,previousPinned=pinned;
@@ -774,13 +792,15 @@ final class WindowEngine {
             rememberOrientation(previous);
             Session s;
             synchronized (lock) {
+                requireLaunchedTask(launched);
+                requireNotificationTarget(i,launched);
                 Session retained=sessionFor(i.getIntExtra("taskId",-1)<0?a.focused.invoke(root):find(i.getIntExtra("taskId",-1)));
                 if(retained!=null){
-                    if(!presentExisting(retained,false)){if(waitStart(i))return;throw new EntryNotReady();}
+                    if(!presentExisting(retained,false)){if(waitStart(i,launched))return;throw new EntryNotReady();}
                     completeOpen(i,true);return;
                 }
                 try{s = snapshot(i.getIntExtra("taskId", -1), pkg, token,i.getBooleanExtra("allowInheritedFreeform",false));}
-                catch(EntryNotReady pending){if(waitStart(i))return;throw pending;}
+                catch(EntryNotReady pending){if(waitStart(i,launched))return;throw pending;}
                 if(i.hasExtra("entryBegan"))log.accept("ENTRY_READY task="+s.taskId+" waitedMs="+(SystemClock.elapsedRealtime()-i.getLongExtra("entryBegan",0)));
                 if(i.getBooleanExtra("morphEntry",false)){
                     s.landscape=conversionLandscape(s,token,lease);
@@ -800,7 +820,10 @@ final class WindowEngine {
             try {
                 save(s); // Durable original state BEFORE the first task mutation.
                 synchronized (lock) {
-                    if (find(s.taskId) != s.task || !identity(s.task, s) || !lease.isBinderAlive())
+                    requireNotificationHost(i);
+                    requireLaunchedTask(launched);
+                    requireNotificationTarget(i,launched);
+                    if (find(s.taskId) != s.task || !identity(s.task, s) || lease!=uiLease || !lease.isBinderAlive())
                         throw new IllegalStateException("准备期间任务或控制进程已改变");
                     validate(s.task);
                     if("normal".equals(s.frame))recordBackgroundSnapshot(s);
@@ -866,22 +889,33 @@ final class WindowEngine {
                 completeOpen(i,true);
                 note("ACTIVE：小窗已开启，无定时退出");
                 if(SystemClock.elapsedRealtime()>=s.nextStatus) {s.nextStatus=SystemClock.elapsedRealtime()+1000;report("TICK");}
-            handler.postDelayed(() -> tick(s), WindowLifecycle.Pause.LIVE.delay);
+                handler.postDelayed(() -> tick(s), WindowLifecycle.Pause.LIVE.delay);
             } catch (Throwable e) {
-                completeOpen(i,false);
-                synchronized(lock){
+                try{synchronized(lock){
                     active=previous;pinned=previousPinned;
                     if(previous!=null){
                         previous.parked=false;previous.opacity=1;
                         a.call(previous.task,"setFocusable",new Class<?>[]{boolean.class},"normal".equals(previous.frame));
                         renderFrame(previous);a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");
                     }
-                }
-                if(sessions.contains(s))finishGroup(s,false,"启动未完成");
-                else lease.unlinkToDeath(s.death,0);
+                }}catch(Exception | LinkageError rollback){if(e!=rollback)e.addSuppressed(rollback);}
+                if(sessions.contains(s)){
+                    if(launched!=null&&i.getBooleanExtra("notificationLaunch",false)){
+                        s.notificationRestore=new NotificationRestore(i,launched);
+                        try{fallbackVisible(s);}
+                        catch(RuntimeException | LinkageError rollback){recover("通知小窗恢复失败："+FrameworkAccess.reason(rollback));}
+                        note("BLOCKED："+FrameworkAccess.reason(e)+"\n"+capabilities());
+                        return; // The recovery owns this receipt until it actually restores the task.
+                    }
+                    finishGroup(s,false,"启动未完成");
+                }else lease.unlinkToDeath(s.death,0);
                 throw e;
             }
-        } catch (Throwable e) { cancelBackPreparation(i.getStringExtra("token"));completeOpen(i,false);note("BLOCKED：" + FrameworkAccess.reason(e) + "\n" + capabilities()); }
+        } catch (Throwable e) {
+            cancelBackPreparation(i.getStringExtra("token"));
+            completeOpen(i,restoreNotification(i,launched));
+            note("BLOCKED：" + FrameworkAccess.reason(e) + "\n" + capabilities());
+        }
     }
 
     private void open(Intent request,int attempt) {
@@ -891,7 +925,9 @@ final class WindowEngine {
             if(generation!=openGeneration){clearShortcutLaunch(generation);completeOpen(request,false);return;}
             long began=request.getLongExtra("began",0);
             if(began==0){began=SystemClock.elapsedRealtime();request.putExtra("began",began);}
-            if(SystemClock.elapsedRealtime()-began>12000)throw new IllegalStateException("等待应用/转场超时，phase="+request.getStringExtra("phase"));
+            if(SystemClock.elapsedRealtime()-began>=OPEN_TIMEOUT_MS)
+                throw new IllegalStateException("等待应用/转场超时，phase="+request.getStringExtra("phase"));
+            requireNotificationHost(request);
             if(!Wire.allowedPackage(pkg)||Wire.PKG.equals(pkg))throw new IllegalArgumentException("请选择可启动应用");
             requireUnlocked("请先解锁");
             if(waitForRecovery(request,()->open(request,attempt+1)))return;
@@ -978,6 +1014,11 @@ final class WindowEngine {
                             if(pendingShortcutLaunch.get()==ticket&&ticket.state.generation==openGeneration)ticket.state.dispatched(openGeneration);
                         }
                     },handler,options);
+                    if(request.getBooleanExtra("notificationLaunch",false))synchronized(lock){
+                        requireNotificationHost(request);
+                        if(a.overlayHidingWindows==null||!notificationScreenAllowed(shortcutUser))
+                            throw new IllegalStateException("通知请求所属用户或安全状态不可用");
+                    }
                     int result=ShortcutStarter.dispatch(request,ticket.state,send);
                     if(result==ShortcutStarter.START_CANCELED&&request.hasExtra("contactToken")
                         &&!ticket.state.dispatched&&ticket.state.taskId<0){
@@ -1001,42 +1042,142 @@ final class WindowEngine {
             // A delegated launch may finish its intermediate task before opening the target.
             // Keep observing this exact send until the common bounded launch deadline.
             if(candidate[0]==null){waitOpen(request,attempt,"wait-task",-1);return;}
-            AndroidWindowLaunch resolved=pendingShortcutLaunch.get();
-            if(shortcut&&resolved!=null&&resolved.state.keepNativeForeground()){
+            AndroidWindowLaunch resolved=shortcut?pendingShortcutLaunch.get():null;
+            LaunchedTask launched=destination(resolved,generation);
+            if(shortcut&&(launched==null||launched.task!=candidate[0]||launched.id!=id))
+                throw new IllegalStateException("快捷功能已切换目标");
+            if(resolved!=null&&resolved.state.keepNativeForeground()){
                 // The notification publisher may differ from the actual PendingIntent target.
                 // Compare with the foreground before send, not with the task the send just raised.
+                boolean presented;
                 synchronized(lock){
-                    a.call(candidate[0],"moveToFront",new Class<?>[]{String.class},"NativeComplements-notification-native");
-                    a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");
+                    presented=presentNativeLaunch(request,launched,candidate[0],"NativeComplements-notification-native");
                 }
-                completeOpen(request,true);clearShortcutLaunch(generation);
-                log.accept("NOTIFICATION_NATIVE_FOREGROUND package="+resolved.state.targetPackage+" task="+id);return;
+                completeOpen(request,presented);clearShortcutLaunch(generation);
+                if(presented)log.accept("NOTIFICATION_NATIVE_FOREGROUND package="+launched.pkg+" task="+id);
+                return;
             }
-            String destination=resolved!=null?resolved.state.targetPackage:pkg;
+            String destination=launched!=null?launched.pkg:pkg;
             if(windowExcludedPackages.contains(destination)&&sessionFor(candidate[0])==null){
+                boolean presented;
                 synchronized(lock){
-                    a.call(candidate[0],"moveToFront",new Class<?>[]{String.class},"NativeComplements-excluded-native");
-                    a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");
+                    presented=presentNativeLaunch(request,launched,candidate[0],"NativeComplements-excluded-native");
                 }
-                completeOpen(request,true);clearShortcutLaunch(generation);return;
+                completeOpen(request,presented);clearShortcutLaunch(generation);return;
             }
             synchronized(lock){if(a.entryBusy(candidate[0],false)){
                 waitOpen(request,attempt,"wait-native",id);return;}
             }
             request.putExtra("taskId",id);
-            Session retained=sessionFor(candidate[0]);
-            if(retained!=null&&!retained.restoring){
-                if(!presentExisting(retained,false)){
-                    waitOpen(request,attempt,"wait-session",id);return;
+            synchronized(lock){
+                Session retained=sessionFor(candidate[0]);
+                if(retained!=null&&!retained.restoring){
+                    requireLaunchedTask(launched);
+                    requireNotificationTarget(request,launched);
+                    if(!presentExisting(retained,false)){
+                        waitOpen(request,attempt,"wait-session",id);return;
+                    }
+                    if(shortcutReturnsMain(request,retained.pkg))retained.shortcutReturnMain=true;
+                    completeOpen(request,true);clearShortcutLaunch(generation);report("INTENT_REUSED");return;
                 }
-                if(shortcutReturnsMain(request,retained.pkg))retained.shortcutReturnMain=true;
-                completeOpen(request,true);clearShortcutLaunch(generation);report("INTENT_REUSED");return;
             }
-            String actual=shortcut&&resolved!=null&&resolved.state.targetPackage!=null?resolved.state.targetPackage:pkg;
             clearShortcutLaunch(generation);
-            openPhase(request,"start",id);command(new Intent(request).putExtra("package",actual).putExtra("op","START")
-                .putExtra("taskId",id).putExtra("fadeEntry",true).putExtra("allowInheritedFreeform",shortcut));
-        }catch(Throwable e){completeOpen(request,false);clearShortcutLaunch(generation);note("OPEN_FAILED："+pkg+"："+FrameworkAccess.reason(e));}
+            openPhase(request,"start",id);
+            command(new Intent(request).putExtra("package",destination).putExtra("op","START")
+                .putExtra("taskId",id).putExtra("fadeEntry",true).putExtra("allowInheritedFreeform",shortcut),launched);
+        }catch(Throwable e){
+            completeOpen(request,restoreNotification(request,destination(pendingShortcutLaunch.get(),generation)));
+            clearShortcutLaunch(generation);note("OPEN_FAILED："+pkg+"："+FrameworkAccess.reason(e));
+        }
+    }
+
+    private LaunchedTask destination(AndroidWindowLaunch ticket,long generation){
+        if(ticket==null||lock==null)return null;
+        synchronized(lock){
+            if(ticket.state.generation!=generation||ticket.task==null||ticket.state.taskId<0)return null;
+            Object previous=ticket.foreground==null?null:ticket.foreground.task;
+            return new LaunchedTask(ticket.task,ticket.state.taskId,ticket.state.userId,ticket.state.targetPackage,generation,previous);
+        }
+    }
+
+    /** Called under the WM lock. The task number is a lookup key, never ownership evidence. */
+    private void requireLaunchedTask(LaunchedTask launched)throws Exception{
+        if(launched==null)return;
+        Object task=launched.task;
+        ComponentName component=(ComponentName)a.field(task,"realActivity");
+        Object display=a.call(task,"getDisplayContent");
+        if(launched.generation!=openGeneration||find(launched.id)!=task
+            ||(Integer)a.field(task,"mUserId")!=launched.user||launched.user!=0
+            ||!a.bool(task,"isAttached")||!a.bool(task,"isRootTask")||!a.bool(task,"isLeafTask")
+            ||display==null||display!=a.call(root,"getDefaultDisplay")
+            ||component==null||!component.getPackageName().equals(launched.pkg))
+            throw new IllegalStateException("快捷功能目标任务已改变");
+    }
+
+    private static IBinder requestLease(Intent request){
+        Bundle extras=request.getExtras();
+        return extras==null?null:extras.getBinder("lease");
+    }
+
+    private boolean currentNotificationHost(Intent request,IBinder lease){
+        long began=request.getLongExtra("began",-1),now=SystemClock.elapsedRealtime();
+        return began>=0&&began<=now&&now-began<OPEN_TIMEOUT_MS
+            &&request.getLongExtra("generation",-1)==openGeneration
+            &&uiReady&&lease!=null&&lease==uiLease&&lease.isBinderAlive();
+    }
+
+    private void requireNotificationHost(Intent request){
+        if(request.getBooleanExtra("notificationLaunch",false)&&!currentNotificationHost(request,requestLease(request)))
+            throw new IllegalStateException("通知请求所属宿主或时限已改变");
+    }
+
+    private boolean notificationRecovery(Intent request,LaunchedTask launched){
+        return launched!=null&&launched.generation==request.getLongExtra("generation",-1)
+            &&request.hasExtra("openReply")&&request.getBooleanExtra("notificationCanReorder",false)
+            &&request.getBooleanExtra("notificationLaunch",false)&&request.getBooleanExtra("launchDispatched",false);
+    }
+
+    private boolean notificationScreenAllowed(int user)throws Exception{
+        Object policy=a.field(wms,"mPolicy");
+        return user==(Integer)a.field(policy,"mCurrentUserId")&&!a.bool(policy,"isKeyguardLocked")
+            &&(Boolean)a.call(policy,"okToAnimate",new Class<?>[]{boolean.class},false);
+    }
+
+    private void requireNotificationTarget(Intent request,LaunchedTask launched)throws Exception{
+        if(request.getBooleanExtra("notificationLaunch",false)&&!mayPresentNotification(request,launched))
+            throw new IllegalStateException("通知任务或当前前台状态已改变");
+    }
+
+    /** Called under the WM lock, immediately before acquiring or presenting the exact task. */
+    private boolean mayPresentNotification(Intent request,LaunchedTask launched)throws Exception{
+        if(launched==null||!currentNotificationHost(request,requestLease(request)))return false;
+        Object focus=a.focused.invoke(root);
+        if(focus==null||(focus!=launched.task&&focus!=launched.previousFocus))return false;
+        if(!notificationScreenAllowed(launched.user)||a.overlayHidingWindows==null)return false;
+        Object top=a.call(launched.task,"topRunningActivity");
+        if(top==null)return false;
+        Session probe=new Session();probe.task=launched.task;probe.userId=launched.user;probe.uid=a.integer(top,"getUid");
+        return priorityState(probe)==0;
+    }
+
+    private boolean presentNativeLaunch(Intent request,LaunchedTask launched,Object task,String reason)throws Exception{
+        requireLaunchedTask(launched);
+        if(request.getBooleanExtra("notificationLaunch",false)&&!mayPresentNotification(request,launched))return false;
+        a.call(task,"moveToFront",new Class<?>[]{String.class},reason);
+        a.call(root,"ensureActivitiesVisible");a.call(root,"resumeFocusedTasksTopActivities");
+        return true;
+    }
+
+    private boolean restoreNotification(Intent request,LaunchedTask launched){
+        if(!notificationRecovery(request,launched))return false;
+        try{synchronized(lock){
+            Object task=launched.task;
+            return sessionFor(task)==null&&a.integer(task,"getWindowingMode")==1
+                &&presentNativeLaunch(request,launched,task,"NativeComplements-notification-recovery");
+        }}catch(Exception | LinkageError failure){
+            log.accept("NOTIFICATION_NATIVE_RECOVERY_FAILED "+FrameworkAccess.reason(failure));
+            return false;
+        }
     }
     private static boolean shortcutReturnsMain(Intent request,String pkg){
         return "com.tencent.mm".equals(pkg)&&request.hasExtra("shortcutLaunch")
@@ -2472,14 +2613,14 @@ final class WindowEngine {
         EntryNotReady(){super(WindowAdmission.Rejection.WAIT.message);}
     }
     /** Only before lease/journal/task mutation; superseded requests never retry. */
-    private boolean waitStart(Intent request){
+    private boolean waitStart(Intent request,LaunchedTask launched){
         long now=SystemClock.elapsedRealtime(),began=request.getLongExtra("entryBegan",now);
         if(now-began>=1800)return false;
         if(!request.hasExtra("entryBegan"))log.accept("ENTRY_WAIT task="+request.getIntExtra("taskId",-1));
         Intent retry=new Intent(request).putExtra("entryBegan",began);long generation=openGeneration;
         handler.postDelayed(()->{
             if(generation!=openGeneration){cancelBackPreparation(retry.getStringExtra("token"));completeOpen(retry,false);return;}
-            command(retry);
+            command(retry,launched);
         },32);
         return true;
     }
@@ -4336,6 +4477,12 @@ final class WindowEngine {
         if(s.decoration!=null)s.decoration.dispose();
         if(s.lease!=null&&s.death!=null)try{s.lease.unlinkToDeath(s.death,0);}catch(RuntimeException ignored){}
         endedTaskId=s.taskId;
+        var notification=s.notificationRestore;
+        if(notification!=null){
+            s.notificationRestore=null;
+            boolean presented=s.notificationPresented;
+            handler.post(()->completeOpen(notification.request,presented));
+        }
     }
     private void holdRestoreMask(Session s,Object task)throws Exception{
         if(s.startMask==null||!s.startMask.holding()){
@@ -4429,7 +4576,8 @@ final class WindowEngine {
             // override below, never call hierarchy mutators on that detached task.
             if(surfaceAttached){
                 a.call(task,"setFocusable",new Class<?>[]{boolean.class},true);
-                if(foreground)a.call(task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-fullscreen-endpoint");
+                if(foreground&&s.notificationRestore==null)
+                    a.call(task,"moveToFront",new Class<?>[]{String.class},"NativeComplements-fullscreen-endpoint");
             }
             if(s.restoreTranslucent)a.call(task,"setForceTranslucent",new Class<?>[]{boolean.class},s.forceTranslucent);
             if(surfaceAttached)a.call(task,"setAlwaysOnTop",new Class<?>[]{boolean.class},s.alwaysOnTop);
@@ -4486,6 +4634,15 @@ final class WindowEngine {
             // Native layout is restored behind the independent cover. Do not expose its intermediate
             // buffers/position while Shell and the app are still preparing the fullscreen frame.
             if(foreground&&s.cover!=null&&s.cover.mask.holding())s.cover.mask.hide();
+            var notification=s.notificationRestore;
+            if(surfaceAttached&&foreground&&notification!=null&&notificationRecovery(notification.request,notification.target)){
+                try{
+                    s.notificationPresented=presentNativeLaunch(notification.request,notification.target,task,
+                        "NativeComplements-notification-recovery");
+                }catch(Exception | LinkageError failure){
+                    log.accept("NOTIFICATION_NATIVE_RECOVERY_FAILED "+FrameworkAccess.reason(failure));
+                }
+            }
             return true;
         }finally{a.call(atm,"continueWindowLayout");}
     }

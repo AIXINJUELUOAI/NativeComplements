@@ -34,7 +34,7 @@ final class StartupInputMethod {
         });
     }
 
-    static String selectedPackage(Context system, Map<Integer, StartupControl.Identity> eligible) {
+    static StartupControl.Identity selectedIdentity(Context system, Map<Integer, StartupControl.Identity> eligible) {
         String id = Secure.getString(system.getContentResolver(), Secure.DEFAULT_INPUT_METHOD);
         if (id == null) return null;
         ComponentName selected = ComponentName.unflattenFromString(id);
@@ -48,7 +48,7 @@ final class StartupInputMethod {
                     || !Manifest.permission.BIND_INPUT_METHOD.equals(service.permission)
                     || !BackgroundStore.eligible(service.applicationInfo)) continue;
             var app = eligible.get(service.applicationInfo.uid);
-            if (app != null && selected.getPackageName().equals(app.pkg())) return app.pkg();
+            if (app != null && selected.getPackageName().equals(app.pkg())) return app;
         }
         return null;
     }

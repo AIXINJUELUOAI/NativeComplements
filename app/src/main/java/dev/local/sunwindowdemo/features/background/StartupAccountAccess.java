@@ -7,6 +7,7 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.lang.reflect.Method;
 import java.util.Map;
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -112,9 +113,9 @@ final class StartupAccountAccess {
                 var caller = current.caller;
                 int source = caller == null ? -1 : caller.uid;
                 boolean interactive = caller != null && interaction(caller.visible, current.expectsUi, source, uid.getInt(result));
-                var origin = source == details.applicationInfo.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
-                var decision = interactive ? StartupControl.Mode.NATIVE : host.launch(details.applicationInfo,
-                        selected.flattenToString(), details.processName, origin);
+                var origin = caller == null ? StartupControl.Origin.UNKNOWN : interactive ? StartupControl.Origin.INTERACTION
+                        : source == details.applicationInfo.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
+                var decision = host.launch(Path.ACCOUNT, details.applicationInfo, selected.flattenToString(), details.processName, origin);
                 String status = switch (decision) {
                     case DENY -> "BLOCKED_OFF";
                     case ALLOW -> "ALLOWED_ON";

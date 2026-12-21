@@ -6,7 +6,10 @@ public final class StartupExecution {
     public interface NativeCall<T, E extends Throwable> { T run() throws E; }
 
     @FunctionalInterface
-    public interface PackageStop<E extends Exception> { void stop(StartupControl.Identity app) throws E; }
+    public interface PackageStop { StopReceipt stop(StartupControl.Identity app); }
+
+    /** Native return confirms invocation, not process death or service cleanup. */
+    public enum StopReceipt { NOT_ISSUED, NATIVE_RETURNED, OUTCOME_UNKNOWN }
 
     private StartupExecution() {}
 
@@ -19,10 +22,8 @@ public final class StartupExecution {
         return keepRunning ? preserved : restrict.run();
     }
 
-    public static <E extends Exception> boolean stopAfterRemoval(StartupControl control,
-            StartupControl.Dismissal dismissal, PackageStop<E> port) throws E {
-        if (!control.takeDismissal(dismissal)) return false;
-        port.stop(dismissal.app());
-        return true;
+    public static StopReceipt stopAfterRemoval(StartupControl control,
+            StartupControl.Dismissal dismissal, PackageStop port) {
+        return control.takeDismissal(dismissal) ? port.stop(dismissal.app()) : StopReceipt.NOT_ISSUED;
     }
 }

@@ -47,12 +47,17 @@ final class NotificationWindow {
             NotificationWindow route=new NotificationWindow(loader,log);
             hooks.add(module.hook(route.run).intercept(chain->{
                 Object owner=chain.getThisObject();Click previous=route.current.get(),selected=null;boolean animated=false;
+                route.current.remove();
                 try{
                     selected=route.eligible(route.runEntry.get(owner),(PendingIntent)route.runPending.get(owner));
                     if(selected!=null){animated=route.runAnimate.getBoolean(owner);route.runAnimate.setBoolean(owner,false);route.current.set(selected);}
                 }catch(Exception error){log.accept("NOTIFICATION_WINDOW_NATIVE "+error.getClass().getSimpleName());}
                 try{return chain.proceed();}
-                finally{if(selected!=null){try{route.runAnimate.setBoolean(owner,animated);}catch(Exception error){log.accept("NOTIFICATION_WINDOW_RESTORE "+error.getClass().getSimpleName());}finally{if(previous==null)route.current.remove();else route.current.set(previous);}}}
+                finally{
+                    try{if(selected!=null)route.runAnimate.setBoolean(owner,animated);}
+                    catch(Exception error){log.accept("NOTIFICATION_WINDOW_RESTORE "+error.getClass().getSimpleName());}
+                    finally{if(previous==null)route.current.remove();else route.current.set(previous);}
+                }
             }));
             hooks.add(module.hook(route.start).intercept(chain->{
                 Click selected=route.current.get();SystemUiHost host=SystemUiHost.live;Intent fill=null;boolean handoff=false;
@@ -66,11 +71,10 @@ final class NotificationWindow {
                     }
                 }catch(Exception error){log.accept("NOTIFICATION_WINDOW_NATIVE "+error.getClass().getSimpleName());}
                 if(!handoff)return chain.proceed();
-                try{host.openNotification(selected.notice,selected.pending,fill);}
-                catch(Exception error){log.accept("NOTIFICATION_WINDOW_HANDOFF_FAILED "+error.getClass().getSimpleName());}
+                if(!host.openNotification(selected.notice,selected.pending,fill))return chain.proceed();
                 log.accept("NOTIFICATION_WINDOW_REQUEST package="+selected.notice.getPackageName());return 0;
             }));
-            module.deoptimize(route.run);
+            if(!module.deoptimize(route.run))throw new IllegalStateException("notification click dispatch");
             log.accept("NOTIFICATION_WINDOW_READY hooks="+hooks.size());
         }catch(Throwable legacyUnavailable){
             Hooks.rollback(hooks);
@@ -101,9 +105,7 @@ final class NotificationWindow {
                     }
                 }catch(Exception error){selected=null;log.accept("NOTIFICATION_WINDOW_NATIVE "+error.getClass().getSimpleName());}
                 if(selected==null)return chain.proceed();
-                // Handoff owns dispatch/fallback now. Never retry the original send after this point.
-                try{host.openNotification(selected.notice,selected.pending,fill);}
-                catch(Exception error){log.accept("NOTIFICATION_WINDOW_HANDOFF_FAILED "+error.getClass().getSimpleName());}
+                if(!host.openNotification(selected.notice,selected.pending,fill))return chain.proceed();
                 log.accept("NOTIFICATION_WINDOW_REQUEST package="+selected.notice.getPackageName());return 0;
             }));
             log.accept("NOTIFICATION_WINDOW_READY lineage hooks="+hooks.size());

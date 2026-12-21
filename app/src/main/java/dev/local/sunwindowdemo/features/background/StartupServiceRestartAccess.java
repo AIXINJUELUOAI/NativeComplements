@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
 import android.util.ArrayMap;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -73,7 +74,7 @@ final class StartupServiceRestartAccess {
         var component = (ComponentName) serviceName.get(record);
         if (component == null || !host.startupManaged(app)) return false;
         String name = (String) serviceProcess.get(record);
-        var decision = host.launch(app, component.flattenToString(), name, origin(record, app.uid));
+        var decision = host.launch(Path.SERVICE_RESTART, app, component.flattenToString(), name, origin(record, app.uid));
         if (decision != StartupControl.Mode.DENY) return false;
         try {
             host.recordLaunch("SERVICE_RESTART", "BLOCKED_OFF", app.uid, app, component.flattenToShortString(), name, -1);

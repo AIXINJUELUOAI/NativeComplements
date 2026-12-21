@@ -10,6 +10,7 @@ import android.view.*;
 import android.widget.EditText;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.core.ShadeProtocol;
+import dev.local.sunwindowdemo.features.desktop.DoubleTapGesture;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -20,9 +21,10 @@ import java.util.function.Consumer;
 
 /** Observes native dispatch without consuming input. Only unoccupied keyguard touches may sleep. */
 final class LockscreenDoubleTap {
-    private static final WeakHashMap<View, DesktopDoubleTap.Taps> gestures = new WeakHashMap<>();
+    private static final WeakHashMap<View, DoubleTapGesture> gestures = new WeakHashMap<>();
     private static final List<Rect> fingerprintAreas = new ArrayList<>();
     private static boolean enabled, connected, fingerprintKnown;
+    private static volatile boolean installed;
     private static PowerManager power;
     private static KeyguardManager keyguard;
     private static Method sleep;
@@ -53,8 +55,9 @@ final class LockscreenDoubleTap {
                 boolean nativeBlank = false;
                 blockedBy = "none";
                 try {
-                    blankBefore = view != null && ready(view, access) && blank(view, event.getRawX(), event.getRawY(), true);
-                    nativeBlank = view != null && nativeBlankTarget(view);
+                    blankBefore = view != null && DesktopDoubleTap.finger(event) && ready(view, access)
+                            && blank(view, event.getRawX(), event.getRawY(), true);
+                    nativeBlank = blankBefore && nativeBlankTarget(view);
                 } catch (ReflectiveOperationException | RuntimeException failure) {
                     if (tracedFailures++ < 3) note.accept("LOCKSCREEN_PREFLIGHT_FAILED " + failure);
                 }
@@ -71,12 +74,9 @@ final class LockscreenDoubleTap {
                                 + " blocked=" + blockedBy + " fingerprint=" + fingerprintKnown
                                 + " focus=" + view.hasWindowFocus());
                     }
-                    DesktopDoubleTap.Taps taps = gestures.computeIfAbsent(view, unused -> new DesktopDoubleTap.Taps());
+                    var taps = gestures.computeIfAbsent(view, unused -> new DoubleTapGesture());
                     ViewConfiguration config = ViewConfiguration.get(view.getContext());
-                    if (taps.event(event.getActionMasked(), event.getEventTime(), event.getRawX(), event.getRawY(),
-                            event.getPointerCount(), allowed, config.getScaledTouchSlop(),
-                            config.getScaledDoubleTapSlop(), ViewConfiguration.getDoubleTapTimeout(),
-                            ViewConfiguration.getLongPressTimeout()) && ready(view, access)) {
+                    if (DesktopDoubleTap.track(taps, event, config, allowed) && ready(view, access)) {
                         sleep.invoke(power, SystemClock.uptimeMillis(), 4, 0);
                         note.accept("LOCKSCREEN_DOUBLE_TAP_SLEEP");
                     }
@@ -86,6 +86,7 @@ final class LockscreenDoubleTap {
                 }
                 return result;
             });
+            installed = true;
             note.accept("LOCKSCREEN_DOUBLE_TAP_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             note.accept("LOCKSCREEN_DOUBLE_TAP_UNAVAILABLE " + failure.getClass().getSimpleName());
@@ -93,7 +94,7 @@ final class LockscreenDoubleTap {
     }
 
     static void connect(Application app, Consumer<String> note) {
-        if (connected) return;
+        if (connected || !installed) return;
         power = app.getSystemService(PowerManager.class);
         keyguard = app.getSystemService(KeyguardManager.class);
         fingerprintKnown = readFingerprintAreas(app);

@@ -26,6 +26,8 @@
 
 [DesktopSleepHost](<../../app/src/main/java/dev/local/sunwindowdemo/features/desktop/DesktopSleepHost.java>)在 SystemUI 异步读取配置并向已验证系统 HOME 发布窄 Binder。接收及执行时核实际 HOME UID、事件时效、显示器、前台组件、亮屏与未锁定状态；普通 `PowerManager.goToSleep` 电源键路径，不使用设备管理器强制锁定或改变强认证策略。读取／反射／权限失败保持原生；不增加作用域或 Provider 读者。
 
+桌面和锁屏都把当前已核实的单指触屏、物理坐标和 `uptime` 转给 [DoubleTapGesture](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/desktop/DoubleTapGesture.java>)，在第二次松手同步判定。页面、View、原生遮挡及指纹区域由对应宿主验证，睡眠执行仍走各自受限端口。
+
 ## 控制中心与游戏输入
 
 [QsTargets](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/QsTargets.java>)从 SystemUI 实际加载的 Compose 类识别状态工厂和滑块签名，要求目标唯一。网格另核行列资源、仓库及实际读取点；[QsLayoutPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/shade/QsLayoutPolicy.java>)只处理布局值。必要目标或资源缺失时保留该组原生行为，网格、标签和滑块各自管理安装范围。
@@ -61,3 +63,12 @@ AAudio 使用系统侧 `AppVolumeHost` 与[共用音量乘子](<../../app/src/ma
 [ShadeProvider](<../../app/src/main/java/dev/local/sunwindowdemo/features/shade/ShadeProvider.java>)只给自身／SystemUI完整快照；已认证 Launcher仅获抽屉布尔投影，无远程写入口。双栏／偏移／信号可保最近完整 HostSnapshot并重试，不与导航 fail-close混称。双栏刷新部分失败关闭覆盖并尽力恢复 panel／Compose callback，不保证任意异常零残留。
 
 信号目标必须预解析；安装失败回滚本组，替代 binder 后端也须局部回滚，不能留半组 Hook。弱 Drawable 与订阅观察各有同步，重绘 main执行；关闭恢复记录的原生状态。现有检查不替代真实订阅、当前 UI owner、IME／旋转和关闭恢复的设备验证。
+
+## 亮度、刷新率和配件
+
+- 手动 HBM 与户外刷新率分别使用 [ManualHbmPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/manualhbm/ManualHbmPolicy.java>) 和 [OutdoorRefreshPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/shade/OutdoorRefreshPolicy.java>) 判断条件。显示器实例、原生控制器、投票和刷新回执留 Android 侧。HBM 定时及接收器属于当前显示控制器；停止或换代先撤许可，再清旧资源。户外投票随默认显示器已支持的模式重算；刷新失败撤投影，下一次真实事件继续恢复。显示器实际亮度和刷新率由原生决定。
+- 蓝牙可选页脚布局有独立安装组，点击标志只属于当次原生调用栈。配件操作和读回绑定 [BluetoothDevices](<../../app/src/full/java/dev/local/sunwindowdemo/features/bluetooth/BluetoothDevices.java>) 当前连接；同一设备重连后不复用前一连接的电量或模式。
+
+## 负一屏微件
+
+[MinusOneActivity](<../../app/src/full/java/dev/local/sunwindowdemo/features/minusone/MinusOneActivity.java>) 绑定系统选择器返回的组件和资料用户；经过原生绑定或配置后，再核当前 AppWidget ID 与原生提供者。提交合并当时已保存的布局，避免选择器返回时覆盖其他页面已经完成的编辑。取消或失败只释放当前尚未提交的 ID。

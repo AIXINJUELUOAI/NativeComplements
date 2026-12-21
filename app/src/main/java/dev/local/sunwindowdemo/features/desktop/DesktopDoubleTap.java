@@ -1,6 +1,7 @@
 package dev.local.sunwindowdemo;
 
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.desktop.DoubleTapGesture;
 import android.content.*;
 import android.graphics.Rect;
 import android.graphics.Matrix;
@@ -18,27 +19,26 @@ final class DesktopDoubleTap {
     private static Consumer<String> log=ignored->{};
     private static final Map<Object,Taps> gestures=new WeakHashMap<>();
 
-    static final class Taps {
-        private long down=-1,previousUp=-1;
-        private float x,y,previousX,previousY;
-        private boolean candidate;
+    private static final class Taps {
+        final DoubleTapGesture gesture = new DoubleTapGesture();
         java.lang.ref.WeakReference<View> page=new java.lang.ref.WeakReference<>(null);
-        void reset(){down=-1;previousUp=-1;candidate=false;}
-        boolean event(int action,long time,float px,float py,int pointers,boolean allowed,
-                      int touchSlop,int doubleSlop,int timeout,int longPress){
-            if(!allowed||pointers!=1||!Float.isFinite(px)||!Float.isFinite(py)){reset();return false;}
-            if(action==MotionEvent.ACTION_DOWN){down=time;x=px;y=py;candidate=true;return false;}
-            if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){reset();return false;}
-            if(!candidate)return false;
-            if(time<down||time-down>=longPress||distance(px-x,py-y)>touchSlop*touchSlop){reset();return false;}
-            if(action!=MotionEvent.ACTION_UP)return false;
-            candidate=false;
-            boolean doubleTap=previousUp>=0&&down>=previousUp&&down-previousUp<=timeout
-                &&distance(px-previousX,py-previousY)<=doubleSlop*doubleSlop;
-            if(doubleTap){reset();return true;}
-            previousUp=time;previousX=px;previousY=py;return false;
-        }
-        private static float distance(float x,float y){return x*x+y*y;}
+    }
+
+    static boolean finger(MotionEvent event) {
+        return event.getPointerCount()==1&&event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                &&event.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER;
+    }
+
+    static boolean track(DoubleTapGesture gesture, MotionEvent event, ViewConfiguration config, boolean eligible) {
+        var action=switch(event.getActionMasked()){
+            case MotionEvent.ACTION_DOWN -> DoubleTapGesture.Action.DOWN;
+            case MotionEvent.ACTION_UP -> DoubleTapGesture.Action.UP;
+            case MotionEvent.ACTION_MOVE -> DoubleTapGesture.Action.MOVE;
+            default -> DoubleTapGesture.Action.CANCEL;
+        };
+        return gesture.event(action,event.getEventTime(),event.getRawX(),event.getRawY(),eligible,
+            config.getScaledTouchSlop(),config.getScaledDoubleTapSlop(),
+            ViewConfiguration.getDoubleTapTimeout(),ViewConfiguration.getLongPressTimeout());
     }
 
     record Targets(Method touch,Field launcher,Field workspace,Method inState,Object normal,
@@ -99,13 +99,10 @@ final class DesktopDoubleTap {
                     Taps taps=gestures.computeIfAbsent(listener,key->new Taps());
                     ViewConfiguration config=ViewConfiguration.get(view.getContext());
                     if(e.getActionMasked()==MotionEvent.ACTION_DOWN)diagnostic(view.getContext(),"desktop_tap_received");
-                    View page=channel!=null&&channel.isBinderAlive()&&e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
-                        &&e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER?eligible(t,listener,view,e):null;
+                    View page=channel!=null&&channel.isBinderAlive()&&finger(e)?eligible(t,listener,view,e):null;
                     if(page==null&&(channel==null||!channel.isBinderAlive()))rejected(view,e,"desktop_tap_channel");
-                    if(taps.page.get()!=page){taps.reset();taps.page=new java.lang.ref.WeakReference<>(page);}
-                    boolean allowed=page!=null;
-                    if(taps.event(e.getActionMasked(),e.getEventTime(),e.getRawX(),e.getRawY(),e.getPointerCount(),allowed,
-                        config.getScaledTouchSlop(),config.getScaledDoubleTapSlop(),ViewConfiguration.getDoubleTapTimeout(),ViewConfiguration.getLongPressTimeout()))
+                    if(taps.page.get()!=page){taps.gesture.reset();taps.page=new java.lang.ref.WeakReference<>(page);}
+                    if(track(taps.gesture,e,config,page!=null))
                         request(e.getEventTime());
                 }catch(Exception unavailable){gestures.clear();log.accept("DESKTOP_DOUBLE_TAP_REJECTED "+unavailable.getClass().getSimpleName());}
                 return result;

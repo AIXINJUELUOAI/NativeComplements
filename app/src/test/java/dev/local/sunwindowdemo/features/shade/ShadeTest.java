@@ -330,6 +330,18 @@ public class ShadeTest {
         assertThrows(SecurityException.class,()->provider.call("outdoorRefresh",null,null));
     }
 
+    @Test public void outdoorVoteNeedsCurrentDisplayAndValidSampleAndKeepsHysteresis() {
+        var brightness = OutdoorRefreshPolicy.Trigger.BRIGHTNESS;
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, false, brightness, 100, 80, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, false, true, brightness, 100, 80, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, brightness, 77, 80, false));
+        assertTrue(OutdoorRefreshPolicy.vote(true, true, true, brightness, 77, 80, true));
+        var light = OutdoorRefreshPolicy.Trigger.LIGHT;
+        assertTrue(OutdoorRefreshPolicy.vote(true, true, true, light, 5200, 6000, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, light, Float.NaN, 6000, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, light, Float.POSITIVE_INFINITY, 6000, true));
+    }
+
     @Test public void providerAllowsOnlyOwnAndActualSystemUiUidAndNeverWrites() {
         PackageInfo systemUi = new PackageInfo();
         systemUi.packageName = ShadeStore.SYSTEM_UI;

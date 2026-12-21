@@ -132,9 +132,17 @@ def verify_startup(wm: str) -> None:
         f"{am}/CachedAppOptimizer.java": (
             r"void freezeAppAsyncLSP\(ProcessRecord app, @UptimeMillisLong long delayMillis\)\s*"
             r"\{\s*freezeAppAsyncInternalLSP\(app, delayMillis, false /\* force \*/\)",
+            r"void forceFreezeAppAsyncLSP\(ProcessRecord app\)\s*\{\s*"
+            r"freezeAppAsyncInternalLSP\(app, 0 /\* delayMillis \*/, true /\* force \*/\)",
+            r"boolean unfreezeAppInternalLSP\(ProcessRecord app, @UnfreezeReason int reason,"
+            r"\s*boolean force\).*?opt.isPendingFreeze\(\).*?opt.setPendingFreeze\(false\)",
             r"case SET_FROZEN_PROCESS_MSG:.*?synchronized \(mAm\).*?freezeProcess\(proc\)",
             r"void freezeProcess\(final ProcessRecord proc\).*?synchronized \(mProcLock\)"
             r".*?opt.isPendingFreeze\(\).*?opt.setPendingFreeze\(false\)",
+        ),
+        f"{am}/ActivityManagerShellCommand.java": (
+            r"int runFreeze\(PrintWriter pw, boolean freeze\).*?boolean isSticky = false;"
+            r".*?setFreezeSticky\(isSticky\).*?forceFreezeAppAsyncLSP\(proc\)",
         ),
         f"{am}/ActiveServices.java": (
             r"void cleanUpServices\(int userId, ComponentName component, Intent baseIntent\)"
@@ -209,6 +217,8 @@ def verify_startup(wm: str) -> None:
         ),
         f"{am}/BroadcastQueueImpl.java": (
             r"void enqueueBroadcastLocked\(@NonNull BroadcastRecord r\)",
+            r"Flags.deferOutgoingBroadcasts\(\) && isProcessFreezable\(r.callerApp\)"
+            r".*?freezeAppAsyncImmediateLSP\(r.callerApp\)",
             r"void setDeliveryState\(@Nullable BroadcastProcessQueue queue,\s*@Nullable ProcessRecord app,"
             r" @NonNull BroadcastRecord r, int index,\s*@NonNull Object receiver, @DeliveryState int newDeliveryState,",
         ),

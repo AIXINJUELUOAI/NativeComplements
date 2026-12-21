@@ -2,7 +2,7 @@
 
 ## 当前入口与分层
 
-小窗仅在主模块提供：原生角落输入／扇区、菜单操作、通知正文和跨应用启动路由。`notificationWindow`、`landscapeShareWindow`沿用旧键，默认 true 但保留已存 false；后者历史名称不表示仅横屏。长侧滑、无障碍按钮、桌面 shortcut 及小窗菜单莫奈已退役；遮罩莫奈保留独立开关。快捷建议的「以小窗打开」是建议侧独立开关（`suggestions` 的 `window` 键，默认关闭），只在用户点击建议按钮且小窗总开关开启时经 [Wire.openIntent](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/Wire.java>) 走既有 OPEN 路由，不改变通知正文与跨应用入口的准入。
+小窗仅在主模块提供：原生角落输入／扇区、菜单操作、通知正文和跨应用启动路由。`notificationWindow`、`landscapeShareWindow`沿用旧键，默认 true 但保留已存 false；后者历史名称不表示仅横屏。长侧滑、无障碍按钮、桌面 shortcut 及小窗菜单莫奈已退役；遮罩莫奈保留独立开关。快捷建议的「以小窗打开」是建议侧独立开关（`suggestions` 的 `window` 键，默认关闭），只在用户点击建议按钮且小窗总开关开启时经 [Wire.intentRequest](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/Wire.java>) 准备原 OPEN 请求，不改变通知正文与跨应用入口的准入。
 
 | 层次 | 实际责任 |
 |---|---|
@@ -29,7 +29,7 @@
 
 [SystemUiWindowTargets](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/SystemUiWindowTargets.java>)解析两种真实发送 ABI：已知 click-run／sender synthetic 链，或私有 `sendPendingIntent(PendingIntent,Intent,Bundle,NotificationEntry):int`。前者用 ThreadLocal 约束真实正文点击并 `finally`恢复动画标志；后者从原 options 读取显示器。两者只转交默认显示器原 PI／fill-in，不重建 Intent。
 
-解析不匹配时原生发送一次；交给宿主后由宿主独占派发／失败处理，interceptor 异常不再次 `proceed()`。[SystemUiLaunchers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/SystemUiLaunchers.java>)分开准备与发送，[ShortcutStarter](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ShortcutStarter.java>)区分原生取消、已有派发证据和未知结果。仅在本地准备失败或后端明确未派发时允许原生发送。已派发后失败仅在权限允许且任务明确时尝试移到前台。广播提交时抛错、原生派发结果未知或回执不完整时，协议 16 无法证明未派发；等待有效回执或 15 秒超时，不重发 PI。
+解析不匹配或宿主确认未接手时原生发送一次；接手后由宿主独占派发／失败处理。[SystemUiLaunchers](<../../app/src/main/java/dev/local/sunwindowdemo/adapters/window/SystemUiLaunchers.java>)为通知与建议共用准备／发送边界，[ShortcutStarter](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ShortcutStarter.java>)区分原生取消、已有派发证据和未知结果。系统界面只在确认未派发且当前仍亮屏解锁时回退发送。派发后由 `WindowEngine` 持有真实目标 Task，接管和恢复在 WM 锁下重验对象、用户、显示器、租约、时限、焦点及安全窗口；原生前台恢复另核 SystemUI 重排权限。部分接管失败时，先恢复原任务布局，再按仍有效的条件前置，由恢复路径回报结果。SystemUI 不用回执里的任务编号执行重排。广播提交时抛错、原生派发结果未知或回执不完整时，等待有效回执或 15 秒超时，不重发 PI。
 
 [WindowCommands](<../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowCommands.java>)为每次通知点击分别持有等待对象，宿主关闭时统一撤销。建议启动仅允许一个当前请求；游戏快捷应用只获得 `SUBMITTED`。`HANDLED` 也包括原生展示和复用已有任务，不能据此推断可交互帧已提交。
 
