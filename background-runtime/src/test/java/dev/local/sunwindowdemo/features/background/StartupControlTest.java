@@ -34,12 +34,35 @@ public class StartupControlTest {
         assertEquals(Mode.DENY, launch(Origin.ASSOCIATED_WAKE));
         assertEquals(Mode.NATIVE, launch(Origin.INTERACTION));
         assertEquals(Mode.NATIVE, launch(Origin.ACTIVE_SESSION));
-        assertEquals(Mode.NATIVE, launch(Origin.COMPANION_PRIMARY));
-        assertEquals(Mode.DENY, launch(Origin.COMPANION_SECONDARY));
         assertEquals(Mode.NATIVE, launch(Origin.HCE_UNRESOLVED));
         assertEquals(Mode.NATIVE, launch(Origin.EXISTING_CONNECTION));
         assertEquals(Mode.NATIVE, launch(Origin.UNKNOWN));
         assertEquals(Mode.NATIVE, control.launch(Path.SERVICE_BIND, unrelated, null, null, Origin.ASSOCIATED_WAKE));
+    }
+
+    @Test public void companionPresenceAndReconnectFollowTheSwitchWhileActualActionsKeepTheirSession() {
+        String component = "example.target/example.target.DeviceService", process = app.pkg() + ":device";
+        control.arbitration(Arbitration.AVAILABLE);
+        configure(Mode.DENY);
+        assertEquals(Mode.NATIVE, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+        control.capability(Path.COMPANION_BIND, Capability.READY);
+
+        assertEquals(Mode.DENY, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+        assertEquals(Mode.NATIVE, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ACTIVE_SESSION));
+        assertEquals(Mode.NATIVE, control.launch(Path.COMPANION_BIND, app, component, process, Origin.EXISTING_CONNECTION));
+        assertEquals(Mode.DENY, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+
+        configure(Mode.ALLOW);
+        assertEquals(Mode.ALLOW, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+        var stop = new Stop(app, Kind.PROCESS, process);
+        control.recordStop(stop);
+        assertEquals(Mode.DENY, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+        assertEquals(Mode.DENY, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ACTIVE_SESSION));
+        assertTrue(control.resume(stop));
+        assertEquals(Mode.ALLOW, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
+
+        control.arbitration(Arbitration.THANOX);
+        assertEquals(Mode.NATIVE, control.launch(Path.COMPANION_BIND, app, component, process, Origin.ASSOCIATED_WAKE));
     }
 
     @Test public void protectionDoesNotDependOnPendingWorkOrCards() {
@@ -88,7 +111,6 @@ public class StartupControlTest {
         assertFalse(control.resume(previousStop));
         assertTrue(control.resume(control.packageStop(app)));
         assertEquals(Mode.DENY, control.launch(Path.SERVICE_BIND, app, service.name(), null, Origin.ACTIVE_SESSION));
-        assertEquals(Mode.DENY, control.launch(Path.SERVICE_BIND, app, service.name(), null, Origin.COMPANION_PRIMARY));
         assertEquals(Mode.ALLOW, control.launch(Path.SERVICE_BIND, app, "example.target/.Music", null, Origin.SELF_START));
         control.arbitration(Arbitration.THANOX);
         assertEquals(Arbitration.THANOX, control.arbitration());

@@ -39,7 +39,9 @@
 | `BroadcastSkipPolicy`、`BroadcastQueueImpl` | 核对主用户开机及解锁、时间／语言、电源／网络／存储、包变更等原生广播。后台发送、后台触发自身或他人的 `PendingIntent`，以及到期闹钟投递，以实际接收者和入队来源判定；按原生跳过当前接收者，保留队列推进和结果回调。交互标志、临时电源白名单和优先级不证明用户操作。 |
 | `ActiveServices`、`ContentProviderHelper`、`ActivityStarter` | 拒绝后台来源的新服务执行、绑定和可确认的服务重启；Provider 在解析、验证权限后、首次安装或起进程前判定，即使目标进程已经存在。后台活动请求走原生取消结果；真实前台支付、登录、分享、深链和通知点击依原生执行。已发布 Provider 的普通通信与配置变化引起的当前界面恢复走原生。 |
 | `PendingIntentRecord`、`AlarmManagerService`、`JobSchedulerService`、`SyncManager` | 到期闹钟按真实触发方与解析目标判定；直接回调也受开关约束。普通 Job、自动同步、同步前置探测及由周期任务衍生的重试使用原生记录判定。用户发起且通过原生校验的 Job、无法与前台操作区分的同步走原生。 |
-| `AccountManagerService`、通知访问、配件和 NFC | 认证会话在原生选择认证器后判定，拒绝就走原生会话失败。通知访问新连接受开关约束。配件的主服务保留关联设备回调；额外自动绑定的次服务受开关约束。默认钱包的 HCE 原生预绑定和实际碰卡在现有作用域无法分别判定，绑定沿用原生。 |
+| `AccountManagerService`、通知访问、配件和 NFC | 认证会话在原生选择认证器后判定，拒绝就走原生会话失败。通知访问新连接受开关约束。配件在场、自动重连和额外绑定次服务时，新连接按目标开关判定；已建立连接上的回调和实际 `ActionRequest` 配件操作走原生，后者新建连接仍受明确停止约束。默认钱包的 HCE 原生预绑定和实际碰卡在现有作用域无法分别判定，绑定沿用原生。 |
+
+配件的 `DevicePresenceProcessor` 与 `ActionRequestProcessor` 都可经 `CompanionAppBinder` 选择主服务。适配层分别核实原生调用，把来源与确切 `CompanionServiceConnector` 的 job 一起交到 `ServiceConnector.Impl.enqueueJobThread`。只有此 job 会触发新的原生绑定时才按当次来源重验。拒绝用 `completeExceptionally` 收尾，发生在 job 进入原生服务队列之前；CDM 的订阅仍能接收后续系统事件，实际绑定和进程应按原生连接回执与 PID 验证。`COMPANION_PRESENCE`、`COMPANION_REBIND`、`COMPANION_SECONDARY` 与 `COMPANION_ACTION` 是判定类型；`ALLOWED_UNREADY` 表示当时未接管。
 
 `BatteryOptimizeUtils`／`BatteryUtils.setForceAppStandby` 的后台用量设置可改变 `OP_RUN_ANY_IN_BACKGROUND` 和电源名单。服务按 `getAppStartModeLOSP`、AppStateTracker 的限制查询、后台 FGS 准入及类型配额判定；Job 分别核对待机、Doze 就绪／在途停止和省电超时，闹钟核对投递策略槽与原生待发队列。进程保护覆盖 OOM／缓存回收、待机清理、冻结的入队与执行、框架后台 CPU 清理和有已核实同 UID 父进程的子进程例行裁剪。电源和网络只投影目标的部分唤醒锁与省电策略，不改系统设置或通用数据策略。
 

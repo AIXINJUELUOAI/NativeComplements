@@ -14,7 +14,7 @@ public final class StartupControl {
     public enum Arbitration { UNKNOWN, AVAILABLE, THANOX }
     public enum Origin {
         SELF_START, ASSOCIATED_WAKE, ACTIVE_SESSION, INTERACTION, EXISTING_CONNECTION,
-        COMPANION_PRIMARY, COMPANION_SECONDARY, HCE_UNRESOLVED, UNKNOWN
+        HCE_UNRESOLVED, UNKNOWN
     }
     public enum TaskRemoval { NATIVE, STOP_PACKAGE, RETAIN }
     public enum Path {
@@ -195,8 +195,8 @@ public final class StartupControl {
         if (capability(path) != Capability.READY) return Mode.NATIVE;
         var current = state;
         var request = switch (origin) {
-            case SELF_START, ASSOCIATED_WAKE, COMPANION_SECONDARY -> StartupRules.Request.BACKGROUND;
-            case ACTIVE_SESSION, COMPANION_PRIMARY -> StartupRules.Request.ACTIVE_SESSION;
+            case SELF_START, ASSOCIATED_WAKE -> StartupRules.Request.BACKGROUND;
+            case ACTIVE_SESSION -> StartupRules.Request.ACTIVE_SESSION;
             case INTERACTION -> StartupRules.Request.INTERACTION;
             case EXISTING_CONNECTION, HCE_UNRESOLVED, UNKNOWN -> StartupRules.Request.UNKNOWN;
         };

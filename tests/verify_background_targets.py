@@ -290,8 +290,21 @@ def verify_lineage_admission(base):
     cache = 'Lcom/android/server/accounts/AccountAuthenticatorCache;'
     cache_interface = 'Lcom/android/server/accounts/IAccountAuthenticatorCache;'
     resolve = f'({authenticator}I){service_info}'
-    companion = 'Lcom/android/server/companion/devicepresence/CompanionServiceConnector;'
+    cdm = 'Lcom/android/server/companion/devicepresence/'
+    companion = cdm + 'CompanionServiceConnector;'
+    companion_binder = cdm + 'CompanionAppBinder;'
+    presence = cdm + 'DevicePresenceProcessor;'
+    actions = 'Lcom/android/server/companion/actionrequest/ActionRequestProcessor;'
+    association = 'Landroid/companion/AssociationInfo;'
+    event = 'Landroid/companion/DevicePresenceEvent;'
+    action = 'Landroid/companion/ActionRequest;'
     connector = 'Lcom/android/internal/infra/ServiceConnector$Impl;'
+    job = 'Lcom/android/internal/infra/ServiceConnector$Job;'
+    completion = connector[:-1] + '$CompletionAwareJob;'
+    future = 'Lcom/android/internal/infra/AndroidFuture;'
+    enqueue_job, enqueue_completion = f'({job})Z', f'({completion})V'
+    pm = 'Landroid/content/pm/PackageManagerInternal;'
+    local_services = 'Lcom/android/server/LocalServices;'
     phantom = AM + 'PhantomProcessList;'
     shell = AM + 'ActivityManagerShellCommand;'
     concurrency = 'Lcom/android/server/job/JobConcurrencyManager;'
@@ -310,9 +323,26 @@ def verify_lineage_admission(base):
         cache: {'getServiceInfo': resolve},
         PROVIDER: {'checkAssociationAndPermissionLocked': f'({PROC}Landroid/content/pm/ProviderInfo;IIZ{STRING}J)V'},
         USER_CONTROLLER: {'isUserRunning': '(II)Z'},
-        companion: {'getComponentName': f'(){component}', 'isPrimary': '()Z'},
+        companion: {'getComponentName': f'(){component}', 'isPrimary': '()Z',
+                    'postOnDeviceAppeared': f'({association})V', 'postOnDeviceDisappeared': f'({association})V',
+                    'postOnDevicePresenceEvent': f'({event})V', 'postOnActionRequested': f'({association}{action})V'},
+        companion_binder: {'bindCompanionApp': f'(I{STRING}Z{companion[:-1]}$Listener;)V',
+                           'onRebindingCompanionApplicationTimeout': f'(I{STRING}{companion})V'},
+        presence: {'bindApplicationIfNeeded': f'(I{STRING}Z)V', 'onDevicePresenceEvent': f'(Ljava/util/Set;I{event}Z)V',
+                   'onDevicePresenceEventByUuid': f'({cdm}ObservableUuid;I)V',
+                   'notifyAndExemptApp': f'(I{association}{STRING}I)V',
+                   'processNotifyAssociationRemoved': f'(I{STRING}{event}{STRING}Z)V',
+                   'notifyDevicePresenceEvent': f'(I{STRING}{STRING}{event})V',
+                   'legacyNotifyDevicePresenceEvent': f'({association}Z)V'},
+        actions: {'getServiceConnectorForAssociation': f'({association}){companion}',
+                  'postActionRequest': f'({association}{action})V'},
+        pm: {'getPackageInfo': f'({STRING}JII)Landroid/content/pm/PackageInfo;'},
+        local_services: {'getService': '(Ljava/lang/Class;)Ljava/lang/Object;'},
+        event: {'getEvent': '()I'},
         connector: {'bindService': '(Landroid/content/ServiceConnection;)Z',
-                    'enqueueJobThread': '(Lcom/android/internal/infra/ServiceConnector$Job;)V'},
+                    'enqueueJobThread': f'({job})V', 'enqueue': enqueue_job, 'connect': f'(){future}',
+                    'post': f'(Lcom/android/internal/infra/ServiceConnector$VoidJob;){future}',
+                    'postForResult': f'({job}){completion}', 'completeExceptionally': f'({job}Ljava/lang/Throwable;)V'},
         OPTIMIZER: {'freezeAppAsyncInternalLSP': f'({PROC}JZ)V', 'freezeAppAsyncLSP': f'({PROC}J)V',
                     'forceFreezeAppAsyncLSP': f'({PROC})V',
                     'unfreezeAppLSP': f'({PROC}I)V'},
@@ -350,6 +380,8 @@ def verify_lineage_admission(base):
         service_info: {'componentName': component, 'uid': 'I', 'componentInfo': 'Landroid/content/pm/ComponentInfo;'},
         AMS: {'mUserController': USER_CONTROLLER},
         companion: {'mUserId': 'I'},
+        connector: {'mService': 'Landroid/os/IInterface;', 'mBinding': 'Z', 'mUnbinding': 'Z'},
+        event: {'EVENT_ASSOCIATION_REMOVED': 'I'},
         SERVICE: {'definingUid': 'I', 'definingPackageName': STRING, 'bindings': 'Landroid/util/ArrayMap;'},
         AM + 'IntentBindRecord;': {'apps': 'Landroid/util/ArrayMap;', 'received': 'Z', 'requested': 'Z', 'doRebind': 'Z'},
         delivery_tracker: {'this$0': alarm_manager},
@@ -407,8 +439,39 @@ def verify_lineage_admission(base):
     assert any(r['opcode'] == '11' and r['offset'] < branch['offset'] + branch['units'][1]
                for r in refs[at + 3:]), 'null holder before unstop, provider installation or fork'
 
+    for entry in ('onDevicePresenceEvent', 'onDevicePresenceEventByUuid', 'notifyAndExemptApp', 'processNotifyAssociationRemoved'):
+        assert 'bindApplicationIfNeeded' in calls(instructions(code, presence, entry, members[presence][entry])), entry
+    refs = instructions(code, presence, 'bindApplicationIfNeeded', members[presence]['bindApplicationIfNeeded'])
+    assert calls(refs).index('isCompanionApplicationBound') < calls(refs).index('bindCompanionApp')
+    for entry in members[companion_binder]:
+        refs = instructions(code, companion_binder, entry, members[companion_binder][entry])
+        assert 'connect' in calls(refs), entry
+    refs = instructions(code, actions, 'getServiceConnectorForAssociation', members[actions]['getServiceConnectorForAssociation'])
+    assert calls(refs).index('bindApplicationIfNeeded') < calls(refs).index('getPrimaryServiceConnector')
+    refs = instructions(code, actions, 'postActionRequest', members[actions]['postActionRequest'])
+    assert calls(refs).index('getServiceConnectorForAssociation') < calls(refs).index('postOnActionRequested')
+    for entry in ('postOnDeviceAppeared', 'postOnDeviceDisappeared', 'postOnDevicePresenceEvent', 'postOnActionRequested'):
+        refs = instructions(code, companion, entry, members[companion][entry])
+        assert any(ref.get('method') == {'owner': connector, 'name': 'post', 'descriptor': members[connector]['post']}
+                   for ref in refs), entry
+    for entry, signature, callee, target_sig in (
+            ('connect', members[connector]['connect'], 'enqueue', enqueue_completion),
+            ('post', members[connector]['post'], 'postForResult', members[connector]['postForResult']),
+            ('postForResult', members[connector]['postForResult'], 'enqueue', enqueue_completion),
+            ('enqueue', enqueue_completion, 'enqueue', enqueue_job)):
+        refs = instructions(framework_code, connector, entry, signature)
+        assert any(ref.get('method') == {'owner': connector, 'name': callee, 'descriptor': target_sig}
+                   for ref in refs), (entry, signature)
+    refs = instructions(framework_code, connector, 'enqueue', enqueue_job)
+    assert any(ref.get('method', {}).get('owner') == 'Landroid/os/Handler;' and ref['method']['name'] == 'post'
+               for ref in refs), 'companion connector posts the same job to its handler'
+    assert any('enqueueJobThread' in calls(instructions(framework_code, connector, member['name'], member['descriptor']))
+               for member in classes[connector]['methods'] if member['name'].startswith('lambda$enqueue')), (
+        'the handler dispatches the original connector job')
     refs = instructions(framework_code, connector, 'enqueueJobThread', members[connector]['enqueueJobThread'])
-    assert 'bindService' in calls(refs), 'companion connector calls the native binding on its handler'
+    names = calls(refs)
+    assert names.index('offer') < names.index('isBound') < names.index('bindService')
+    assert 'completeExceptionally' in names[names.index('bindService') + 1:], 'native failed-bind completion'
     refs = instructions(code, concurrency, 'stopUnexemptedJobsForDoze', '()V')
     names = calls(refs)
     assert names.index('canRunInDoze') < names.index('cancelExecutingJobLocked')

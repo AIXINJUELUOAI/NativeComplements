@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
+import android.os.Process;
 import android.util.ArrayMap;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import dev.local.sunwindowdemo.features.background.StartupControl.Path;
@@ -83,12 +84,15 @@ final class StartupServiceRestartAccess {
     }
 
     private StartupControl.Origin origin(Object record, int ownerUid) throws ReflectiveOperationException {
-        if (!host.strictSignalsReady() || host.foreground(ownerUid)) return StartupControl.Origin.ACTIVE_SESSION;
         var declared = (ServiceInfo) serviceInfo.get(record);
         var bound = (Intent.FilterComparison) serviceIntent.get(record);
         if (declared == null || bound == null) return StartupControl.Origin.ACTIVE_SESSION;
         String route = BackgroundBindAccess.serviceRoute(false, declared.permission, bound.getIntent().getAction());
+        boolean companion = "COMPANION".equals(route);
+        boolean ownerInBackground = host.strictSignalsReady() && !host.foreground(ownerUid);
+        if (!companion && !ownerInBackground) return StartupControl.Origin.ACTIVE_SESSION;
         boolean automatic = (Boolean) startRequested.invoke(record);
+        boolean automaticCompanion = false;
         var connections = (ArrayMap<?, ?>) serviceConnections.invoke(record);
         for (int i = 0; i < connections.size(); i++) {
             for (Object connection : (ArrayList<?>) connections.valueAt(i)) {
@@ -96,18 +100,22 @@ final class StartupServiceRestartAccess {
                 Object client = connectionClient.invoke(connection);
                 if (client == null) return StartupControl.Origin.ACTIVE_SESSION;
                 int uid = processUid.getInt(client);
-                if (uid >= 10000 && uid < 100000) {
+                if (companion && uid == Process.SYSTEM_UID
+                        && StartupCompanionAccess.automaticConnection(connections.keyAt(i))) {
+                    automaticCompanion = true;
+                } else if (uid >= 10000 && uid < 100000) {
                     if (clientThread.invoke(client) != null && !(Boolean) clientKilled.invoke(client)
                             && host.foreground(uid)) return StartupControl.Origin.ACTIVE_SESSION;
-                } else if (!"NOTIFICATION_LISTENER".equals(route)
-                        && !("COMPANION".equals(route) && BackgroundBindAccess.isSecondaryCompanionBinding(record))) {
-                    // A surviving account, wallet or primary accessory connection can belong
-                    // to an existing interaction. A new account session has its own gate.
+                    if (!ownerInBackground) return StartupControl.Origin.ACTIVE_SESSION;
+                } else if (!"NOTIFICATION_LISTENER".equals(route)) {
+                    // An account, wallet or accessory action can still own this service.
                     return StartupControl.Origin.ACTIVE_SESSION;
                 }
                 automatic = true;
             }
         }
+        if (automaticCompanion) return StartupControl.Origin.ASSOCIATED_WAKE;
+        if (!ownerInBackground) return StartupControl.Origin.ACTIVE_SESSION;
         return automatic ? StartupControl.Origin.SELF_START : StartupControl.Origin.ACTIVE_SESSION;
     }
 }

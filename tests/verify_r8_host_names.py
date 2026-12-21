@@ -14,9 +14,17 @@ REQUIRED = {
         "getServiceInfo", "mAuthenticatorCache", "mAccounts", "mExpectActivityLaunch", "componentInfo"},
     (PREFIX + "features/background/BackgroundProviderAccess;", "installAdmission"): {
         "getContentProviderImpl", "checkAssociationAndPermissionLocked", "isUserRunning"},
-    (PREFIX + "features/background/BackgroundBindAccess;", "installCompanionScope"): {
-        "companion.devicepresence.CompanionServiceConnector", "com.android.internal.infra.ServiceConnector$Impl",
-        "enqueueJobThread", "bindService", "mUserId", "getComponentName", "isPrimary"},
+    (PREFIX + "features/background/StartupCompanionAccess;", "<init>"): {
+        "companion.devicepresence.CompanionServiceConnector", "mUserId", "getComponentName", "isPrimary",
+        "mService", "mBinding", "mUnbinding", "completeExceptionally",
+        "LocalServices", "getService", "android.content.pm.PackageManagerInternal", "getPackageInfo"},
+    (PREFIX + "features/background/StartupCompanionAccess;", "install"): {
+        "companion.devicepresence.CompanionAppBinder", "companion.devicepresence.DevicePresenceProcessor",
+        "companion.actionrequest.ActionRequestProcessor", "com.android.internal.infra.ServiceConnector$Impl",
+        "com.android.internal.infra.ServiceConnector$Impl$CompletionAwareJob",
+        "bindCompanionApp", "onRebindingCompanionApplicationTimeout", "getServiceConnectorForAssociation",
+        "onDevicePresenceEvent", "onDevicePresenceEventByUuid", "notifyAndExemptApp",
+        "postOnDevicePresenceEvent", "postOnActionRequested", "enqueue", "enqueueJobThread"},
     (PREFIX + "features/background/BackgroundBindAccess;", "installPendingServiceScope"): {
         "am.PendingIntentRecord", "am.PendingIntentRecord$Key", "key", "type", "uid", "getPackageName", "sendInner"},
     (PREFIX + "features/navbar/NavbarImeHost;", "<init>"): {

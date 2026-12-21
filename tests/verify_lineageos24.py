@@ -190,13 +190,23 @@ def verify_startup(wm: str) -> None:
         "frameworks_base/core/java/com/android/internal/infra/ServiceConnector.java": (
             r"boolean bindService\(@NonNull ServiceConnection serviceConnection\).*?"
             r"return mContext.bindService\(mIntent, Context.BIND_AUTO_CREATE \| mBindingFlags,",
+            r"mHandler.post\(\(\) -> enqueueJobThread\(job\)\);.*?mQueue.offer\(job\).*?"
+            r"else if \(!mBinding\).*?bindService\(mServiceConnection\).*?completeExceptionally\(job,",
         ),
         "frameworks_base/services/companion/java/com/android/server/companion/devicepresence/CompanionAppBinder.java": (
             r"boolean isPrimary = i == 0;.*?CompanionServiceConnector.newInstance\(.*?isPrimary\)",
             r"for \(CompanionServiceConnector serviceConnector : serviceConnectors\) \{\s*serviceConnector.connect\(\);",
         ),
         "frameworks_base/services/companion/java/com/android/server/companion/devicepresence/DevicePresenceProcessor.java": (
+            r"case EVENT_BLE_APPEARED:\s*case EVENT_BT_CONNECTED:.*?"
+            r"if \(association.shouldBindWhenPresent\(\)\) \{\s*bindApplicationIfNeeded\(",
             r"getPrimaryServiceConnector\(userId, packageName\).*?primaryServiceConnector.postOnDevicePresenceEvent\(event\)",
+        ),
+        "frameworks_base/services/companion/java/com/android/server/companion/actionrequest/ActionRequestProcessor.java": (
+            r"getServiceConnectorForAssociation\(association\);\s*if \(connector != null\) \{\s*"
+            r"connector.postOnActionRequested\(association, request\);",
+            r"mDevicePresenceProcessor.bindApplicationIfNeeded\(\s*userId, packageName, association.isSelfManaged\(\)\);"
+            r".*?mCompanionAppBinder.getPrimaryServiceConnector\(userId, packageName\);",
         ),
         f"{am}/ProcessList.java": (r"long killAppIfBgRestrictedAndCachedIdleLocked\(ProcessRecordInternal app, long nowElapsed\)",),
         f"{am}/psc/OomAdjuster.java": (

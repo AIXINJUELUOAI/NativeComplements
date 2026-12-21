@@ -133,6 +133,7 @@ public final class BackgroundHost {
         BackgroundStartAccess.install(module, loader, host);
         host.installPath(Path.ACCOUNT, "LAUNCH_ACCOUNT", () -> StartupAccountAccess.install(module, loader, host));
         host.installPath(Path.SERVICE_BIND, "LAUNCH", () -> BackgroundBindAccess.install(module, loader, host));
+        host.installPath(Path.COMPANION_BIND, "LAUNCH_COMPANION", () -> StartupCompanionAccess.install(module, loader, host));
         BackgroundProcessAccess.install(module, loader, host, log);
         try { BackgroundProviderAccess.install(module, loader, host); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROVIDER_RECOVERY", failure); }

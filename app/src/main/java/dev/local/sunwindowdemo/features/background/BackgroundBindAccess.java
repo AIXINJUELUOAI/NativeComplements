@@ -6,18 +6,17 @@ import android.Manifest;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.IInterface;
 import android.os.Process;
 import android.service.notification.NotificationListenerService;
 import android.util.ArrayMap;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -26,7 +25,6 @@ import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 final class BackgroundBindAccess {
     private static final String ACCOUNT_ACTION = "android.accounts.AccountAuthenticator";
     private static final String COMPANION_ACTION = "android.companion.CompanionDeviceService";
-    private static final String COMPANION_PERMISSION = "android.permission.BIND_COMPANION_DEVICE_SERVICE";
     private static final int INTENT_SENDER_SERVICE = 4;
     private static final int INTENT_SENDER_FOREGROUND_SERVICE = 5;
     private static final long ORDINARY_FLAGS = Context.BIND_AUTO_CREATE | Context.BIND_NOT_FOREGROUND
@@ -65,10 +63,6 @@ final class BackgroundBindAccess {
     private final ThreadLocal<SyncRequest> sync = new ThreadLocal<>();
     private record PendingService(int creator, String pkg, int sender) {}
     private final ThreadLocal<PendingService> pendingService = new ThreadLocal<>();
-    private record CompanionBind(ComponentName component, boolean primary) {}
-    private final ThreadLocal<CompanionBind> companionBind = new ThreadLocal<>();
-    // True for primary, false for secondary. An unobserved connector has no entry. AM lock.
-    private static final Map<Object, Boolean> companionRoles = new java.util.WeakHashMap<>();
     private final AtomicInteger blocked = new AtomicInteger(32), observed = new AtomicInteger(32), system = new AtomicInteger(24);
     private final Method bind, lookup, findCaller, pid, isKilled, uidState,
          serviceUid, serviceHost, windowProcess, visibleActivities, isThreadReady;
@@ -148,7 +142,15 @@ final class BackgroundBindAccess {
                     && (!explicitCaller || (Integer) chain.getArg(13) == uid && (Integer) chain.getArg(14) == pid)
                     ? new Bind(chain.getThisObject(), chain.getArg(0), chain.getArg(2), uid, pid,
                           (String) chain.getArg(11), chain.getArg(1) == null, flags, false, -1) : null;
-                return access.inRequest(chain, request);
+                var companion = uid == Process.SYSTEM_UID && pid == Process.myPid()
+                        && "android".equals(chain.getArg(11)) && (Integer) chain.getArg(12) == 0
+                        && chain.getArg(2) instanceof Intent intent && COMPANION_ACTION.equals(intent.getAction())
+                        ? StartupCompanionAccess.bindOrigin(intent.getComponent()) : null;
+                Object result = access.inRequest(chain, companion == null ? request : null);
+                if (companion != null && (Integer) result > 0 && chain.getArg(4) instanceof IInterface connection) {
+                    StartupCompanionAccess.connectionAccepted(connection.asBinder(), companion);
+                }
+                return result;
             });
             hook(group, access.lookup, chain -> {
                 Bind bind = access.current.get();
@@ -177,32 +179,6 @@ final class BackgroundBindAccess {
         try { access.installPendingServiceScope(module, loader); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("LAUNCH_PENDING_SERVICE", failure); }
         host.installPath(Path.SYNC_BIND, "LAUNCH_SYNC", () -> access.installSyncScopes(module, loader));
-        host.installPath(Path.COMPANION_BIND, "LAUNCH_COMPANION", () -> access.installCompanionScope(module, loader));
-    }
-
-    private void installCompanionScope(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
-        var connector = target(loader, "companion.devicepresence.CompanionServiceConnector");
-        var implementation = type(loader, "com.android.internal.infra.ServiceConnector$Impl");
-        var bind = method(implementation, "bindService", boolean.class, ServiceConnection.class);
-        var enqueue = method(implementation, "enqueueJobThread", void.class,
-                type(loader, "com.android.internal.infra.ServiceConnector$Job"));
-        var user = field(connector, "mUserId", int.class);
-        var component = method(connector, "getComponentName", ComponentName.class);
-        var primary = method(connector, "isPrimary", boolean.class);
-        if (!module.deoptimize(enqueue) || !module.deoptimize(bind)) throw new IllegalStateException("companion dispatch");
-        hook(module, bind, chain -> {
-            Object source = chain.getThisObject();
-            if (!connector.isInstance(source) || user.getInt(source) != 0) return chain.proceed();
-            var previous = companionBind.get();
-            companionBind.set(new CompanionBind((ComponentName) component.invoke(source), (Boolean) primary.invoke(source)));
-            try { return chain.proceed(); }
-            finally { if (previous == null) companionBind.remove(); else companionBind.set(previous); }
-        });
-        host.launchEvent("COMPANION_READY");
-    }
-
-    static boolean isSecondaryCompanionBinding(Object service) {
-        return Boolean.FALSE.equals(companionRoles.get(service));
     }
 
     private void installServiceStopDiagnostics(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
@@ -415,14 +391,8 @@ final class BackgroundBindAccess {
         boolean systemRequest = bind.uid == Process.SYSTEM_UID && bind.pid == Process.myPid()
                 && "android".equals(bind.pkg) && component.equals(request.getComponent());
         StartupControl.Origin origin;
-        var companion = companionBind.get();
         var syncRequest = sync.get();
-        if (systemRequest && "COMPANION".equals(route) && companion != null && component.equals(companion.component)) {
-            route = companion.primary ? "COMPANION_PRIMARY" : "COMPANION_SECONDARY";
-            path = Path.COMPANION_BIND;
-            companionRoles.put(service, companion.primary);
-            origin = companion.primary ? StartupControl.Origin.COMPANION_PRIMARY : StartupControl.Origin.COMPANION_SECONDARY;
-        } else if (systemRequest && "SYNC".equals(route) && syncRequest != null && syncRequest.uid == target.uid
+        if (systemRequest && "SYNC".equals(route) && syncRequest != null && syncRequest.uid == target.uid
                 && target.packageName.equals(syncRequest.pkg)) {
             // startSync follows even if the binder was already published.
             route = syncRequest.route;
@@ -452,7 +422,7 @@ final class BackgroundBindAccess {
             case DENY -> cold && bind.caller != null && origin == StartupControl.Origin.ASSOCIATED_WAKE
                     ? "BLOCKED_COLD" : "BLOCKED_OFF";
             case NATIVE -> switch (origin) {
-                case COMPANION_PRIMARY, HCE_UNRESOLVED -> "ALLOWED_ROLE";
+                case HCE_UNRESOLVED -> "ALLOWED_ROLE";
                 case UNKNOWN -> "ALLOWED_UNKNOWN";
                 default -> "ALLOWED_NATIVE";
             };
@@ -502,7 +472,7 @@ final class BackgroundBindAccess {
                 && NotificationListenerService.SERVICE_INTERFACE.equals(action)) return "NOTIFICATION_LISTENER";
         if (!start && android.Manifest.permission.BIND_NFC_SERVICE.equals(permission)
                 && android.nfc.cardemulation.HostApduService.SERVICE_INTERFACE.equals(action)) return "NFC_HCE";
-        if (!start && COMPANION_PERMISSION.equals(permission) && COMPANION_ACTION.equals(action)) return "COMPANION";
+        if (!start && StartupCompanionAccess.PERMISSION.equals(permission) && COMPANION_ACTION.equals(action)) return "COMPANION";
         if ("android.permission.BIND_JOB_SERVICE".equals(permission)) return "JOB";
         if (ACCOUNT_ACTION.equals(action)
                 || "android.permission.BIND_ACCOUNT_AUTHENTICATOR".equals(permission)) return "ACCOUNT";
