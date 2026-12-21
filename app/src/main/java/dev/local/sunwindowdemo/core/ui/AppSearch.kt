@@ -15,11 +15,12 @@ import androidx.compose.ui.text.input.ImeAction
 internal val LocalAppQuery = compositionLocalOf { "" }
 
 @Composable
-internal fun AppQueryField(query: String, placeholder: String = "搜索应用名或包名", change: (String) -> Unit) {
+internal fun AppQueryField(query: String, placeholder: String = "搜索应用名或包名",
+                           autoFocus: Boolean = true, change: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     TextField(query, change, Modifier.fillMaxWidth().focusRequester(focus), singleLine = true,
         placeholder = { Text(placeholder) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }))
-    LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
+    LaunchedEffect(autoFocus) { if (autoFocus) { focus.requestFocus(); keyboard?.show() } }
 }

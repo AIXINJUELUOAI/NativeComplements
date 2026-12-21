@@ -103,7 +103,7 @@ final class StartupServiceRestartAccess {
                 if (companion && uid == Process.SYSTEM_UID
                         && StartupCompanionAccess.automaticConnection(connections.keyAt(i))) {
                     automaticCompanion = true;
-                } else if (uid >= 10000 && uid < 100000) {
+                } else if (Process.isApplicationUid(uid)) {
                     if (clientThread.invoke(client) != null && !(Boolean) clientKilled.invoke(client)
                             && host.foreground(uid)) return StartupControl.Origin.ACTIVE_SESSION;
                     if (!ownerInBackground) return StartupControl.Origin.ACTIVE_SESSION;

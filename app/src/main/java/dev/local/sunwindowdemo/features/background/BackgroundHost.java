@@ -8,7 +8,6 @@ import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
-import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -17,7 +16,6 @@ import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import dev.local.sunwindowdemo.core.LauncherTargets;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import dev.local.sunwindowdemo.features.background.BackgroundStore.WakeLockRule;
 import dev.local.sunwindowdemo.features.background.StartupControl.Path;
@@ -51,8 +49,6 @@ public final class BackgroundHost {
     private final Set<Integer> changedStartupUids = new HashSet<>();
     private boolean startupRefreshPending; // guarded by changedStartupUids
     private Set<StartupControl.Identity> protectedApps = Set.of(); // worker only
-    private volatile int settingsUid = -1;
-    private volatile int recentsUid = -1;
     private volatile Set<Integer> visibleWindows = Set.of();
     private final ProtectionPool claims = new ProtectionPool(this::publishWindows,
             this::parking, this::protectedUid);
@@ -71,8 +67,6 @@ public final class BackgroundHost {
     private HostSnapshot config;
     private Bundle loadedConfig;
     private final Map<Integer, String> installedApps = new HashMap<>();
-    private final Map<Integer, StartupControl.Identity> startupIdentities = new HashMap<>();
-    private boolean inventoryLoaded;
     private IBinder providerSession;
     private IBinder.DeathRecipient providerDeath;
     private boolean configLive; // worker only; callbacks use StartupControl's published policy
@@ -84,10 +78,10 @@ public final class BackgroundHost {
     private volatile boolean gpsReady;
     private final Runnable refreshStartup = this::refreshStartup;
     private final Runnable reload = this::reload;
-    private final ArrayDeque<Bundle> launchQueue = new ArrayDeque<>();
+    private record LaunchEvent(StartupControl.User owner, StartupControl.User target, Bundle row) {}
+    private final ArrayDeque<LaunchEvent> launchQueue = new ArrayDeque<>();
     private static final int MAX_PENDING_LAUNCHES = 256;
     private static final int PHASE_THIRD_PARTY_APPS_CAN_START = 600;
-    private static final String PREFERRED_ACTIVITY_CHANGED = "android.intent.action.ACTION_PREFERRED_ACTIVITY_CHANGED";
     private static final String EXTRA_USER_HANDLE = "android.intent.extra.user_handle";
     private boolean launchFlushScheduled; // guarded by launchQueue
 
@@ -238,7 +232,10 @@ public final class BackgroundHost {
                 Context system = (Context) ctx.get(service);
                 worker.post(() -> {
                     if (context == null) connect(service, system);
-                    else if (!configLive) reload();
+                    else {
+                        startup.refreshDirectory(-1);
+                        if (!configLive) reload();
+                    }
                 });
             }
             return result;
@@ -254,7 +251,7 @@ public final class BackgroundHost {
             Hooks.Hooker observe = chain -> {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
-                if (uid >= 10000 && uid < 100000) {
+                if (Process.isApplicationUid(uid)) {
                     int current = (Integer) chain.getArg(1);
                     Integer previous = uidStates.put(uid, current);
                     if ((previous != null && previous <= 2) != (current <= 2)) recordForegroundChange(uid);
@@ -295,13 +292,13 @@ public final class BackgroundHost {
                 var visibleProcess = new VisibleProcess(owner, (Integer) pid.invoke(windowProcess));
                 var old = nativeVisible.put(windowProcess, visibleProcess);
                 if (old != null) nativeVisiblePids.remove(old.pid, old);
-                if (visibleProcess.pid > 1 && visibleProcess.pid != Process.myPid() && owner < 100000) {
+                if (visibleProcess.pid > 1 && visibleProcess.pid != Process.myPid() && owner >= 0) {
                     nativeVisiblePids.put(visibleProcess.pid, visibleProcess);
                 }
-                if (owner >= 10000 && owner < 100000 && old == null) {
+                if (Process.isApplicationUid(owner) && old == null) {
                     nativeVisibleCount.merge(owner, 1, Integer::sum);
-                    String pkg = state.apps.get(owner);
-                    if (pkg != null) startup.opened(owner, pkg);
+                    var app = startup.control.identity(owner);
+                    if (app != null) startup.opened(owner, app.pkg());
                     recordForegroundChange(owner);
                 }
                 return result;
@@ -327,20 +324,12 @@ public final class BackgroundHost {
         if (context != null) return;
         ContentObserver observer = new ContentObserver(worker) {
             @Override public void onChange(boolean selfChange) { requestReload(); }
-            @Override public void onChange(boolean selfChange, Uri uri) {
-                if (StartupInputMethod.URI.equals(uri)) readInputMethod();
-                else requestReload();
-            }
         };
         BroadcastReceiver lifecycle = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 String action = intent.getAction();
                 if (Intent.ACTION_USER_UNLOCKED.equals(action)) {
                     if (intent.getIntExtra(EXTRA_USER_HANDLE, 0) == 0) requestReload();
-                    return;
-                }
-                if (PREFERRED_ACTIVITY_CHANGED.equals(action)) {
-                    recentsUid = launcherUid();
                     return;
                 }
                 if (intent.getData() == null) return;
@@ -365,19 +354,14 @@ public final class BackgroundHost {
             unavailable("CONNECT", failure);
             return;
         }
-        try { system.getContentResolver().registerContentObserver(StartupInputMethod.URI, false, observer); }
-        catch (RuntimeException failure) { unavailable("STARTUP_INPUT_METHOD_OBSERVER", failure); }
         try {
             var ready = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
-            ready.addAction(PREFERRED_ACTIVITY_CHANGED);
             system.registerReceiver(lifecycle, ready, null, worker, Context.RECEIVER_NOT_EXPORTED);
         } catch (RuntimeException failure) { unavailable("CONFIG_USER_EVENTS", failure); }
         manager = service;
         context = system;
         startup.connect(system, startup.control.capability(Path.STOP_OBSERVATION) == StartupControl.Capability.READY);
         loadInventory();
-        readInputMethod();
-        startup.checkThanox();
         // Existing wake-lock settings can use their snapshot. Startup needs live settings after arbitration.
         try {
             Bundle cached = config.cached();
@@ -407,16 +391,10 @@ public final class BackgroundHost {
                 return value;
             });
             if (result.report()) log.accept("BACKGROUND_CONFIG " + result.summary());
-            if (!inventoryLoaded) {
-                loadInventory();
-                startup.readInputMethod(startupIdentities);
-            }
             publish(result.live() || moduleInstalled() ? result.config() : null, result.live());
-            startup.configurationLoaded(result.live());
             requestLaunchFlush();
         } catch (RuntimeException failure) {
             publish(null, false);
-            startup.configurationLoaded(false);
             unavailable("CONFIG_READ", failure);
         }
     }
@@ -429,12 +407,10 @@ public final class BackgroundHost {
             unlinkProvider();
             // Keep the live-session settings already observed. The next publication or config change
             // supplies a new snapshot. Do not start the provider in response to its own death.
-            startup.providerChanged();
         });
         session.linkToDeath(death, 0);
         providerSession = session;
         providerDeath = death;
-        startup.providerChanged();
     }
 
     private void unlinkProvider() {
@@ -459,7 +435,6 @@ public final class BackgroundHost {
         Set<Integer> shared = new HashSet<>();
         try {
             installedApps.clear();
-            startupIdentities.clear();
             Set<Integer> seen = new HashSet<>();
             for (var info : context.getPackageManager().getInstalledPackages(INSTALLED_FLAGS)) {
                 ApplicationInfo app = info.applicationInfo;
@@ -468,29 +443,20 @@ public final class BackgroundHost {
                 addInstalled(info);
             }
             shared.forEach(installedApps::remove);
-            shared.forEach(startupIdentities::remove);
-            inventoryLoaded = true;
         } catch (RuntimeException failure) {
             installedApps.clear();
-            startupIdentities.clear();
             unavailable("STARTUP_PACKAGES", failure);
         }
-        settingsUid = systemSettingsUid();
-        recentsUid = launcherUid();
     }
 
     private void addInstalled(android.content.pm.PackageInfo info) {
         ApplicationInfo app = info.applicationInfo;
         if (!BackgroundStore.eligible(app)) return;
         installedApps.put(app.uid, app.packageName);
-        if (BackgroundStore.startupEligible(info)) {
-            startupIdentities.put(app.uid, new StartupControl.Identity(app.packageName, app.uid, info.firstInstallTime));
-        }
     }
 
     private void packageChanged(String pkg, int uid) {
         installedApps.remove(uid);
-        startupIdentities.remove(uid);
         try {
             var pm = context.getPackageManager();
             String[] owners = pm.getPackagesForUid(uid);
@@ -500,29 +466,19 @@ public final class BackgroundHost {
             }
         } catch (PackageManager.NameNotFoundException ignored) { /* Removed during the callback. */ }
         catch (RuntimeException failure) { unavailable("STARTUP_PACKAGE", failure); }
-        if ("com.android.settings".equals(pkg)) settingsUid = systemSettingsUid();
-        if (LauncherTargets.isLauncher(pkg)) recentsUid = launcherUid();
-        if (ThanoxAccess.isThanox(pkg)) startup.thanoxPackageChanged();
         if (ModuleIdentity.CURRENT.packageName().equals(pkg)) {
             if (!moduleInstalled()) {
                 unlinkProvider();
                 publish(null, false);
             } else requestReload();
         } else {
-            startup.readInputMethod(startupIdentities);
             publish(loadedConfig, configLive);
         }
-    }
-
-    private void readInputMethod() {
-        if (context == null) return;
-        startup.readInputMethod(startupIdentities);
     }
 
     private void publish(Bundle configuration, boolean live) {
         loadedConfig = configuration;
         configLive = live;
-        var startupSettings = BackgroundStore.startupSettings(configuration);
         var wakeLockSettings = BackgroundStore.wakeLockSettings(configuration);
         Map<Integer, WakeLockRule> wakeLocks = new HashMap<>();
         if (wakeLockSettings.enabled()) {
@@ -533,8 +489,6 @@ public final class BackgroundHost {
         }
         Snapshot previous = state;
         state = configuration == null ? EMPTY : new Snapshot(Map.copyOf(installedApps), Map.copyOf(wakeLocks));
-        startup.configure(startupSettings, startupIdentities,
-                live && inventoryLoaded && android.os.Build.VERSION.SDK_INT == 37);
         state.apps.forEach((uid, pkg) -> {
             if (!pkg.equals(previous.apps.get(uid)) || !Objects.equals(previous.wakeLocks.get(uid), wakeLocks.get(uid))) {
                 recordForegroundChange(uid);
@@ -544,22 +498,8 @@ public final class BackgroundHost {
         foregroundChanges.keySet().retainAll(state.apps.keySet());
     }
 
-    private int systemSettingsUid() {
-        try {
-            var settings = context.getPackageManager().getApplicationInfo("com.android.settings", 0);
-            return (settings.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-                    && settings.uid / 100000 == 0 ? settings.uid : -1;
-        } catch (PackageManager.NameNotFoundException | RuntimeException absent) { return -1; }
-    }
-
-    boolean settingsUid(int uid) { return uid >= 0 && uid == settingsUid; }
-    private int launcherUid() {
-        String home = LauncherTargets.home(context);
-        if (home != null) try { return context.getPackageManager().getPackageUid(home, 0); }
-        catch (PackageManager.NameNotFoundException | RuntimeException ignored) { /* HOME changed. */ }
-        return -1;
-    }
-    boolean recentsCaller(int uid, int pid) { return uid >= 0 && uid == recentsUid && pid > 1 && pid != Process.myPid(); }
+    boolean settingsUid(int uid) { return startup.settingsUid(uid); }
+    boolean recentsCaller(int uid, int pid) { return pid > 1 && pid != Process.myPid() && startup.homeUid(uid); }
 
     void startupProcessRefresh(Consumer<Set<Integer>> refresh) {
         refreshProcesses = refresh;
@@ -742,17 +682,23 @@ public final class BackgroundHost {
     }
 
     void recordLaunch(String route, String result, int source, String target, int uid,
-            String component, String process, int pid) {
+             String component, String process, int pid) {
+        int targetUser = StartupUserAccess.userId(uid);
+        var user = startup.user(targetUser);
+        var owner = startup.configurationOwner(targetUser);
+        if (owner == null || user == null) return;
+        if (source != Process.SYSTEM_UID && source >= 0 && StartupUserAccess.userId(source) != targetUser
+                && !owner.equals(startup.configurationOwner(StartupUserAccess.userId(source)))) source = -1;
         Bundle event = BackgroundLaunchLog.event(route, result, source, target,
             uid, component, process, pid, System.currentTimeMillis());
         synchronized (launchQueue) {
             if (launchQueue.size() == MAX_PENDING_LAUNCHES) launchQueue.removeFirst();
-            launchQueue.addLast(event);
+            launchQueue.addLast(new LaunchEvent(owner, user, event));
             requestLaunchFlush();
         }
     }
 
-    private void requestLaunchFlush() {
+    void requestLaunchFlush() {
         synchronized (launchQueue) {
             if (context == null || launchQueue.isEmpty() || launchFlushScheduled) return;
             launchFlushScheduled = true;
@@ -761,20 +707,39 @@ public final class BackgroundHost {
     }
 
     private void flushLaunches() {
-        var batch = new ArrayList<Bundle>(BackgroundLaunchLog.MAX_BATCH_EVENTS);
+        var pending = new HashMap<StartupControl.User, ArrayList<LaunchEvent>>();
         synchronized (launchQueue) {
-            while (!launchQueue.isEmpty() && batch.size() < BackgroundLaunchLog.MAX_BATCH_EVENTS) {
-                batch.add(launchQueue.removeFirst());
+            while (!launchQueue.isEmpty()) {
+                var event = launchQueue.removeFirst();
+                if (event.target.equals(startup.user(event.target.id()))
+                        && event.owner.equals(startup.configurationOwner(event.target.id()))) {
+                    pending.computeIfAbsent(event.owner, ignored -> new ArrayList<>()).add(event);
+                }
             }
         }
-        boolean saved = batch.isEmpty() || context != null && BackgroundLaunchLog.report(context, batch);
+        var retry = new ArrayList<LaunchEvent>();
+        for (var entry : pending.entrySet()) {
+            var owner = entry.getKey();
+            Context destination = startup.userContext(owner.id());
+            if (destination == null || !owner.equals(startup.user(owner.id()))) continue;
+            var events = entry.getValue();
+            for (int i = 0; i < events.size(); i += BackgroundLaunchLog.MAX_BATCH_EVENTS) {
+                int end = Math.min(events.size(), i + BackgroundLaunchLog.MAX_BATCH_EVENTS);
+                var batch = new ArrayList<Bundle>(end - i);
+                for (int j = i; j < end; j++) batch.add(events.get(j).row);
+                if (!BackgroundLaunchLog.report(destination, batch)) {
+                    retry.addAll(events.subList(i, events.size()));
+                    break;
+                }
+            }
+        }
         synchronized (launchQueue) {
             // Leave newer observations intact when the provider is temporarily unavailable.
-            if (!saved) for (int i = batch.size() - 1; i >= 0 && launchQueue.size() < MAX_PENDING_LAUNCHES; i--) {
-                launchQueue.addFirst(batch.get(i));
+            for (int i = retry.size() - 1; i >= 0 && launchQueue.size() < MAX_PENDING_LAUNCHES; i--) {
+                launchQueue.addFirst(retry.get(i));
             }
             launchFlushScheduled = false;
-            if (saved) requestLaunchFlush();
+            if (retry.isEmpty()) requestLaunchFlush();
         }
     }
 

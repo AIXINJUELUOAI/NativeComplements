@@ -7,6 +7,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.Process;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
@@ -65,8 +66,8 @@ final class BackgroundProviderAccess {
                 var previous = request.get();
                 int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
                 Object caller = chain.getArg(0);
-                if (host.startupLive() && caller != null && chain.getArg(2) == null && uid >= 10000
-                        && uid < 100000 && pid > 1 && !host.foreground(uid)) {
+                if (host.startupLive() && caller != null && chain.getArg(2) == null && Process.isApplicationUid(uid)
+                        && pid > 1 && !host.foreground(uid)) {
                     request.set(new Acquisition(chain.getThisObject(), caller, uid, pid, (String) chain.getArg(pkgIndex)));
                 } else {
                     request.remove();
@@ -79,13 +80,14 @@ final class BackgroundProviderAccess {
                 boolean ownsCheck = current != null && current.helper == chain.getThisObject();
                 if (ownsCheck) current.resolved = null;
                 Object result = chain.proceed();
-                if (!ownsCheck || (Integer) chain.getArg(2) != current.uid || (Integer) chain.getArg(3) != 0) return result;
+                if (!ownsCheck || (Integer) chain.getArg(2) != current.uid) return result;
                 Object caller = chain.getArg(0);
                 var target = (ProviderInfo) chain.getArg(1);
                 if (caller != null && findPid.invoke(caller).equals(current.pid) && realUid.getInt(caller) == current.uid
                         && current.thread.equals(getThread.invoke(caller)) && app.get(caller) instanceof ApplicationInfo source
                         && source.uid == current.uid && source.packageName.equals(current.pkg) && target != null
                         && target.applicationInfo != null && target.name != null && target.processName != null
+                        && StartupUserAccess.userId(target.applicationInfo.uid) == (Integer) chain.getArg(3)
                         && target.packageName.equals(target.applicationInfo.packageName)
                         && !(target.applicationInfo.uid == current.uid
                                 && (target.multiprocess || target.processName.equals(name.get(caller))))) {
@@ -97,7 +99,8 @@ final class BackgroundProviderAccess {
                 Object result = chain.proceed();
                 var current = request.get();
                 if (!Boolean.TRUE.equals(result) || current == null || current.resolved == null
-                        || (Integer) chain.getArg(0) != 0 || (Integer) chain.getArg(1) != 0) return result;
+                        || (Integer) chain.getArg(0) != StartupUserAccess.userId(current.resolved.applicationInfo.uid)
+                        || (Integer) chain.getArg(1) != 0) return result;
                 Object owner = manager.get(current.helper);
                 if (owner != host.manager() || !Thread.holdsLock(globalLock.get(owner))
                         || userController.get(owner) != chain.getThisObject()) return result;
@@ -172,7 +175,7 @@ final class BackgroundProviderAccess {
     }
 
     boolean recover(Object helper, Object token, int callerUid, int callerPid) throws ReflectiveOperationException {
-        if (!host.startupLive() || !connection.isInstance(token) || callerUid < 10000 || callerUid >= 100000
+        if (!host.startupLive() || !connection.isInstance(token) || !Process.isApplicationUid(callerUid)
                 || callerPid <= 1) return false;
         Object am = manager.get(helper);
         if (am == null || am != host.manager()) return false;

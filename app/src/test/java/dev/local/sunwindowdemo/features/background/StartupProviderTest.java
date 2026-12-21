@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.UserManager;
 import android.provider.Settings;
 import org.json.JSONObject;
 import org.junit.After;
@@ -17,6 +18,8 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBinder;
+import java.util.ArrayList;
+import java.util.List;
 import static dev.local.sunwindowdemo.features.background.StartupControl.Arbitration.*;
 import static org.junit.Assert.*;
 
@@ -129,5 +132,36 @@ public class StartupProviderTest {
         assertThrows(SecurityException.class, () -> provider.call(BackgroundStore.REPORT_STARTUP_STATUS, THANOX.name(), null));
         ShadowBinder.setCallingUid(99999);
         assertThrows(SecurityException.class, () -> provider.call(BackgroundStore.SET_AUTOSTART, APP, new Bundle()));
+    }
+
+    @Test public void clonePreferenceRequiresThePublishedProfileAndDoesNotChangeTheLocalSwitch() {
+        var clone = StartupUserAccess.handle(11);
+        var users = Shadows.shadowOf(context.getSystemService(UserManager.class));
+        long serial = users.addUserProfile(clone);
+        var profile = new BackgroundStore.Profile(11, serial, "测试资料", List.of(APP), AVAILABLE, null);
+        var scopes = new ArrayList<>(List.of(profile.encode()));
+        var publication = new Bundle();
+        publication.putParcelableArrayList(BackgroundStore.STARTUP_PROFILES, scopes);
+        publication.putString(BackgroundStore.STARTUP_USER_NAME, "测试用户");
+        ShadowBinder.setCallingUid(Process.SYSTEM_UID);
+        assertTrue(provider.call(BackgroundStore.REPORT_STARTUP_STATUS, AVAILABLE.name(), publication).getBoolean("saved"));
+        var request = new Bundle();
+        request.putInt("user", 11);
+        request.putLong("serial", serial);
+        request.putBoolean("enabled", true);
+        ShadowBinder.setCallingUid(11001);
+        assertThrows(SecurityException.class, () -> provider.call(BackgroundStore.SET_PROFILE_AUTOSTART, APP, request));
+        ShadowBinder.setCallingUid(context.getApplicationInfo().uid);
+        assertEquals("测试用户", view().getString(BackgroundStore.STARTUP_USER_NAME));
+        assertEquals("测试资料", view().getParcelableArrayList(BackgroundStore.STARTUP_PROFILES, Bundle.class)
+                .get(0).getString(BackgroundStore.STARTUP_USER_NAME));
+        assertFalse(provider.call(BackgroundStore.SET_PROFILE_AUTOSTART, "example.unknown", request).getBoolean("saved"));
+        assertTrue(provider.call(BackgroundStore.SET_PROFILE_AUTOSTART, APP, request).getBoolean("saved"));
+        assertFalse(BackgroundStore.startupSettings(context).allowed().contains(APP));
+        assertTrue(BackgroundStore.profileSettings(BackgroundStore.startupConfig(context), serial).allowed().contains(APP));
+        users.setSerialNumberForUser(clone, serial + 1);
+        assertFalse(provider.call(BackgroundStore.SET_PROFILE_AUTOSTART, APP, request).getBoolean("saved"));
+        assertTrue(view().getParcelableArrayList(BackgroundStore.STARTUP_PROFILES, Bundle.class).isEmpty());
+        assertTrue(BackgroundStore.profileSettings(BackgroundStore.startupConfig(context), serial + 1).allowed().isEmpty());
     }
 }

@@ -31,7 +31,8 @@ final class StartupLifecycleAccess {
     private final ThreadLocal<ServiceCleanup> taskCleanup = new ThreadLocal<>();
     private final Cards cards = new Cards();
     private final Map<Intent, ServiceCleanup> queuedCleanup = Collections.synchronizedMap(new WeakHashMap<>());
-    private record Removal(int taskId, String reason, ArrayList<StartupControl.Dismissal> confirmed) {}
+    private record Removal(StartupControl.User caller, int taskId, String reason,
+                           ArrayList<StartupControl.Dismissal> confirmed) {}
     private record RemovedCard(Removal request, Object task, StartupControl.Identity app) {}
     private record ServiceCleanup(Object am, ComponentName component, StartupControl.Identity app) {}
 
@@ -61,6 +62,11 @@ final class StartupLifecycleAccess {
         }
 
         synchronized void clear() { current.clear(); }
+        synchronized void clearUser(int user) {
+            for (int i = current.size() - 1; i >= 0; i--) {
+                if (StartupUserAccess.userId(current.valueAt(i).uid) == user) current.removeAt(i);
+            }
+        }
     }
 
     static boolean removingFromRecents() { return removal.get() != null; }
@@ -127,7 +133,7 @@ final class StartupLifecycleAccess {
             hook(group, removeResolved, access::removeResolvedTask);
             hook(group, onRecentAdded, chain -> {
                 Object card = chain.getArg(0);
-                if (access.taskUser.getInt(card) == 0) {
+                if (access.taskUser.getInt(card) == StartupUserAccess.userId(access.taskUid.getInt(card))) {
                     access.cards.added(access.taskId.getInt(card), card, access.taskUid.getInt(card));
                 }
                 return chain.proceed();
@@ -135,7 +141,7 @@ final class StartupLifecycleAccess {
             hook(group, onRecentListRemoved, access::cardRemoved);
             hook(group, restore, chain -> {
                 Object result = chain.proceed();
-                if ((Integer) chain.getArg(0) == 0) access.restoreCards(chain.getThisObject());
+                access.restoreCards(chain.getThisObject(), (Integer) chain.getArg(0));
                 return result;
             });
             hook(group, reset, chain -> {
@@ -147,7 +153,7 @@ final class StartupLifecycleAccess {
             hook(group, setIntent, chain -> {
                 Object result = chain.proceed();
                 Object card = chain.getThisObject();
-                if (access.taskUser.getInt(card) == 0) {
+                if (access.taskUser.getInt(card) == StartupUserAccess.userId(access.taskUid.getInt(card))) {
                     access.cards.ownerChanged(access.taskId.getInt(card), card, access.taskUid.getInt(card));
                 }
                 return result;
@@ -178,19 +184,24 @@ final class StartupLifecycleAccess {
     }
 
     private Object remove(Hooks.Chain chain, int taskId) throws Throwable {
-        Context context = host.context();
         int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
-        if (!host.startupLive() || context == null || pid <= 1 || pid == Process.myPid()
+        int userId = StartupUserAccess.userId(uid);
+        var user = host.startup.user(userId);
+        Context context = host.startup.userContext(userId);
+        if (!host.startupLive() || user == null || context == null || pid <= 1 || pid == Process.myPid()
                 || Thread.holdsLock(wmLock.get(chain.getThisObject()))
                 || !Boolean.TRUE.equals(isCallerRecents.invoke(chain.getThisObject(), uid))) return chain.proceed();
         // HOME may have resolved differently at boot. Check the actual caller and current HOME
         // before the native call takes WM's lock, using the system's own package visibility.
         long identity = Binder.clearCallingIdentity();
         boolean verified;
-        try { verified = LauncherTargets.isLauncherUid(context, uid); }
+        try {
+            String home = LauncherTargets.home(context);
+            verified = home != null && context.getPackageManager().getPackageUid(home, 0) == uid;
+        } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) { verified = false; }
         finally { Binder.restoreCallingIdentity(identity); }
         if (!verified) return chain.proceed();
-        var current = new Removal(taskId, "remove-by-pid#" + pid, new ArrayList<>());
+        var current = new Removal(user, taskId, "remove-by-pid#" + pid, new ArrayList<>());
         Removal previous = removal.get();
         try {
             Object result;
@@ -199,7 +210,7 @@ final class StartupLifecycleAccess {
             finally { if (previous == null) removal.remove(); else removal.set(previous); }
             // The native operation has released WM. Never take the AM lock from a recents callback.
             if (taskId < 0 || Boolean.TRUE.equals(result)) {
-                for (var pending : current.confirmed) terminate(context, pending);
+                for (var pending : current.confirmed) terminate(pending);
             }
             return result;
         } finally {
@@ -217,17 +228,18 @@ final class StartupLifecycleAccess {
         return withRemovedCard(chain, trackedCard(request, task, request.taskId));
     }
 
-    private void restoreCards(Object recents) throws ReflectiveOperationException {
-        cards.clear();
+    private void restoreCards(Object recents, int user) throws ReflectiveOperationException {
+        cards.clearUser(user);
         for (Object task : (ArrayList<?>) rawTasks.invoke(recents)) {
-            if (taskUser.getInt(task) == 0) cards.added(taskId.getInt(task), task, taskUid.getInt(task));
+            int uid = taskUid.getInt(task);
+            if (taskUser.getInt(task) == user && StartupUserAccess.userId(uid) == user) cards.added(taskId.getInt(task), task, uid);
         }
-        host.startup.control.recentsRebuilt();
+        var scope = host.startup.user(user);
+        if (scope != null) host.startup.control.recentsRebuilt(scope);
     }
 
     private Object cardRemoved(Hooks.Chain chain) throws Throwable {
         Object task = chain.getArg(0);
-        if (taskUser.getInt(task) != 0) return chain.proceed();
         int id = taskId.getInt(task);
         Removal request = removal.get();
         boolean trimmed = (Boolean) chain.getArg(1), kill = (Boolean) chain.getArg(2);
@@ -247,7 +259,8 @@ final class StartupLifecycleAccess {
 
     private RemovedCard trackedCard(Removal request, Object task, int id) throws ReflectiveOperationException {
         var app = taskOwner(task);
-        return app != null && cards.owner(id, task) == app.uid() ? new RemovedCard(request, task, app) : null;
+        return app != null && host.startup.ownsRecent(request.caller, app.user()) && cards.owner(id, task) == app.uid()
+                ? new RemovedCard(request, task, app) : null;
     }
 
     private Object withRemovedCard(Hooks.Chain chain, RemovedCard card) throws Throwable {
@@ -283,19 +296,22 @@ final class StartupLifecycleAccess {
     }
 
     private StartupControl.Identity taskOwner(Object task) throws ReflectiveOperationException {
-        if (taskUser.getInt(task) != 0) return null;
+        int uid = taskUid.getInt(task);
+        int user = taskUser.getInt(task);
+        if (user != StartupUserAccess.userId(uid)) return null;
         var actual = (ComponentName) realActivity.get(task);
         var base = (Intent) baseIntent.invoke(task);
         var component = base == null ? null : base.getComponent();
         if (component == null || actual == null || !component.getPackageName().equals(actual.getPackageName()))
             return null;
-        return host.startup.control.identity(taskUid.getInt(task), component.getPackageName());
+        return host.startup.control.identity(uid, component.getPackageName());
     }
 
-    private void terminate(Context context, StartupControl.Dismissal pending) {
+    private void terminate(StartupControl.Dismissal pending) {
         var app = pending.app();
         var manager = host.manager();
-        if (manager == null || !host.startupLive()) return;
+        Context context = host.startup.userContext(app.user().id());
+        if (manager == null || context == null || !app.user().equals(host.startup.user(app.user().id()))) return;
         long caller = Binder.clearCallingIdentity();
         try {
             var info = context.getPackageManager().getPackageInfo(app.pkg(), PackageManager.MATCH_DIRECT_BOOT_AWARE
@@ -304,6 +320,7 @@ final class StartupLifecycleAccess {
                     || app.installed() != info.firstInstallTime) return;
             StartupExecution.StopReceipt receipt;
             synchronized (amLock.get(manager)) {
+                if (!app.user().equals(host.startup.user(app.user().id()))) return;
                 receipt = StartupExecution.stopAfterRemoval(host.startup.control, pending, target -> stopPackage(manager, target));
             }
             if (receipt != StartupExecution.StopReceipt.NOT_ISSUED)
@@ -328,7 +345,7 @@ final class StartupLifecycleAccess {
     private Object rememberServiceCleanup(Hooks.Chain chain) throws Throwable {
         Object result = chain.proceed();
         ServiceCleanup token = taskCleanup.get();
-        if (token != null && token.am == chain.getArg(1) && Integer.valueOf(0).equals(chain.getArg(2))
+        if (token != null && token.am == chain.getArg(1) && Integer.valueOf(token.app.user().id()).equals(chain.getArg(2))
                 && token.component.equals(chain.getArg(3)) && chain.getArg(4) instanceof Intent copy
                 && token.component.equals(copy.getComponent())) {
             // Android passes this exact copy to ActivityManagerInternal.cleanUpServices on its handler.
@@ -339,7 +356,7 @@ final class StartupLifecycleAccess {
 
     private Object cleanServices(Hooks.Chain chain) throws Throwable {
         var token = queuedCleanup.remove(chain.getArg(2));
-        if (token != null && !StartupStopAccess.stopping() && (Integer) chain.getArg(0) == 0
+        if (token != null && !StartupStopAccess.stopping() && (Integer) chain.getArg(0) == token.app.user().id()
                 && token.component.equals(chain.getArg(1)) && host.startup.control.retain(token.app, null)) return null;
         return chain.proceed();
     }

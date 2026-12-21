@@ -40,7 +40,7 @@ final class StartupCompanionAccess {
     }
 
     private record Selection(int user, String pkg, Cause cause) {}
-    private record Posting(Object connector, ComponentName component, Cause cause) {}
+    private record Posting(Object connector, int user, ComponentName component, Cause cause) {}
     private record Destination(Identity app, String process) {}
     private record Dispatch(Posting posting, Identity app) {}
 
@@ -143,17 +143,19 @@ final class StartupCompanionAccess {
 
     private Object rebind(Hooks.Chain chain) throws Throwable {
         var current = posting(chain.getArg(2), Cause.REBIND);
-        if (current == null || (Integer) chain.getArg(0) != 0
+        if (current == null || (Integer) chain.getArg(0) != current.user
                 || !current.component.getPackageName().equals(chain.getArg(1))) return chain.proceed();
         return scoped(chain, posting, current);
     }
 
     private Posting posting(Object candidate, Cause cause) throws ReflectiveOperationException {
-        if (!connector.isInstance(candidate) || user.getInt(candidate) != 0) return null;
+        if (!connector.isInstance(candidate)) return null;
+        int target = user.getInt(candidate);
+        if (host.startup.user(target) == null) return null;
         if (!(Boolean) primary.invoke(candidate)) cause = Cause.SECONDARY;
         if (cause == null) return null;
         var name = (ComponentName) component.invoke(candidate);
-        return name == null ? null : new Posting(candidate, name, cause);
+        return name == null ? null : new Posting(candidate, target, name, cause);
     }
 
     private Object post(Hooks.Chain chain, Cause cause) throws Throwable {
@@ -163,13 +165,14 @@ final class StartupCompanionAccess {
     private Object enqueue(Hooks.Chain chain) throws Throwable {
         var current = posting.get();
         var selected = selection.get();
-        if (current == null && selected != null && selected.user == 0) {
+        if (current == null && selected != null) {
             current = posting(chain.getThisObject(), selected.cause);
-            if (current != null && !current.component.getPackageName().equals(selected.pkg)) current = null;
+            if (current != null && (current.user != selected.user || !current.component.getPackageName().equals(selected.pkg)))
+                current = null;
         }
         if (current == null || current.connector != chain.getThisObject()) return chain.proceed();
         Object job = chain.getArg(0);
-        var target = destination(packageInfo(current.component.getPackageName()), current.component);
+        var target = destination(current);
         if (target == null) return chain.proceed();
         // enqueue(Job) posts this same native job object; package or connector alone cannot carry an action.
         queued.put(job, new Dispatch(current, target.app));
@@ -192,7 +195,8 @@ final class StartupCompanionAccess {
             return chain.proceed();
         }
         var current = request.posting;
-        var target = destination(packageInfo(current.component.getPackageName()), current.component);
+        if (user.getInt(connector) != current.user || !current.component.equals(component.invoke(connector))) return chain.proceed();
+        var target = destination(current);
         if (target == null) return chain.proceed();
         boolean stale = !request.app.equals(target.app);
         if (decide(current.component, target, current.cause, stale) == Mode.DENY) {
@@ -204,20 +208,25 @@ final class StartupCompanionAccess {
         return scoped(chain, binding, current);
     }
 
-    private PackageInfo packageInfo(String pkg) throws ReflectiveOperationException {
+    private PackageInfo packageInfo(String pkg, int user) throws ReflectiveOperationException {
         Object pm = localService.invoke(null, packageManager);
         return pm == null ? null : (PackageInfo) packageInfo.invoke(pm, pkg, (long) PackageManager.GET_SERVICES,
-                Process.SYSTEM_UID, 0);
+                Process.SYSTEM_UID, user);
     }
 
-    private static Destination destination(PackageInfo pkg, ComponentName component) {
+    private Destination destination(Posting posting) throws ReflectiveOperationException {
+        var component = posting.component;
+        var user = host.startup.user(posting.user);
+        if (user == null) return null;
+        var pkg = packageInfo(component.getPackageName(), posting.user);
         if (!BackgroundStore.startupEligible(pkg) || pkg.services == null
+                || StartupUserAccess.userId(pkg.applicationInfo.uid) != posting.user
                 || !component.getPackageName().equals(pkg.applicationInfo.packageName)) return null;
         for (ServiceInfo service : pkg.services) {
             if (component.getClassName().equals(service.name) && component.getPackageName().equals(service.packageName)
                     && PERMISSION.equals(service.permission) && service.processName != null
                     && (service.flags & ServiceInfo.FLAG_EXTERNAL_SERVICE) == 0) {
-                var app = new Identity(pkg.applicationInfo.packageName, pkg.applicationInfo.uid, pkg.firstInstallTime);
+                var app = new Identity(pkg.applicationInfo.packageName, pkg.applicationInfo.uid, pkg.firstInstallTime, user);
                 return new Destination(app, service.processName);
             }
         }
@@ -226,13 +235,14 @@ final class StartupCompanionAccess {
 
     private Mode decide(ComponentName component, Destination target, Cause cause, boolean stale) {
         boolean ready = host.startup.control.capability(Path.COMPANION_BIND) == StartupControl.Capability.READY;
-        boolean rejectStale = stale && ready && host.startupLive();
+        boolean available = host.startup.control.enabled(target.app.user());
+        boolean rejectStale = stale && ready && available;
         var mode = rejectStale ? Mode.DENY : host.startup.control.launch(Path.COMPANION_BIND,
                 target.app, component.flattenToString(), target.process, cause.origin);
         String result = rejectStale ? "BLOCKED_STALE" : switch (mode) {
             case DENY -> "BLOCKED_OFF";
             case ALLOW -> "ALLOWED_ON";
-            case NATIVE -> ready && host.startupLive() ? "ALLOWED_NATIVE" : "ALLOWED_UNREADY";
+            case NATIVE -> ready && available ? "ALLOWED_NATIVE" : "ALLOWED_UNREADY";
         };
         try {
             // CDM's binder and the originating user's request may be on different threads.
@@ -242,9 +252,9 @@ final class StartupCompanionAccess {
         return mode;
     }
 
-    static Origin bindOrigin(ComponentName component) {
+    static Origin bindOrigin(ComponentName component, int user) {
         var current = binding.get();
-        return current != null && current.component.equals(component) ? current.cause.origin : null;
+        return current != null && current.user == user && current.component.equals(component) ? current.cause.origin : null;
     }
 
     static void connectionAccepted(IBinder connection, Origin origin) {

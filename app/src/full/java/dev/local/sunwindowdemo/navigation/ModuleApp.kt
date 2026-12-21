@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.features.iconlayers.IconAppScreen
 import dev.local.sunwindowdemo.features.iconlayers.IconLayerStore
@@ -36,6 +38,8 @@ import dev.local.sunwindowdemo.features.barrage.BarrageScreen
 import dev.local.sunwindowdemo.features.barrage.BarrageRow
 import dev.local.sunwindowdemo.features.background.BackgroundWakeLockScreen
 import dev.local.sunwindowdemo.features.background.StartupScreen
+import dev.local.sunwindowdemo.features.background.StartupUserMenu
+import dev.local.sunwindowdemo.features.background.rememberStartupPageState
 import dev.local.sunwindowdemo.features.gamemode.GameModeScreen
 import dev.local.sunwindowdemo.features.gamemode.GameQuickScreen
 import dev.local.sunwindowdemo.features.gamemode.GameCornerScreen
@@ -81,20 +85,23 @@ fun ModuleApp(
     var searching by rememberSaveable(page) { mutableStateOf(false) }
     var appsTab by rememberSaveable { mutableStateOf(true) }
     val searchable = windowExclusions || when (page) {
-        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.Startup, Page.BackgroundWakeLocks -> true
+        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.BackgroundWakeLocks -> true
         Page.GameQuick -> appsTab
         else -> false
     }
     fun closeSearch() { searching = false; query = "" }
     val searchOpen = searchable && searching
+    val startup = if (page == Page.Startup && !windowExclusions) rememberStartupPageState() else null
+    val title = if (windowExclusions) "不以小窗打开的应用" else when (page) {
+        Page.IconLayers -> if (selectingIcons) "已选择 ${selectedIcons.size} 个应用" else page.title
+        Page.IconApp -> iconApp?.label ?: "图标设置"
+        Page.Startup -> "自启动管理"
+        else -> page.title
+    }
     BackHandler(searchOpen && !showIconBatch) { closeSearch() }
     // Standard Activity navigation leaves predictive Back and its animation with Android.
     SettingsPage(
-        title = if (windowExclusions) "不以小窗打开的应用" else when (page) {
-            Page.IconLayers -> if (selectingIcons) "已选择 ${selectedIcons.size} 个应用" else page.title
-            Page.IconApp -> iconApp?.label ?: "图标设置"
-            else -> page.title
-        },
+        title = title,
         onBack = when {
             searchOpen -> ::closeSearch
             windowExclusions -> ({ windowExclusions = false })
@@ -103,7 +110,14 @@ fun ModuleApp(
             else -> back
         },
         expandedTitle = !selectingIcons && !searchOpen,
-        titleContent = if (searchOpen) ({ AppQueryField(query) { query = it } }) else null,
+        expandedTitleOffset = if (startup != null) (-5).dp else 0.dp,
+        titleContent = when {
+            searchOpen -> ({ AppQueryField(query) { query = it } })
+            startup != null -> ({
+                Text(title, Modifier.testTag("page-title-$title"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            })
+            else -> null
+        },
         actions = {
             if (page == Page.About) HostRestartActions()
             if (windowExclusions) Box {
@@ -120,6 +134,7 @@ fun ModuleApp(
             if (searchable && !searchOpen) IconButton(onClick = { searching = true }) {
                 Icon(Icons.Default.Search, contentDescription = "搜索应用")
             }
+            if (startup != null) StartupUserMenu(startup, title)
             if (!searchOpen) {
             if (page == Page.Motion) MotionActions()
             if (page == Page.SystemControls) HostRestartActions(systemUiOnly = true)
@@ -162,7 +177,7 @@ fun ModuleApp(
                 })
             Page.IconApp -> IconAppScreen(iconApp, bottomInset)
             Page.Blocked -> AppPickerScreen(controller, bottomInset = bottomInset)
-            Page.Startup -> StartupScreen(controller.apps, controller.catalogLoaded, bottomInset)
+            Page.Startup -> if (startup != null) StartupScreen(controller.apps, controller.catalogLoaded, bottomInset, startup)
             Page.BackgroundWakeLocks -> BackgroundWakeLockScreen(controller.apps, controller.catalogLoaded, bottomInset)
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp + bottomInset)) {
                 when (page) {

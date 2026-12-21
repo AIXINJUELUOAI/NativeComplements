@@ -25,6 +25,9 @@ import androidx.test.core.app.ApplicationProvider
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
 import dev.local.sunwindowdemo.features.background.BackgroundProvider
 import dev.local.sunwindowdemo.features.background.BackgroundStore
+import dev.local.sunwindowdemo.features.background.StartupControl
+import dev.local.sunwindowdemo.features.background.StartupPageState
+import dev.local.sunwindowdemo.features.background.StartupUserMenu
 import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchScreen
 import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchStore
 import dev.local.sunwindowdemo.features.floatingwindow.ui.GestureScreen
@@ -116,17 +119,17 @@ class ManagementUiTest {
                 }
             }
             compose.onNodeWithText("后台管理").assertDoesNotExist()
-            compose.onNodeWithTag("page-title-应用自启动管理").assertIsDisplayed()
+            compose.onNodeWithTag("page-title-自启动管理").assertIsDisplayed()
             compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("宿主状态待确认").assertExists()
             listOf("后台运行", "高级设置", "关联启动", "启用自启动控制", "系统测试应用",
                 "预装更新测试应用", "持久测试应用", "共享测试应用").forEach { excluded ->
                 compose.onNodeWithText(excluded).assertDoesNotExist()
             }
-            compose.onNodeWithContentDescription("搜索应用").performClick()
-            compose.onNode(hasSetTextAction()).performTextInput(" test.BACKGROUND ")
+            compose.onNode(hasSetTextAction()).assertIsDisplayed().performClick().performTextInput(" test.BACKGROUND ")
             row.assertExists()
-            compose.onNodeWithContentDescription("返回").performClick()
+            compose.onNode(hasSetTextAction()).performTextClearance()
+            compose.onNodeWithTag("page-title-自启动管理").assertIsDisplayed()
             report("AVAILABLE", pkg)
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithText("当前输入法 · 允许自启动").fetchSemanticsNodes().isNotEmpty()
@@ -159,6 +162,25 @@ class ManagementUiTest {
             ShadowBinder.setCallingUid(Process.myUid())
             controller.close()
         }
+    }
+
+    @Test fun startupUserMenuShowsActualNamesAndBecomesReadOnlyForOneUser() {
+        val available = StartupControl.Arbitration.AVAILABLE
+        val clone = BackgroundStore.ProfileView(10, 17, "测试分身", emptyList(), available, emptySet(), null)
+        var profiles by mutableStateOf(listOf(clone))
+        compose.setContent {
+            ComplementsTheme(dynamic = false) {
+                val selected = remember { mutableLongStateOf(-1) }
+                val view = BackgroundStore.StartupView(available, emptySet(), null, "测试用户", profiles)
+                StartupUserMenu(StartupPageState(view, selected) {}, "自启动管理")
+            }
+        }
+        compose.onNodeWithText("选择用户: 测试用户").assertHasClickAction().performClick()
+        compose.onNodeWithText("测试分身").assertIsDisplayed().performClick()
+        compose.onNodeWithText("选择用户: 测试分身").assertIsDisplayed()
+        compose.runOnIdle { profiles = emptyList() }
+        compose.onNodeWithContentDescription("切换用户").assertDoesNotExist()
+        compose.onNodeWithText("选择用户: 测试用户").assertHasNoClickAction()
     }
 
     private fun screenshot(name: String) {

@@ -234,6 +234,78 @@ public class StartupControlTest {
         assertFalse(control.takeDismissal(pending));
     }
 
+    @Test public void samePackageUsesOnlyTheResolvedUsersSettingsAndStop() {
+        var clone = new User(11, 26);
+        var copy = new Identity(app.pkg(), 1110123, 11, clone);
+        var settings = Map.of(app.user(), new UserConfiguration(app.user(), new Settings(true, Set.of(app.pkg())), true),
+                clone, new UserConfiguration(app.user(), new Settings(true, Set.of()), true));
+        var apps = Map.of(app.uid(), app, copy.uid(), copy);
+        control.configure(settings, apps, settings.keySet());
+        control.arbitration(Arbitration.AVAILABLE);
+        assertEquals(Mode.ALLOW, launch(Origin.SELF_START));
+        assertEquals(Mode.DENY, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.ASSOCIATED_WAKE));
+        assertTrue(control.protectUid(app.uid()));
+        assertFalse(control.protectUid(copy.uid()));
+        var pending = control.cardDismissed(copy);
+        assertNotNull(pending);
+        control.visible(app);
+        assertEquals(StartupExecution.StopReceipt.NATIVE_RETURNED, StartupExecution.stopAfterRemoval(control, pending, target -> {
+            assertEquals(copy, target);
+            assertNotEquals(app.user(), target.user());
+            control.recordStop(new Stop(target, Kind.PACKAGE, ""));
+            return StartupExecution.StopReceipt.NATIVE_RETURNED;
+        }));
+        assertNotNull(control.packageStop(copy));
+        assertNull(control.packageStop(app));
+        control.selectInputMethod(clone, copy);
+        assertEquals(Mode.DENY, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.SELF_START));
+        assertTrue(control.resume(control.packageStop(copy)));
+        assertEquals(Mode.ALLOW, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.SELF_START));
+    }
+
+    @Test public void unknownOrRecreatedProfileCannotConsumeAnOldDismissal() {
+        var clone = new User(11, 26);
+        var copy = new Identity(app.pkg(), 1110123, 11, clone);
+        var owner = new UserConfiguration(app.user(), new Settings(true, Set.of(app.pkg())), true);
+        var denied = new UserConfiguration(app.user(), new Settings(true, Set.of()), true);
+        var apps = Map.of(app.uid(), app, copy.uid(), copy);
+        control.configure(Map.of(app.user(), owner, clone, denied), apps, Set.of(app.user(), clone));
+        control.arbitration(Arbitration.AVAILABLE);
+        var pending = control.cardDismissed(copy);
+        control.configure(Map.of(app.user(), owner, clone,
+                new UserConfiguration(app.user(), new Settings(false, Set.of()), false)), apps, Set.of(app.user()));
+        assertEquals(Mode.NATIVE, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.SELF_START));
+        assertEquals(Mode.ALLOW, launch(Origin.SELF_START));
+        assertFalse(control.takeDismissal(pending));
+        control.recordStop(new Stop(copy, Kind.PACKAGE, ""));
+        control.forgetUser(clone);
+        var recreated = new User(clone.id(), clone.serial() + 1);
+        var replacement = new Identity(copy.pkg(), copy.uid(), copy.installed(), recreated);
+        control.configure(Map.of(app.user(), owner, recreated, denied), Map.of(app.uid(), app, replacement.uid(), replacement),
+                Set.of(app.user(), recreated));
+        assertNull(control.packageStop(replacement));
+        assertEquals(Mode.NATIVE, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.SELF_START));
+        assertFalse(control.takeDismissal(pending));
+        assertEquals(Mode.DENY, control.launch(Path.SERVICE_BIND, replacement, null, null, Origin.SELF_START));
+    }
+
+    @Test public void arbitrationAcknowledgementReleasesOnlyThatConfigurationOwner() {
+        var other = new User(12, 47);
+        var copy = new Identity(app.pkg(), 1210123, 11, other);
+        var settings = new Settings(true, Set.of());
+        control.configure(Map.of(app.user(), new UserConfiguration(app.user(), settings, true),
+                other, new UserConfiguration(other, settings, true)), Map.of(app.uid(), app, copy.uid(), copy),
+                Set.of(app.user(), other));
+        control.arbitration(Arbitration.THANOX);
+        assertEquals(Arbitration.THANOX, control.status(other));
+        control.arbitration(Arbitration.AVAILABLE);
+        assertTrue(control.arbitrationSaved(control.arbitrationReport(app.user())));
+        assertFalse(control.configurationLoaded(other, true));
+        assertTrue(control.configurationLoaded(app.user(), true));
+        assertEquals(Mode.DENY, launch(Origin.ASSOCIATED_WAKE));
+        assertEquals(Mode.NATIVE, control.launch(Path.SERVICE_BIND, copy, null, null, Origin.ASSOCIATED_WAKE));
+    }
+
     private Mode launch(Origin origin) { return control.launch(Path.SERVICE_BIND, app, null, null, origin); }
 
     private void finishHandoff() {

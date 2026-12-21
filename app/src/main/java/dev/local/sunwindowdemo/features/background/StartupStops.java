@@ -27,7 +27,11 @@ final class StartupStops {
             var data = new JSONArray(new String(bytes, StandardCharsets.UTF_8));
             for (int i = 0; i < data.length(); i++) {
                 var row = data.getJSONArray(i);
-                var app = new StartupControl.Identity(row.getString(0), row.getInt(1), row.getLong(2));
+                int uid = row.getInt(1);
+                int user = row.optInt(5, 0);
+                long serial = row.optLong(6, 0);
+                if (StartupUserAccess.userId(uid) != user || user < 0 || serial < 0) continue;
+                var app = new StartupControl.Identity(row.getString(0), uid, row.getLong(2), new StartupControl.User(user, serial));
                 stops.add(new StartupControl.Stop(app, StartupControl.Kind.valueOf(row.getString(3)), row.getString(4)));
             }
             return stops;
@@ -39,7 +43,7 @@ final class StartupStops {
         for (var stop : stops) {
             var app = stop.app();
             data.put(new JSONArray().put(app.pkg()).put(app.uid()).put(app.installed())
-                    .put(stop.kind().name()).put(stop.name()));
+                    .put(stop.kind().name()).put(stop.name()).put(app.user().id()).put(app.user().serial()));
         }
         File root = file.getBaseFile().getParentFile();
         if (root != null && !root.isDirectory() && !root.mkdirs() && !root.isDirectory())

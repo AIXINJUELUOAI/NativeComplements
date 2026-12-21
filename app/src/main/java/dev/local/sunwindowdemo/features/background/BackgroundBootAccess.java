@@ -15,17 +15,20 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 
-/** Apply startup policy to the original owner-user boot records. */
+/** Apply startup policy to each real boot record and its resolved same-user receiver. */
 final class BackgroundBootAccess {
     static final int BOOT_SAMPLE_LIMIT = 8;
     // Android 17 inlines this BroadcastRecord state in the platform DEX.
     private static final int DELIVERY_DELIVERED = 1;
 
     private record BootRecord(Field intent, Field user, Field uid, Field pid, Field pkg, Field caller) {
-        Intent ownerBoot(Object record) throws IllegalAccessException {
+        Intent userBoot(Object record) throws IllegalAccessException {
             Intent original = (Intent) intent.get(record);
-            return isOwnerBoot(original, user.getInt(record), uid.getInt(record), pid.getInt(record),
+            return isUserBoot(original, user.getInt(record), uid.getInt(record), pid.getInt(record),
                     Process.myPid(), (String) pkg.get(record), caller.get(record)) ? original : null;
+        }
+        boolean owns(Object record, ApplicationInfo app) throws IllegalAccessException {
+            return app != null && user.getInt(record) == StartupUserAccess.userId(app.uid);
         }
     }
 
@@ -44,14 +47,16 @@ final class BackgroundBootAccess {
             Object nativeResult = chain.proceed();
             if (nativeResult != null || (Boolean) chain.getArg(2)) return nativeResult;
             Object broadcast = chain.getArg(0);
-            var intent = boot.ownerBoot(broadcast);
+            var intent = boot.userBoot(broadcast);
             if (intent == null) return nativeResult;
             var receiver = ((ResolveInfo) chain.getArg(1)).activityInfo;
             if (receiver == null || receiver.applicationInfo == null || receiver.packageName == null
                     || !receiver.packageName.equals(receiver.applicationInfo.packageName)
-                    || !BackgroundStore.eligible(receiver.applicationInfo)) return nativeResult;
+                    || !boot.owns(broadcast, receiver.applicationInfo)
+                    || !BackgroundStore.startupApp(receiver.applicationInfo)) return nativeResult;
             boolean locked = Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(intent.getAction());
-            if (!host.startupLive()) {
+            int user = StartupUserAccess.userId(receiver.applicationInfo.uid);
+            if (!host.startup.control.enabled(host.startup.user(user))) {
                 if (takeBootSample(unready)) host.worker.post(() -> host.freezerEvent("AUTOSTART phase=gate boot="
                     + (locked ? "locked" : "full") + " result=policy_unready"));
                 return nativeResult;
@@ -69,7 +74,7 @@ final class BackgroundBootAccess {
             if (!blocked) return nativeResult;
             if (takeBootSample(locked ? lockedSamples : fullSamples)) {
                 int uid = receiver.applicationInfo.uid;
-                host.worker.post(() -> host.freezerEvent("AUTOSTART phase=gate user=0 uid=" + uid
+                host.worker.post(() -> host.freezerEvent("AUTOSTART phase=gate user=" + user + " uid=" + uid
                     + " boot=" + (locked ? "locked" : "full") + " result=blocked_off"));
             }
             return "NativeComplements: boot autostart off";
@@ -107,11 +112,11 @@ final class BackgroundBootAccess {
                 if (entry == null) return nativeAt;
                 Object broadcast = head.get(entry);
                 int i = index.getInt(entry);
-                Intent intent = boot.ownerBoot(broadcast);
+                Intent intent = boot.userBoot(broadcast);
                 if (intent == null || (Boolean) blocked.invoke(broadcast, i)
                         || !(((List<?>) receivers.get(broadcast)).get(i) instanceof ResolveInfo resolved)) return nativeAt;
                 ActivityInfo receiver = resolved.activityInfo;
-                if (receiver == null || receiver.applicationInfo == null
+                if (receiver == null || !boot.owns(broadcast, receiver.applicationInfo)
                         || (receiver.applicationInfo.flags & ApplicationInfo.FLAG_STOPPED) != 0
                         || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(intent.getAction()) && !receiver.directBootAware
                         || receiver.name == null || !host.protects(receiver.applicationInfo,
@@ -124,14 +129,15 @@ final class BackgroundBootAccess {
                 Object broadcast = chain.getArg(2);
                 int i = (Integer) chain.getArg(3);
                 Intent bootIntent = (Integer) chain.getArg(5) == DELIVERY_DELIVERED && host.startup.control.enabled()
-                        ? boot.ownerBoot(broadcast) : null;
+                        ? boot.userBoot(broadcast) : null;
                 boolean transition = bootIntent != null && (Integer) getState.invoke(broadcast, i) != DELIVERY_DELIVERED;
                 Object result = chain.proceed();
                 if (transition && chain.getArg(1) != null && chain.getArg(4) instanceof ResolveInfo resolved
                         && resolved.activityInfo != null && (Integer) getState.invoke(broadcast, i) == DELIVERY_DELIVERED) {
                     var app = resolved.activityInfo;
                     var component = app.name == null ? null : new ComponentName(app.packageName, app.name);
-                    if (component != null && host.launch(Path.BOOT_SCHEDULING, app.applicationInfo, component.flattenToString(), app.processName,
+                    if (component != null && boot.owns(broadcast, app.applicationInfo)
+                            && host.launch(Path.BOOT_SCHEDULING, app.applicationInfo, component.flattenToString(), app.processName,
                             StartupControl.Origin.SELF_START) == StartupControl.Mode.ALLOW) {
                         host.recordLaunch(Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(bootIntent.getAction()) ? "BOOT_LOCKED" : "BOOT",
                                 "DELIVERED", Process.SYSTEM_UID, app.applicationInfo,
@@ -145,9 +151,9 @@ final class BackgroundBootAccess {
         }
     }
 
-    static boolean isOwnerBoot(Intent intent, int user, int uid, int pid, int systemPid,
+    static boolean isUserBoot(Intent intent, int user, int uid, int pid, int systemPid,
             String callerPackage, Object callerApp) {
-        if (user != 0 || uid != Process.SYSTEM_UID || pid != systemPid || callerPackage != null
+        if (user < 0 || uid != Process.SYSTEM_UID || pid != systemPid || callerPackage != null
                 || callerApp != null || intent == null || intent.getPackage() != null || intent.getComponent() != null) return false;
         // Keep Android's deferred per-package replay after an app was started through another route.
         String action = intent.getAction();

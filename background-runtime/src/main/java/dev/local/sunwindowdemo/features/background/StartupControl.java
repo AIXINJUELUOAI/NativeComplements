@@ -25,23 +25,31 @@ public final class StartupControl {
     }
     public enum Capability { UNKNOWN, READY, UNAVAILABLE }
     public enum Kind { PACKAGE, APP, SERVICE, PROCESS }
-    public record Identity(String pkg, int uid, long installed) {}
+    public record User(int id, long serial) {}
+    static final User SYSTEM = new User(0, 0);
+    public record Identity(String pkg, int uid, long installed, User user) {
+        // The historical identity (including on-disk stop records) was only for user 0.
+        public Identity(String pkg, int uid, long installed) { this(pkg, uid, installed, SYSTEM); }
+    }
     public record Stop(Identity app, Kind kind, String name) {}
     public record Dismissal(Identity app) {}
     public record Settings(boolean available, Set<String> allowed) {
         public Settings { allowed = Set.copyOf(allowed); }
     }
-    public record ArbitrationReport(Arbitration status, String inputMethod, boolean reset, long generation) {}
+    public record UserConfiguration(User owner, Settings settings, boolean live) {}
+    public record ArbitrationReport(User owner, Arbitration status, String inputMethod, boolean reset, long generation) {}
 
-    private record Policy(Settings settings, Map<Integer, Identity> apps, Arbitration arbitration,
-                          boolean live, Identity inputMethod) {
-        boolean available() {
-            return live && settings.available && arbitration == Arbitration.AVAILABLE;
+    private record Policy(Map<User, UserConfiguration> users, Map<Integer, Identity> apps,
+                          Map<User, Arbitration> arbitration, Map<User, Identity> inputMethods) {
+        boolean available(User user) {
+            var config = users.get(user);
+            return config != null && config.live && config.settings.available
+                    && arbitration.get(config.owner) == Arbitration.AVAILABLE;
         }
 
         StartupRules.Setting setting(Identity app) {
-            if (!available() || app == null || !app.equals(apps.get(app.uid))) return StartupRules.Setting.UNMANAGED;
-            return settings.allowed.contains(app.pkg) || app.equals(inputMethod)
+            if (app == null || !app.equals(apps.get(app.uid)) || !available(app.user)) return StartupRules.Setting.UNMANAGED;
+            return users.get(app.user).settings.allowed.contains(app.pkg) || app.equals(inputMethods.get(app.user))
                     ? StartupRules.Setting.ENABLED : StartupRules.Setting.DISABLED;
         }
     }
@@ -59,30 +67,91 @@ public final class StartupControl {
         }
     }
 
-    private volatile Snapshot state = new Snapshot(
-            new Policy(new Settings(false, Set.of()), Map.of(), Arbitration.UNKNOWN, false, null),
-            Map.of(), false);
+    private volatile Snapshot state = new Snapshot(new Policy(Map.of(), Map.of(), Map.of(), Map.of()), Map.of(), false);
     private volatile Map<Path, Capability> capabilities = Map.of();
     // Only evidence from the adapter is authoritative. Reload and persistence acknowledgements
-    // can complete a handoff but never establish whether Thanox is running.
+    // can complete a handoff for that configuration owner but never establish whether Thanox is running.
+    private static final class Handoff {
+        Arbitration status = Arbitration.UNKNOWN;
+        boolean resetPending, waitingForLiveConfig, releaseAcknowledged;
+    }
+
+    private final Map<User, Handoff> owners = new HashMap<>();
     private Arbitration evidence = Arbitration.UNKNOWN;
     private long arbitrationGeneration;
-    private boolean evidenceCurrent, resetPending, waitingForLiveConfig, releaseAcknowledged;
+    private boolean evidenceCurrent;
     // The adapter reports a real card removal only after confirming the native object.
     private final Map<Identity, Dismissal> dismissals = new HashMap<>();
 
     public synchronized void configure(Settings settings, Map<Integer, Identity> identities, boolean live) {
+        configure(Map.of(SYSTEM, new UserConfiguration(SYSTEM, settings, live)), identities,
+                live && settings.available ? Set.of(SYSTEM) : Set.of());
+    }
+
+    public synchronized boolean configure(Map<User, UserConfiguration> users, Map<Integer, Identity> identities,
+                                          Set<User> knownInventories) {
         Snapshot before = state;
-        if (evidence == Arbitration.THANOX) settings = new Settings(settings.available, Set.of());
-        var policy = new Policy(settings, Map.copyOf(identities), before.policy.arbitration, live, before.policy.inputMethod);
-        if (policy.equals(before.policy)) return;
+        for (var config : users.values()) owners.computeIfAbsent(config.owner, this::newHandoff);
+        var policy = new Policy(Map.copyOf(users), Map.copyOf(identities), ownerStatuses(), before.policy.inputMethods);
         var stops = before.stops;
-        if (live && settings.available && !stops.isEmpty()) {
+        if (!knownInventories.isEmpty() && !stops.isEmpty()) {
             var installed = new HashMap<>(stops);
-            installed.keySet().removeIf(stop -> !stop.app.equals(policy.apps.get(stop.app.uid)));
-            stops = Map.copyOf(installed);
+            if (installed.keySet().removeIf(stop -> knownInventories.contains(stop.app.user)
+                    && !stop.app.equals(policy.apps.get(stop.app.uid)))) stops = Map.copyOf(installed);
         }
+        if (policy.equals(before.policy) && stops == before.stops) return false;
         publish(policy, stops, before.stopsKnown);
+        return true;
+    }
+
+    public synchronized void forgetUser(User user) {
+        owners.remove(user);
+        var before = state;
+        var current = before.policy;
+        var users = new HashMap<>(current.users);
+        users.entrySet().removeIf(entry -> entry.getKey().equals(user) || entry.getValue().owner.equals(user));
+        var identities = new HashMap<>(current.apps);
+        identities.values().removeIf(app -> app.user.equals(user));
+        var inputMethods = new HashMap<>(current.inputMethods);
+        inputMethods.remove(user);
+        var stops = new HashMap<>(before.stops);
+        stops.keySet().removeIf(stop -> stop.app.user.equals(user));
+        publish(new Policy(Map.copyOf(users), Map.copyOf(identities), ownerStatuses(), Map.copyOf(inputMethods)),
+                Map.copyOf(stops), before.stopsKnown);
+    }
+
+    public synchronized boolean suspendUser(User user) {
+        var before = state;
+        var current = before.policy;
+        if (!current.users.containsKey(user)) return false;
+        var users = new HashMap<>(current.users);
+        users.replaceAll((id, config) -> id.equals(user) || config.owner.equals(user)
+                ? new UserConfiguration(config.owner, config.settings, false) : config);
+        publish(new Policy(Map.copyOf(users), current.apps, current.arbitration, current.inputMethods),
+                before.stops, before.stopsKnown);
+        return true;
+    }
+
+    public synchronized boolean invalidateInstallation(int uid) {
+        var before = state;
+        var current = before.policy;
+        if (!current.apps.containsKey(uid)) return false;
+        var apps = new HashMap<>(current.apps);
+        apps.remove(uid);
+        publish(new Policy(current.users, Map.copyOf(apps), current.arbitration, current.inputMethods),
+                before.stops, before.stopsKnown);
+        return true;
+    }
+
+    private Handoff newHandoff(User owner) {
+        var handoff = new Handoff();
+        if (evidence == Arbitration.THANOX) {
+            handoff.status = Arbitration.THANOX;
+            handoff.resetPending = handoff.waitingForLiveConfig = true;
+        } else if (evidenceCurrent && evidence == Arbitration.AVAILABLE) {
+            handoff.status = Arbitration.AVAILABLE;
+        }
+        return handoff;
     }
 
     public static Arbitration thanoxEvidence(boolean installed, boolean liveBinder, boolean confirmedExit) {
@@ -96,37 +165,59 @@ public final class StartupControl {
     public synchronized boolean serviceRegistryChanged(boolean possibleActivation) {
         arbitrationGeneration++;
         evidenceCurrent = false;
-        releaseAcknowledged = false;
-        return possibleActivation && arbitration() == Arbitration.AVAILABLE && setArbitration(Arbitration.UNKNOWN);
+        for (var handoff : owners.values()) {
+            handoff.releaseAcknowledged = false;
+            if (possibleActivation && handoff.status == Arbitration.AVAILABLE) handoff.status = Arbitration.UNKNOWN;
+        }
+        return publishArbitration();
     }
 
     public synchronized boolean arbitration(Arbitration result) {
-        if (evidence != result) {
-            if (result == Arbitration.THANOX) resetPending = true;
-            releaseAcknowledged = false;
+        boolean changed = evidence != result;
+        if (!evidenceCurrent || changed) arbitrationGeneration++;
+        for (var handoff : owners.values()) {
+            if (changed) handoff.releaseAcknowledged = false;
+            if (result == Arbitration.THANOX) {
+                if (changed) handoff.resetPending = true;
+                handoff.waitingForLiveConfig = true;
+            }
+            handoff.status = result == Arbitration.AVAILABLE && handoff.waitingForLiveConfig
+                    ? Arbitration.UNKNOWN : result;
         }
-        if (!evidenceCurrent || evidence != result) arbitrationGeneration++;
         evidence = result;
         evidenceCurrent = true;
-        if (result == Arbitration.THANOX) waitingForLiveConfig = true;
-        return setArbitration(result == Arbitration.AVAILABLE && waitingForLiveConfig ? Arbitration.UNKNOWN : result);
+        return publishArbitration();
     }
 
-    private boolean setArbitration(Arbitration result) {
+    private Map<User, Arbitration> ownerStatuses() {
+        var statuses = new HashMap<User, Arbitration>();
+        owners.forEach((user, handoff) -> statuses.put(user, handoff.status));
+        return Map.copyOf(statuses);
+    }
+
+    private boolean publishArbitration() {
         var before = state;
         var current = before.policy;
-        if (result == current.arbitration) return false;
-        var settings = result == Arbitration.THANOX ? new Settings(current.settings.available, Set.of()) : current.settings;
-        publish(new Policy(settings, current.apps, result, current.live, current.inputMethod), before.stops, before.stopsKnown);
+        var statuses = ownerStatuses();
+        if (statuses.equals(current.arbitration)) return false;
+        publish(new Policy(current.users, current.apps, statuses, current.inputMethods), before.stops, before.stopsKnown);
         return true;
     }
 
-    public synchronized ArbitrationReport arbitrationReport() {
+    public ArbitrationReport arbitrationReport() { return arbitrationReport(SYSTEM); }
+
+    public synchronized ArbitrationReport arbitrationReport(User owner) {
+        var handoff = owners.get(owner);
+        return new ArbitrationReport(owner, status(owner), inputMethod(owner),
+                handoff != null && handoff.resetPending, arbitrationGeneration);
+    }
+
+    public Arbitration status(User user) {
         var policy = state.policy;
-        var status = evidence == Arbitration.THANOX ? Arbitration.THANOX
-                : policy.available() && hasEffectPath() ? Arbitration.AVAILABLE : Arbitration.UNKNOWN;
-        var inputMethod = status == Arbitration.AVAILABLE ? inputMethod() : null;
-        return new ArbitrationReport(status, inputMethod, resetPending, arbitrationGeneration);
+        var config = policy.users.get(user);
+        if (config == null) return Arbitration.UNKNOWN;
+        if (policy.arbitration.get(config.owner) == Arbitration.THANOX) return Arbitration.THANOX;
+        return policy.available(user) && hasEffectPath() ? Arbitration.AVAILABLE : Arbitration.UNKNOWN;
     }
 
     private boolean hasEffectPath() {
@@ -139,25 +230,36 @@ public final class StartupControl {
     /** Returns whether the adapter must read fresh preferences after persisting the handoff. */
     public synchronized boolean arbitrationSaved(ArbitrationReport report) {
         if (report.generation != arbitrationGeneration) return false;
-        if (report.reset) resetPending = false;
-        if (!evidenceCurrent || !waitingForLiveConfig || evidence != Arbitration.AVAILABLE
-                || resetPending || releaseAcknowledged) return false;
-        releaseAcknowledged = true;
+        var handoff = owners.get(report.owner);
+        if (handoff == null) return false;
+        if (report.reset) handoff.resetPending = false;
+        if (!evidenceCurrent || !handoff.waitingForLiveConfig || evidence != Arbitration.AVAILABLE
+                || handoff.resetPending || handoff.releaseAcknowledged) return false;
+        handoff.releaseAcknowledged = true;
         return true;
     }
 
-    public synchronized boolean configurationLoaded(boolean live) {
-        if (!live || !evidenceCurrent || !releaseAcknowledged || evidence != Arbitration.AVAILABLE) return false;
-        waitingForLiveConfig = false;
-        releaseAcknowledged = false;
-        return setArbitration(Arbitration.AVAILABLE);
+    public boolean configurationLoaded(boolean live) { return configurationLoaded(SYSTEM, live); }
+
+    public synchronized boolean configurationLoaded(User owner, boolean live) {
+        var handoff = owners.get(owner);
+        if (!live || !evidenceCurrent || handoff == null || !handoff.releaseAcknowledged
+                || evidence != Arbitration.AVAILABLE) return false;
+        handoff.waitingForLiveConfig = handoff.releaseAcknowledged = false;
+        handoff.status = Arbitration.AVAILABLE;
+        return publishArbitration();
     }
 
-    public synchronized boolean selectInputMethod(Identity app) {
+    public boolean selectInputMethod(Identity app) { return selectInputMethod(SYSTEM, app); }
+
+    public synchronized boolean selectInputMethod(User user, Identity app) {
         var before = state;
         var current = before.policy;
-        if (Objects.equals(current.inputMethod, app)) return false;
-        publish(new Policy(current.settings, current.apps, current.arbitration, current.live, app), before.stops, before.stopsKnown);
+        if ((app != null && !app.user.equals(user)) || Objects.equals(current.inputMethods.get(user), app)) return false;
+        var inputMethods = new HashMap<>(current.inputMethods);
+        if (app == null) inputMethods.remove(user);
+        else inputMethods.put(user, app);
+        publish(new Policy(current.users, current.apps, current.arbitration, Map.copyOf(inputMethods)), before.stops, before.stopsKnown);
         return true;
     }
 
@@ -166,8 +268,13 @@ public final class StartupControl {
         dismissals.keySet().removeIf(app -> policy.setting(app) != StartupRules.Setting.DISABLED);
     }
 
-    public Arbitration arbitration() { return state.policy.arbitration; }
-    public boolean enabled() { return state.policy.available(); }
+    public Arbitration arbitration() { return state.policy.arbitration.getOrDefault(SYSTEM, Arbitration.UNKNOWN); }
+    public boolean enabled() {
+        var policy = state.policy;
+        for (var user : policy.users.keySet()) if (policy.available(user)) return true;
+        return false;
+    }
+    public boolean enabled(User user) { return user != null && state.policy.available(user); }
     public boolean stopStateKnown() { return state.stopsKnown; }
     public Capability capability(Path path) { return capabilities.getOrDefault(path, Capability.UNKNOWN); }
 
@@ -180,14 +287,16 @@ public final class StartupControl {
         if (path == Path.RECENTS && result != Capability.READY) dismissals.clear();
     }
 
-    private String inputMethod() {
+    public String inputMethod(User user) {
         var policy = state.policy;
-        var selected = policy.inputMethod;
-        return selected != null && selected.equals(policy.apps.get(selected.uid)) ? selected.pkg : null;
+        var selected = policy.inputMethods.get(user);
+        return policy.available(user) && selected != null && selected.equals(policy.apps.get(selected.uid)) ? selected.pkg : null;
     }
 
+    public Identity identity(int uid) { return state.policy.apps.get(uid); }
+
     public Identity identity(int uid, String pkg) {
-        Identity verified = state.policy.apps.get(uid);
+        Identity verified = identity(uid);
         return verified != null && verified.pkg.equals(pkg) ? verified : null;
     }
 
@@ -220,6 +329,7 @@ public final class StartupControl {
     }
 
     public synchronized void recentsRebuilt() { dismissals.clear(); }
+    public synchronized void recentsRebuilt(User user) { dismissals.keySet().removeIf(app -> app.user.equals(user)); }
 
     /** The adapter has consumed evidence of this exact card instance being removed by the user. */
     public synchronized Dismissal cardDismissed(Identity userRemoval) {
@@ -286,7 +396,7 @@ public final class StartupControl {
 
     public Set<Identity> protectedApps() {
         var current = state;
-        if (!current.policy.available() || !current.stopsKnown) return Set.of();
+        if (!current.stopsKnown) return Set.of();
         var result = new HashSet<Identity>();
         for (var app : current.policy.apps.values()) {
             if (current.retains(app, null, null)) result.add(app);

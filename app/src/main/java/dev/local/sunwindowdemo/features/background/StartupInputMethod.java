@@ -12,7 +12,7 @@ import android.view.inputmethod.InputMethodInfo;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import java.util.Map;
 
-/** The owner user's current, installed input method is an implicit startup allowance. */
+/** The selected input method is an allowance for its actual installed service. */
 final class StartupInputMethod {
     static final Uri URI = Secure.getUriFor(Secure.DEFAULT_INPUT_METHOD);
 
@@ -24,10 +24,11 @@ final class StartupInputMethod {
                 InputMethodInfo.class, int.class, boolean.class, int.class);
         BackgroundHost.hook(module, change, chain -> {
             Object result = chain.proceed();
-            if ((Integer) chain.getArg(3) == 0 && !Boolean.TRUE.equals(chain.getArg(2))) {
+            if (!Boolean.TRUE.equals(chain.getArg(2))) {
                 var ime = (InputMethodInfo) chain.getArg(0);
                 var owner = ime == null ? null : ime.getServiceInfo();
-                host.startup.nativeInputMethod(owner != null && Manifest.permission.BIND_INPUT_METHOD.equals(owner.permission)
+                host.startup.nativeInputMethod((Integer) chain.getArg(3),
+                        owner != null && Manifest.permission.BIND_INPUT_METHOD.equals(owner.permission)
                         ? owner.applicationInfo : null);
             }
             return result;
@@ -46,7 +47,7 @@ final class StartupInputMethod {
             if (service == null || !selected.getPackageName().equals(service.packageName)
                     || !selected.getClassName().equals(service.name)
                     || !Manifest.permission.BIND_INPUT_METHOD.equals(service.permission)
-                    || !BackgroundStore.eligible(service.applicationInfo)) continue;
+                    || !BackgroundStore.startupApp(service.applicationInfo)) continue;
             var app = eligible.get(service.applicationInfo.uid);
             if (app != null && selected.getPackageName().equals(app.pkg())) return app;
         }

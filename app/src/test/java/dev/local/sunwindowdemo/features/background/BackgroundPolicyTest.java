@@ -190,15 +190,16 @@ public final class BackgroundPolicyTest {
     @Test public void bootWhitelistOnlyInterceptsOwnerSystemServerBootDelivery() {
         Intent boot = new Intent(Intent.ACTION_BOOT_COMPLETED);
         int system = Process.SYSTEM_UID;
-        assertTrue(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, null, null));
-        assertTrue(BackgroundBootAccess.isOwnerBoot(new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED), 0, system, 123, 123, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(new Intent(boot).setPackage("example.app"), 0, system, 123, 123, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 10, system, 123, 123, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, -1, 123, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, 10123, 123, 123, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, "some.app", null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, system, 123, 123, null, new Object()));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), 0, system, 123, 123, null, null));
+        assertTrue(BackgroundBootAccess.isUserBoot(boot, 0, system, 123, 123, null, null));
+        assertTrue(BackgroundBootAccess.isUserBoot(new Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED), 0, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(new Intent(boot).setPackage("example.app"), 0, system, 123, 123, null, null));
+        assertTrue(BackgroundBootAccess.isUserBoot(boot, 10, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, -1, system, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, system, -1, 123, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, 10123, 123, 123, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, system, 123, 123, "some.app", null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, system, 123, 123, null, new Object()));
+        assertFalse(BackgroundBootAccess.isUserBoot(new Intent(Intent.ACTION_MY_PACKAGE_REPLACED), 0, system, 123, 123, null, null));
     }
 
     @Test public void bulkAppliesToFutureProcessesAndSingleOverridesStayEditable() {

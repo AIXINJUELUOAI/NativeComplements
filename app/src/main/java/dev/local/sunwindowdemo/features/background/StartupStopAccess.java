@@ -25,7 +25,7 @@ final class StartupStopAccess {
     static void dismiss(StartupControl.Identity app, Method forceStop, Object manager) throws ReflectiveOperationException {
         var previous = dismissal.get();
         dismissal.set(app);
-        try { forceStop.invoke(manager, app.pkg(), 0, 0, "NativeComplements recents dismissal"); }
+        try { forceStop.invoke(manager, app.pkg(), app.user().id(), 0, "NativeComplements recents dismissal"); }
         finally { if (previous == null) dismissal.remove(); else dismissal.set(previous); }
     }
 
@@ -71,11 +71,11 @@ final class StartupStopAccess {
                 int userArg = kind == StartupControl.Kind.SERVICE ? 3 : 1;
                 hook(group, entry.getKey(), chain -> {
                     int user = (Integer) chain.getArg(userArg);
-                    if (user != 0 && user != -2 && user != -1) return chain.proceed();
+                    if (user < -2) return chain.proceed();
                     int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
                     var app = dismissal.get();
                     if (kind == StartupControl.Kind.PACKAGE && app != null && app.pkg().equals(chain.getArg(0))
-                            && uid == Process.SYSTEM_UID && pid == Process.myPid()) {
+                            && user == app.user().id() && uid == Process.SYSTEM_UID && pid == Process.myPid()) {
                         return inStop(chain, kind);
                     }
                     boolean userCommand = uid == 0 || uid == 2000;
@@ -97,8 +97,9 @@ final class StartupStopAccess {
             hook(group, stopPackage, chain -> {
                 StartupControl.Identity app = null;
                 if (explicit.get() == StartupControl.Kind.PACKAGE && Boolean.TRUE.equals(chain.getArg(4))
-                        && Boolean.TRUE.equals(chain.getArg(7)) && (Integer) chain.getArg(8) == 0) {
-                    app = host.startup.control.identity((Integer) chain.getArg(1), (String) chain.getArg(0));
+                        && Boolean.TRUE.equals(chain.getArg(7))) {
+                    int uid = StartupUserAccess.uid((Integer) chain.getArg(8), (Integer) chain.getArg(1));
+                    app = host.startup.control.identity(uid, (String) chain.getArg(0));
                     if (app != null) host.startup.stop(new StartupControl.Stop(app, StartupControl.Kind.PACKAGE, ""));
                 }
                 Object result = chain.proceed();
@@ -116,7 +117,8 @@ final class StartupStopAccess {
                 if (app == null || component == null) return chain.proceed();
                 host.startup.stop(new StartupControl.Stop(app, StartupControl.Kind.SERVICE, component.flattenToString()));
                 Object result = chain.proceed();
-                if (host.startupLive() && ((ArrayMap<?, ?>) servicesForUser.invoke(owner, 0)).get(instanceName.get(record)) == record) {
+                if (host.startup.control.enabled(app.user())
+                        && ((ArrayMap<?, ?>) servicesForUser.invoke(owner, app.user().id())).get(instanceName.get(record)) == record) {
                     // A delayed or auto-created service can survive Android's ordinary stopService.
                     down.invoke(owner, record, true, chain.getArg(2));
                 }
@@ -135,10 +137,11 @@ final class StartupStopAccess {
                 return chain.proceed();
             });
             hook(group, killPackage, chain -> {
-                if ((Integer) chain.getArg(2) == 0 && Boolean.TRUE.equals(chain.getArg(6))
+                if (Boolean.TRUE.equals(chain.getArg(6))
                         && (Integer) chain.getArg(10) == ApplicationExitInfo.REASON_USER_REQUESTED
                         && (Integer) chain.getArg(11) == SUBREASON_STOP_APP) {
-                    var app = host.startup.control.identity((Integer) chain.getArg(1), (String) chain.getArg(0));
+                    int uid = StartupUserAccess.uid((Integer) chain.getArg(2), (Integer) chain.getArg(1));
+                    var app = host.startup.control.identity(uid, (String) chain.getArg(0));
                     if (app != null) host.startup.stop(new StartupControl.Stop(app, StartupControl.Kind.APP, ""));
                 }
                 return chain.proceed();

@@ -68,6 +68,13 @@ Thanox 的安装与 Binder 存活由 Android 采集。运行时决定临时让�
 
 最近任务适配用具体 `Task` 对象核对增删，后端只把已认证、实际移除的卡片交给 `StartupControl`。整包停止端口消费一次申请，原生 `forceStopPackage` 返回、未调用和结果未知分别处理；PID 死亡与服务清理仍由系统事件核实。结果未知不重新调用。划卡的服务清理由独立组接入，缺少其调度链不会关闭整包停止。
 
+### 自启动的用户归属
+
+- **AD → EVL：** 从 Android 核实用户及资料关系、用户序列号、运行状态、已安装应用、实时配置和变更事件。每次启动、保活或停止取原生解析后的目标用户、完整 UID 和安装身份；调用方用户、当前前台用户和任务所属用户可能不同。用户停止、资料暂停、安装变化或身份失效后，旧回调不能接管新实例。
+- **EVL → CORE：** `StartupControl` 查目标用户的配置、输入法和停止状态，仍调用同一套 `StartupRules`。用户数不参与规则。同包应用在不同用户下独立；未核实的资料、身份或实时配置走原生，已确认接管且无明确设置的应用沿用默认关闭。
+- **CORE → EXL：** 同步入口用原生返回与失败完成；队列派发、划卡和撤销保护在实际落点重验目标用户及安装身份。原生强停只能作用于确认移除的 Task 所属用户，不把 `CURRENT`／`ALL` 传给模块发起的停止。宿主报告实际调用和进程退出，二者分别核实。
+- **配置授权：** 模块进程管理自己的用户；主界面可管理 Android 确认归其所有的应用分身资料。资料配置按用户序列号隔离，旧本用户配置保留原键，不复制给分身。系统宿主确认资料关系和应用资格，Provider 限本进程身份写设置，不接受任意跨用户寻址。其他独立用户在自己的模块中管理；未能提供独立身份的虚拟多开由原生处理。唤醒锁独立限额、窗口租约等其他功能按原有范围工作。
+
 [WindowEngine](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowEngine.java>)仍负责原生协调，不是纯平台无关核心；[FrameworkAccess](<../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/FrameworkAccess.java>)是反射预检／缓存，不是完整可替换平台接口。真正不同的签名或安装时机由功能侧 Access／Targets 解析，相同 Hook 和普通规则不复制，也不按 ROM 名分叉安全条件。
 
 [全量接入合同](<contracts/README.md>)按功能列出现有 EVL／EXL、原生回执与恢复，供适配者选择最小改动范围。原生 ABI 或时序可映射到共用语义时复用规则；发行版自带小窗并改写 Task／Surface 所有权时，需先[确定专用的交接与恢复逻辑](<contracts/window.md#发行版自带小窗>)。

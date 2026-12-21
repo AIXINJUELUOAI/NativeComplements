@@ -60,12 +60,13 @@ final class StartupScheduleAccess {
             PersistableBundle data = jobInfo.getExtras();
             if (data == null || !data.getBoolean("SyncManagerJob")
                     || data.getInt("owningUid", -1) != sourceOwner || !pkg.equals(data.getString("owningPackage"))
-                    || data.getInt("userId", -1) != 0) return null;
+                    || data.getInt("userId", -1) != app.user().id()) return null;
             int reason = data.getInt("reason", 0);
             String route = BackgroundBindAccess.automaticSyncRoute(reason, data.getInt("source", -1),
                     data.getInt("sourcePeriodicId", -1), data.getInt("syncExemptionFlag", 2));
             var origin = route == null ? StartupControl.Origin.ACTIVE_SESSION
-                    : reason >= 10000 && reason != sourceOwner ? StartupControl.Origin.ASSOCIATED_WAKE : StartupControl.Origin.SELF_START;
+                    : Process.isApplicationUid(reason) && reason != sourceOwner
+                        ? StartupControl.Origin.ASSOCIATED_WAKE : StartupControl.Origin.SELF_START;
             return new JobTarget(app, null, null, origin, route == null ? "SYNC" : route);
         }
     }

@@ -32,8 +32,14 @@ final class ThanoxAccess {
         });
     }
 
-    static Probe state(Context context) throws ReflectiveOperationException, RemoteException {
-        boolean installed = installed(context.getPackageManager());
+    static Probe state(Iterable<StartupUserAccess.Entry> directory) throws ReflectiveOperationException, RemoteException {
+        boolean installed = false;
+        for (var user : directory) {
+            if (installed(user.context().getPackageManager(), user.user().id())) {
+                installed = true;
+                break;
+            }
+        }
         Method check = Class.forName("android.os.ServiceManager").getMethod("checkService", String.class);
         // Thanox's T.serviceInstallName() uses TV_INPUT_SERVICE, which can also hold Android's TV service.
         for (String name : SERVICES) {
@@ -46,12 +52,12 @@ final class ThanoxAccess {
         return new Probe(installed, null);
     }
 
-    private static boolean installed(PackageManager pm) {
+    private static boolean installed(PackageManager pm, int user) {
         for (String pkg : PACKAGES) {
             try {
                 var info = pm.getApplicationInfo(pkg, PackageManager.MATCH_DIRECT_BOOT_AWARE
                         | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
-                if (info.uid >= 0 && info.uid < 100000 && (info.flags & ApplicationInfo.FLAG_INSTALLED) != 0) return true;
+                if (StartupUserAccess.userId(info.uid) == user && (info.flags & ApplicationInfo.FLAG_INSTALLED) != 0) return true;
             } catch (PackageManager.NameNotFoundException absent) { /* Try the next package. */ }
         }
         return false;

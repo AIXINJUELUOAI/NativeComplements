@@ -136,16 +136,17 @@ final class BackgroundBindAccess {
         try (var group = module.group()) {
             hook(group, access.bind, chain -> {
                 int uid = Binder.getCallingUid(), pid = Binder.getCallingPid();
+                int user = (Integer) chain.getArg(12);
                 long flags = (Long) chain.getArg(5);
                 Bind request = host.startupLive()
-                    && !(Boolean) chain.getArg(7) && (Integer) chain.getArg(12) == 0
+                    && !(Boolean) chain.getArg(7) && user >= 0
                     && (!explicitCaller || (Integer) chain.getArg(13) == uid && (Integer) chain.getArg(14) == pid)
                     ? new Bind(chain.getThisObject(), chain.getArg(0), chain.getArg(2), uid, pid,
                           (String) chain.getArg(11), chain.getArg(1) == null, flags, false, -1) : null;
                 var companion = uid == Process.SYSTEM_UID && pid == Process.myPid()
-                        && "android".equals(chain.getArg(11)) && (Integer) chain.getArg(12) == 0
+                        && "android".equals(chain.getArg(11)) && user >= 0
                         && chain.getArg(2) instanceof Intent intent && COMPANION_ACTION.equals(intent.getAction())
-                        ? StartupCompanionAccess.bindOrigin(intent.getComponent()) : null;
+                        ? StartupCompanionAccess.bindOrigin(intent.getComponent(), user) : null;
                 Object result = access.inRequest(chain, companion == null ? request : null);
                 if (companion != null && (Integer) result > 0 && chain.getArg(4) instanceof IInterface connection) {
                     StartupCompanionAccess.connectionAccepted(connection.asBinder(), companion);
@@ -159,7 +160,7 @@ final class BackgroundBindAccess {
                         || (bind.uid != Process.SYSTEM_UID && chain.getArg(0) != bind.intent)
                         || !java.util.Objects.equals(chain.getArg(6), bind.pkg)
                         || (Integer) chain.getArg(7) != bind.pid || (Integer) chain.getArg(8) != bind.uid
-                        || user != 0 && !(user == -2 && bind.start && (bind.uid == 0 || bind.uid == 2000))
+                        || user < 0 && !(user == -2 && bind.start && (bind.uid == 0 || bind.uid == 2000))
                         || !(Boolean) chain.getArg(10)
                         || chain.getArg(14) != null) return chain.proceed();
                 bind.lookedUp = true;
@@ -247,7 +248,7 @@ final class BackgroundBindAccess {
             hook(group, dispatch, chain -> {
                 Object op = chain.getArg(0);
                 SyncRequest request = null;
-                if (host.startupLive() && user.getInt(endpoint.get(op)) == 0) {
+                if (host.startupLive() && user.getInt(endpoint.get(op)) == StartupUserAccess.userId(owningUid.getInt(op))) {
                     int why = reason.getInt(op);
                     String route = automaticSyncRoute(why, source.getInt(op), parent.getInt(op), exemption.getInt(op));
                     if (route != null) request = new SyncRequest(route, owningUid.getInt(op),
@@ -266,8 +267,9 @@ final class BackgroundBindAccess {
             });
             hook(group, probe, chain -> {
                 Integer why = probeReason.get();
-                if (why == null || (Integer) chain.getArg(2) != 0) return inSync(chain, null);
                 Object detail = chain.getArg(1);
+                if (why == null || detail == null || (Integer) chain.getArg(2) != StartupUserAccess.userId(adapterUid.getInt(detail)))
+                    return inSync(chain, null);
                 var component = (ComponentName) adapterComponent.get(detail);
                 return inSync(chain, new SyncRequest("SYNC_PROBE", adapterUid.getInt(detail),
                         component.getPackageName(), why >= 0 ? why : Process.SYSTEM_UID));
@@ -291,7 +293,7 @@ final class BackgroundBindAccess {
         if (reason == -2 || reason == -3 || reason == -5 || source == 1) return "SYNC_AUTOMATIC";
         // ContentService gives the stronger promotion to top/bound-top requests. Without the
         // original interaction, keep those and the Settings-triggered native reasons native.
-        return reason >= 10000 && reason < 100000 && exemption < 2 ? "SYNC_AUTOMATIC" : null;
+        return reason >= 0 && Process.isApplicationUid(reason) && exemption < 2 ? "SYNC_AUTOMATIC" : null;
     }
 
     private void installStartService(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
@@ -313,10 +315,10 @@ final class BackgroundBindAccess {
                     && forwarded.creator == uid && forwarded.pkg.equals(pkg);
             int automaticSource = alarm ? source.schedulerUid() : forwardedDelivery ? forwarded.sender : -1;
             boolean shell = caller == null && (uid == 0 || uid == 2000);
-            boolean knownCaller = caller != null && uid >= 10000 && uid < 100000
+            boolean knownCaller = caller != null && Process.isApplicationUid(uid)
                     || shell || uid == Process.SYSTEM_UID && pid == Process.myPid() && "android".equals(pkg);
             Bind request = host.startupLive() && (automaticSource >= 0 || knownCaller)
-                    && (user == 0 || shell && user == -2) && !(Boolean) chain.getArg(10) && chain.getArg(13) == null
+                    && (user >= 0 || shell && user == -2) && !(Boolean) chain.getArg(10) && chain.getArg(13) == null
                      ? new Bind(chain.getThisObject(), caller, chain.getArg(1), uid, pid, pkg, true, 0, true, automaticSource) : null;
             Object result = inRequest(chain, request);
             if (request != null && request.explicitResume != null && result instanceof ComponentName resolved
@@ -340,7 +342,7 @@ final class BackgroundBindAccess {
         hook(module, send, chain -> {
             PendingService previous = pendingService.get(), current = null;
             int sender = Binder.getCallingUid();
-            if (host.startupLive() && host.strictSignalsReady() && sender >= 10000 && sender < 100000
+            if (host.startupLive() && host.strictSignalsReady() && Process.isApplicationUid(sender)
                     && Binder.getCallingPid() > 1 && !host.foreground(sender)) {
                 Object record = chain.getThisObject();
                 int kind = kindField.getInt(key.get(record));
@@ -364,10 +366,11 @@ final class BackgroundBindAccess {
 
     private StartupControl.Mode admit(Bind bind, Object result) throws ReflectiveOperationException {
         Object service = record.get(result);
-        if (service == null || targetUser.getInt(service) != 0) return StartupControl.Mode.NATIVE;
+        if (service == null) return StartupControl.Mode.NATIVE;
         ApplicationInfo target = (ApplicationInfo) targetApp.get(service);
         if (target == null || !host.startupLive() || !host.startupManaged(target)
-                || (Integer) serviceUid.invoke(service) != target.uid) return StartupControl.Mode.NATIVE;
+                || (Integer) serviceUid.invoke(service) != target.uid
+                || targetUser.getInt(service) != StartupUserAccess.userId(target.uid)) return StartupControl.Mode.NATIVE;
         var detail = (ServiceInfo) serviceInfo.get(service);
         String name = (String) targetProcess.get(service);
         Object manager = am.get(bind.services);
@@ -448,7 +451,7 @@ final class BackgroundBindAccess {
     private StartupControl.Origin appOrigin(Bind bind, ApplicationInfo target, Object manager)
             throws ReflectiveOperationException {
         if (bind.caller == null || bind.pid <= 0 || bind.pkg == null
-                || bind.uid < 10000 || bind.uid >= 100000) return StartupControl.Origin.UNKNOWN;
+                || !Process.isApplicationUid(bind.uid)) return StartupControl.Origin.UNKNOWN;
         Object caller = findCaller.invoke(manager, bind.caller);
         if (caller == null || callerUid.getInt(caller) != bind.uid || (Integer) pid.invoke(caller) != bind.pid
                 || (Boolean) isKilled.invoke(caller)) {

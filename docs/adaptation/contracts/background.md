@@ -2,7 +2,7 @@
 
 [完整接入合同](<README.md>) · [自启动行为](<../system-policy-boundary.md#自启动管理>) · [LOS24 原生入口](<../lineageos-24.0.md#启动和后台限制入口>)
 
-从 `system_server` 的 [BackgroundHost.install](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundHost.java>) 装配，适配器不得从 ROM 默认后台开关反推用户在模块中保存的设置。准入、明确停止、划卡、进程／资源保护和唤醒锁分别接入。有权限实际启动或执行工作的主体仍是 Android。
+从 `system_server` 的 [BackgroundHost.install](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundHost.java>) 装配，适配器不得从 ROM 默认后台开关反推用户在模块中保存的设置。准入、明确停止、划卡、进程／资源保护和唤醒锁分别接入。有权限实际启动或执行工作的主体仍是 Android。所有自启动路径使用[实际目标用户](<../architecture.md#自启动的用户归属>)，UID 与用户、应用安装身份核实一致后才接管。
 
 现有停止、最近任务和多组调度／保护目标在 `BackgroundHost.install` 的 API 37 条件内登记。移植到其他 API 需对各组核真实成员和原生失败时序，再接该版本；底层安装门必须与实际接线匹配。
 
@@ -10,12 +10,14 @@
 
 | 链路 | EVL：必须交给 [StartupControl](<../../../background-runtime/src/main/java/dev/local/sunwindowdemo/features/background/StartupControl.java>) 的值 | EXL：接入点和确认 |
 |---|---|---|
-| 宿主、安装与配置 | `configure(Settings, Map<Integer, Identity>, boolean live)`；`Identity(pkg, uid, installed)` 的安装代次来自真实 `firstInstallTime`。主用户第三方单一 UID，过滤系统／更新系统、持久、共享 UID 及模块自身。配置、包变化、首次解锁、Provider 连接和启动阶段来自原生事件。 | [BackgroundStartup](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundStartup.java>)、`BackgroundHost.installPath`、[BackgroundProvider](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundProvider.java>) 发布一致配置。`capability(Path, Capability)` 逐路径写 `UNKNOWN / READY / UNAVAILABLE`；`READY` 仍需实时配置和有效仲裁。自启动不以磁盘缓存接管，无轮询、无退后台延时杀。 |
-| 当前输入法 | [StartupInputMethod](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupInputMethod.java>) 观察主用户实时选择、服务权限和匹配装机身份；`selectInputMethod(Identity)`，取消时传 `null`。 | 按当前输入法动态开启资格，改变后重算原目标和新目标，配置原值不变；明确停止及 Thanox 优先。 |
-| Thanox | [ThanoxAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/ThanoxAccess.java>) 同时确认目标安装与已发布活 Binder；`thanoxEvidence(installed, liveBinder, confirmedExit)`、`serviceRegistryChanged(possibleActivation)`、`arbitration(...)`。订阅服务发布、包变更、Binder 死亡。 | `arbitrationReport()` → 已授权 Provider 保存清除已开项及置灰状态 → `arbitrationSaved(report)` → 必要时 `configurationLoaded(live)`。确认激活才让权并清除，未知先保留原生，解除后只拿实时已确认配置接回；旧保存回执无效。 |
+| 宿主、安装与配置 | `configure(users, identities, knownInventories)`；[StartupUserAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupUserAccess.java>) 核真实用户 ID／序列号、系统确认的资料关系、运行状态、每用户安装清单。`Identity(pkg, uid, installed, user)` 的安装代次来自本用户 `firstInstallTime`。过滤系统／更新系统、持久、共享 UID 及模块自身。 | [BackgroundStartup](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundStartup.java>)、`BackgroundHost.installPath`、[BackgroundProvider](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundProvider.java>) 发布按用户隔离的实时快照。原生增删、启停、解锁、包变更及 Provider 更新触发刷新。`capability(Path, Capability)` 分路径发布；`READY` 仍需目标用户实时配置和有效仲裁。无轮询、无退后台延时杀。 |
+| 当前输入法 | [StartupInputMethod](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupInputMethod.java>) 观察实时选择、服务权限和匹配装机身份；`selectInputMethod(User, Identity)`，取消时传 `null`。 | 按实际服务用户动态开启资格；分身不能因继承父用户的设置字符串得到豁免。改变后重算对应用户，配置原值不变；明确停止及 Thanox 优先。 |
+| Thanox | [ThanoxAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/ThanoxAccess.java>) 核真实安装与设备级已发布活 Binder；`thanoxEvidence(installed, liveBinder, confirmedExit)`、`serviceRegistryChanged(possibleActivation)`、`arbitration(...)`。订阅服务发布、包变更、Binder 死亡。 | `arbitrationReport(owner)` → 各自 Provider 持久化 → `arbitrationSaved(report)` → 必要时 `configurationLoaded(owner, live)`。确认激活才清除已开项，证据未知时保持原生；每个配置所有者分别核清理及读回，旧保存回执无效。 |
 | 启动或唤醒准入 | `launch(Path, Identity, String component, String process, Origin) → Mode`。目标为原生解析后的组件／进程；未知字段按入口留空。独立的 `SELF_START`、`ASSOCIATED_WAKE`、`ACTIVE_SESSION`、`INTERACTION`、`EXISTING_CONNECTION`、`HCE_UNRESOLVED` 与 `UNKNOWN` 按当次真实来源归类。 | [StartupExecution.launch(decision, proceed, refused)](<../../../background-runtime/src/main/java/dev/local/sunwindowdemo/features/background/StartupExecution.java>) 用本入口原生拒绝值；`NATIVE` 原样放行，`ALLOW` 仅允许相应后台限制投影。已有 PID、原生转发、角色和绑定 flags 均不足以判是用户交互。没有已核实停止基线时不授予额外保护。 |
 | 明确停止和重开 `STOP_OBSERVATION` | [StartupStopAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupStopAccess.java>) 捕获真实包／应用／组件／进程停止，`restoreStops(saved, observingStops)`、`recordStop(Stop)`；`Stop` 按 `Kind` 和当前 `Identity` 绑定。确认准确重开才 `resume(Stop)`，用当前有效令牌。 | 保存／恢复已确认停止；不让旧命令解除后一次停止或影响新安装。停止优先于背景许可和进程保活；原生系统自己的停止与权限检查仍执行。 |
 | 最近任务 `RECENTS`、`RECENTS_SERVICES` | [StartupLifecycleAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupLifecycleAccess.java>) 关联实际 HOME／原生最近任务调用与确切 Task 的真实移除。`removal(target, userRemoved)`、`cardDismissed(Identity)`、`visible(Identity)`、`recentsRebuilt()`；单划及清空同包去重。 | `StartupExecution.stopAfterRemoval(control, dismissal, PackageStop)` 执行本用户原生 `forceStopPackage`，区分 `NOT_ISSUED / NATIVE_RETURNED / OUTCOME_UNKNOWN`；原 PID 退出、绑定和服务清理另核，不盲重试。开启项的真划卡只移卡，跳过该事务附带的进程／服务终止；服务清理组独立。按 Home、锁屏、无卡、自动裁剪不是用户划卡。 |
+
+管理器的[分身图标加载](<../../../app/src/full/java/dev/local/sunwindowdemo/features/background/StartupAppCatalog.kt>)以已授权的资料序列号和包名单为输入。选择变化、目标资料的包事件更新目录；加载器用 `LauncherApps` 核对目标用户的安装身份，读取原图并由 `PackageManager.getUserBadgedIcon` 合成系统角标。每份目录独立缓存位图，界面直接显示合成结果或占位。图标读失败不改变应用资格、开关和宿主执行。
 
 ## 全部启动渠道
 
@@ -23,7 +25,7 @@
 
 | `StartupControl.Path` | EVL：核实的原生事实与当前接入 | EXL：原生出口与完成 |
 |---|---|---|
-| `BOOT`、`BOOT_SCHEDULING` | [BackgroundBootAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundBootAccess.java>)：真实主用户 LOCKED_BOOT_COMPLETED／BOOT_COMPLETED、当前 manifest 接收者、Direct Boot、原始队列和此次派发。 | 在 `BroadcastSkipPolicy` 保留原生拒绝；关闭项跳过本接收者，开启项在已核实允许范围内用原广播队列提前可运行时点，不造开机广播。核送达状态和真实接收者。 |
+| `BOOT`、`BOOT_SCHEDULING` | [BackgroundBootAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundBootAccess.java>)：真实用户 LOCKED_BOOT_COMPLETED／BOOT_COMPLETED、同用户 manifest 接收者、Direct Boot、原始队列和此次派发。 | 在 `BroadcastSkipPolicy` 保留原生拒绝；关闭项跳过本接收者，开启项在已核实允许范围内用原广播队列提前可运行时点，不造开机广播。核送达状态和真实接收者。 |
 | `BROADCAST`、`ACTIVITY` | [BackgroundStartAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundStartAccess.java>)：实际站在队首的 manifest／动态接收者、来源及在途 `PendingIntent`；`ActivityStarter` 解析目标、真实 caller、创建方与触发方、是否同次用户操作。 | 广播只跳过当前接收者并保持推进；活动走原生取消与 result。支付、登录、分享、通知、深链和安全窗口的一次真实操作按原入口，不能由一个标志放行后续独立请求。 |
 | `SERVICE_START`、`SERVICE_BIND` | [BackgroundBindAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundBindAccess.java>)：真实 `ServiceLookupResult`、caller／意图转发、创建新执行的事实。通知监听器重新建立连接与已有 Binder 通信分别采样；钱包 HCE 缺碰卡证据与预绑定区分时标 `HCE_UNRESOLVED`。 | 在新启动、onBind、onRebind 或新监听连接前走原生未找到／不成功返回；拒绝一次不拆其他绑定。钱包或通知的独立静默服务仍按开关，HCE 来源无法区别时原绑定继续。 |
 | `SERVICE_RESTART` | [StartupServiceRestartAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupServiceRestartAccess.java>)：确切 ServiceRecord、是否被原生排入自动重启、仍在场的客户端和连接来源；配件自动连接按实际成功的 token 核实。 | 启动前拒绝后台重启，用 `scheduleServiceRestartLocked` 失败或原定 restarter 的 teardown 收口。真实会话与未核来源保原生并受已确认停止约束。 |

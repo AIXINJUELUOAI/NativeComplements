@@ -35,19 +35,23 @@ internal fun appListIconBitmap(context: Context, app: LaunchableApp): Bitmap? {
     val cacheKey = app.iconKey()
     return iconCache.get(cacheKey) ?: runCatching {
         val source = app.icon ?: context.packageManager.getApplicationIcon(app.packageName)
-        val drawable = source.constantState?.newDrawable(context.resources)?.mutate() ?: source
-        Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).also { bitmap ->
-            synchronized(drawable) {
-                val bounds = Rect(drawable.bounds)
-                try {
-                    drawable.setBounds(0, 0, bitmap.width, bitmap.height)
-                    drawable.draw(Canvas(bitmap))
-                } finally {
-                    drawable.bounds = bounds
-                }
-            }
-        }.also { iconCache.put(cacheKey, it) }
+        rasterizeAppIcon(context, source).also { iconCache.put(cacheKey, it) }
     }.getOrNull()
+}
+
+internal fun rasterizeAppIcon(context: Context, source: Drawable): Bitmap {
+    val drawable = source.constantState?.newDrawable(context.resources)?.mutate() ?: source
+    val bitmap = Bitmap.createBitmap(context.resources.displayMetrics, 96, 96, Bitmap.Config.ARGB_8888)
+    synchronized(drawable) {
+        val bounds = Rect(drawable.bounds)
+        try {
+            drawable.setBounds(0, 0, bitmap.width, bitmap.height)
+            drawable.draw(Canvas(bitmap))
+        } finally {
+            drawable.bounds = bounds
+        }
+    }
+    return bitmap
 }
 
 @Composable
@@ -59,12 +63,20 @@ fun AppListIcon(app: LaunchableApp?) {
             value = app?.let { withContext(Dispatchers.IO) { appListIconBitmap(context, it)?.asImageBitmap() } }
         }.value
     }
-    Box(Modifier.size(42.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
+    AppListImage(bitmap, clipIcon = true)
+}
+
+@Composable
+internal fun AppListImage(bitmap: ImageBitmap?, clipIcon: Boolean) {
+    Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
         if (bitmap != null) {
-            Image(bitmap, null, Modifier.matchParentSize())
+            val shape = if (clipIcon) Modifier.clip(CircleShape) else Modifier
+            Image(bitmap, null, Modifier.matchParentSize().then(shape))
         } else {
-            Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center) { Glyph("apps") }
+            Box(
+                Modifier.matchParentSize().clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) { Glyph("apps") }
         }
     }
 }

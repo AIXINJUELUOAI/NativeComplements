@@ -187,7 +187,7 @@ final class BackgroundStartAccess {
                             }
                             return result;
                         }
-                        if (senderUid < 10000 || senderUid >= 100000) return result;
+                        if (!Process.isApplicationUid(senderUid)) return result;
                         if (host.foreground(senderUid) || (Boolean) visible.invoke(process)
                                 || (Integer) procState.invoke(process) <= 2
                                 || (Integer) uidState.invoke(activeUids.get(service), senderUid) <= 2) {
@@ -325,10 +325,10 @@ final class BackgroundStartAccess {
                     int sender = real.getInt(event), creator = calling.getInt(event), callerPid = pid.getInt(event);
                     var alarm = StartupScheduleAccess.alarmSource();
                     Object caller = callerApp.get(event);
-                    if (user.getInt(event) == 0 && caller == null && callerPid == -1
+                    if (user.getInt(event) >= 0 && caller == null && callerPid == -1
                             && sender == Process.SYSTEM_UID && alarm != null && alarm.matches(creator, callerPackage.get(event))) {
                         backgroundRequests.putIfAbsent(event, new Source(alarm.schedulerUid(), true));
-                    } else if (host.strictSignalsReady() && sender >= 10000 && sender < 100000 && !host.foreground(sender)
+                    } else if (host.strictSignalsReady() && Process.isApplicationUid(sender) && !host.foreground(sender)
                             && (Integer) uidState.invoke(am, sender) > 2) {
                         // A native in-package dispatch carries the PendingIntent's real sender
                         // even when it is the creator itself. Its ProcessRecord is deliberately null.
@@ -362,11 +362,12 @@ final class BackgroundStartAccess {
                     String component, processName;
                     boolean registered = filter.isInstance(value);
                     if (registered) {
-                        if (filterUser.getInt(value) != 0) return result;
                         Object process = receiverProcess.get(receiverList.get(value));
                         if (process == null || uid.getInt(process) != filterUid.getInt(value)) return result;
                         targetApp = (ApplicationInfo) appInfo.get(process);
-                        if (!host.startupManaged(targetApp) || !targetApp.packageName.equals(filterPackage.get(value))) return result;
+                        if (!host.startupManaged(targetApp) || targetApp.uid != filterUid.getInt(value)
+                                || StartupUserAccess.userId(targetApp.uid) != filterUser.getInt(value)
+                                || !targetApp.packageName.equals(filterPackage.get(value))) return result;
                         component = null;
                         processName = (String) name.get(process);
                     } else {
@@ -382,6 +383,8 @@ final class BackgroundStartAccess {
                     if (am == null || !Thread.holdsLock(globalLock.get(am))) return result;
                     int senderUid = calling.getInt(active), triggerUid = real.getInt(active);
                     int senderPid = pid.getInt(active), userId = user.getInt(active);
+                    int targetUser = StartupUserAccess.userId(targetApp.uid);
+                    if (userId != targetUser && userId != -1) return result;
                     String senderPackage = (String) callerPackage.get(active);
                     var original = (Intent) intent.get(active);
                     String action = original == null ? null : original.getAction();
@@ -391,11 +394,11 @@ final class BackgroundStartAccess {
                     boolean waking = cold || running != null && uid.getInt(running) == targetApp.uid
                             && (Integer) procState.invoke(running) > 2 && !host.foreground(targetApp.uid);
                     Source source = backgroundRequests.get(active);
-                    if (waking && userId == 0 && source != null) {
+                    if (waking && source != null) {
                         decision = broadcastDecision(host, source.uid, targetApp, component, processName);
                     } else if (waking && !registered && senderUid == triggerUid && senderUid == Process.SYSTEM_UID
                             && senderPid == Process.myPid() && (senderPackage == null || "android".equals(senderPackage))
-                            && (userId == 0 || userId == -1) && systemBackgroundBroadcast(action)) {
+                            && systemBackgroundBroadcast(action)) {
                         decision = broadcastDecision(host, targetApp.uid, targetApp, component, processName);
                     }
                     String route = source != null && source.alarm ? "ALARM" : broadcastRoute(action);

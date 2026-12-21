@@ -112,7 +112,7 @@ public class BackgroundHostLifecycleTest {
     private void startup(boolean live, StartupControl.Mode mode) {
         var target = new StartupControl.Identity("example.other", OTHER, 42);
         var source = new StartupControl.Identity("example.app", UID, 43);
-        host.startup.configure(new StartupControl.Settings(true,
+        host.startup.control.configure(new StartupControl.Settings(true,
                  mode == StartupControl.Mode.ALLOW ? Set.of(target.pkg()) : Set.of()), Map.of(OTHER, target, UID, source), live);
         host.startup.control.arbitration(StartupControl.Arbitration.AVAILABLE);
     }
@@ -217,29 +217,28 @@ public class BackgroundHostLifecycleTest {
         String secondId = inputMethod(context, second, Manifest.permission.BIND_INPUT_METHOD);
         var identities = Map.of(UID, first, OTHER, second);
         var saved = new StartupControl.Settings(true, Set.of());
-        field(host.startup, "context", context);
         var control = host.startup.control;
         control.restoreStops(Set.of(), true);
         control.arbitration(StartupControl.Arbitration.AVAILABLE);
 
         Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, firstId);
-        host.startup.readInputMethod(identities);
-        host.startup.configure(saved, identities, false);
+        host.startup.readInputMethod(first.user(), context, identities);
+        control.configure(saved, identities, false);
         assertEquals(StartupControl.Mode.NATIVE, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
-        host.startup.configure(saved, identities, true);
+        control.configure(saved, identities, true);
         assertEquals(StartupControl.Mode.ALLOW, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
         assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
         assertTrue(control.recordStop(new StartupControl.Stop(first, StartupControl.Kind.PACKAGE, "")));
         assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
 
         Settings.Secure.putString(context.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD, secondId);
-        host.startup.readInputMethod(identities);
+        host.startup.readInputMethod(first.user(), context, identities);
         assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, first, null, null, StartupControl.Origin.SELF_START));
         assertEquals(StartupControl.Mode.ALLOW, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
         assertTrue(saved.allowed().isEmpty());
 
         inputMethod(context, second, null);
-        host.startup.readInputMethod(identities);
+        host.startup.readInputMethod(first.user(), context, identities);
         assertEquals(StartupControl.Mode.DENY, control.launch(Path.BOOT, second, null, null, StartupControl.Origin.SELF_START));
     }
 
@@ -259,11 +258,11 @@ public class BackgroundHostLifecycleTest {
 
     @Test public void bootGateDoesNotConfuseTargetedReplayOrOtherCallersWithOriginalBoot() {
         Intent boot = new Intent(Intent.ACTION_BOOT_COMPLETED);
-        assertTrue(BackgroundBootAccess.isOwnerBoot(boot, 0, 1000, 200, 200, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 10, 1000, 200, 200, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, 1000, 201, 200, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot, 0, UID, 200, 200, null, null));
-        assertFalse(BackgroundBootAccess.isOwnerBoot(boot.setPackage("example.app"), 0, 1000, 200, 200, null, null));
+        assertTrue(BackgroundBootAccess.isUserBoot(boot, 0, 1000, 200, 200, null, null));
+        assertTrue(BackgroundBootAccess.isUserBoot(boot, 10, 1000, 200, 200, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, 1000, 201, 200, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot, 0, UID, 200, 200, null, null));
+        assertFalse(BackgroundBootAccess.isUserBoot(boot.setPackage("example.app"), 0, 1000, 200, 200, null, null));
     }
 
     @Test public void hiddenWindowNeedsKnownWorkSignalsAndAnIdleOwner() throws Exception {

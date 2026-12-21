@@ -15,7 +15,7 @@ import static dev.local.sunwindowdemo.features.background.BackgroundHost.*;
 /** Gate the authenticator selected by Android for a real AccountManager session. */
 final class StartupAccountAccess {
     private record Caller(int uid, boolean visible, String route) {}
-    private record Session(Object cache, String type, boolean expectsUi, Caller caller) {}
+    private record Session(Object cache, int user, String type, boolean expectsUi, Caller caller) {}
 
     private StartupAccountAccess() {}
 
@@ -91,8 +91,9 @@ final class StartupAccountAccess {
                 Object self = chain.getThisObject();
                 var previous = binding.get();
                 Object actualCache = cacheField.get(owner.get(self));
-                if (host.startupLive() && cache.isInstance(actualCache) && user.getInt(sessionAccounts.get(self)) == 0) {
-                    binding.set(new Session(actualCache, (String) chain.getArg(0), expectsUi.getBoolean(self), calling.get()));
+                int targetUser = user.getInt(sessionAccounts.get(self));
+                if (host.startup.control.enabled(host.startup.user(targetUser)) && cache.isInstance(actualCache)) {
+                    binding.set(new Session(actualCache, targetUser, (String) chain.getArg(0), expectsUi.getBoolean(self), calling.get()));
                 } else {
                     binding.remove();
                 }
@@ -103,13 +104,14 @@ final class StartupAccountAccess {
                 Object result = chain.proceed();
                 var current = binding.get();
                 if (result == null || current == null || current.cache != chain.getThisObject()
-                        || (Integer) chain.getArg(1) != 0 || !(chain.getArg(0) instanceof AuthenticatorDescription description)
+                        || (Integer) chain.getArg(1) != current.user || !(chain.getArg(0) instanceof AuthenticatorDescription description)
                         || !current.type.equals(description.type)) return result;
                 var selected = (ComponentName) component.get(result);
                 var details = (ComponentInfo) info.get(result);
                 if (selected == null || details == null || !selected.getPackageName().equals(details.packageName)
                         || !selected.getClassName().equals(details.name) || !host.startupManaged(details.applicationInfo)
-                        || uid.getInt(result) != details.applicationInfo.uid) return result;
+                        || uid.getInt(result) != details.applicationInfo.uid
+                        || StartupUserAccess.userId(details.applicationInfo.uid) != current.user) return result;
                 var caller = current.caller;
                 int source = caller == null ? -1 : caller.uid;
                 boolean interactive = caller != null && interaction(caller.visible, current.expectsUi, source, uid.getInt(result));
