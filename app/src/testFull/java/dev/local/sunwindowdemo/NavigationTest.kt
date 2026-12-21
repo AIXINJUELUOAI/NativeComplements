@@ -84,6 +84,19 @@ class NavigationTest {
         compose.onNodeWithTag("page-title-类原生补全计划").assertIsDisplayed()
     }
 
+    @Test fun multiAppOpensFromHomeInTheSharedSettingsPage() {
+        val (homeScenario, home) = launch(intent())
+        compose.onNodeWithText("应用多开").performScrollTo().performClick()
+        val request = nextPage(home, Page.MultiApp)
+        homeScenario.moveToState(Lifecycle.State.CREATED)
+        val (_, page) = launch(request)
+        compose.onNodeWithTag("page-title-应用多开").assertIsDisplayed()
+        compose.onNodeWithText("分身角标").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索应用").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle { assertTrue(page.isFinishing) }
+    }
+
     @Test fun targetExclusionsOpenInSharedPickerAndReturnToPrevention() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         dev.local.sunwindowdemo.Config(context).prefs.edit().remove("windowExcludedPackages").commit()

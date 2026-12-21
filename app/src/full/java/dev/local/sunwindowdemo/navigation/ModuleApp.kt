@@ -49,6 +49,7 @@ import dev.local.sunwindowdemo.features.iconlayers.IconLayerScreen
 import dev.local.sunwindowdemo.features.iconlayers.IconBatchDialog
 import dev.local.sunwindowdemo.features.motion.MotionScreen
 import dev.local.sunwindowdemo.features.motion.MotionStore
+import dev.local.sunwindowdemo.features.multiapp.MultiAppScreen
 import dev.local.sunwindowdemo.features.suggestions.SuggestionScreen
 import dev.local.sunwindowdemo.features.suggestions.SuggestionAppsScreen
 import dev.local.sunwindowdemo.features.shade.ShadeScreen
@@ -85,7 +86,7 @@ fun ModuleApp(
     var searching by rememberSaveable(page) { mutableStateOf(false) }
     var appsTab by rememberSaveable { mutableStateOf(true) }
     val searchable = windowExclusions || when (page) {
-        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.BackgroundWakeLocks -> true
+        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.BackgroundWakeLocks, Page.MultiApp -> true
         Page.GameQuick -> appsTab
         else -> false
     }
@@ -178,6 +179,7 @@ fun ModuleApp(
             Page.IconApp -> IconAppScreen(iconApp, bottomInset)
             Page.Blocked -> AppPickerScreen(controller, bottomInset = bottomInset)
             Page.Startup -> if (startup != null) StartupScreen(controller.apps, controller.catalogLoaded, bottomInset, startup)
+            Page.MultiApp -> MultiAppScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.BackgroundWakeLocks -> BackgroundWakeLockScreen(controller.apps, controller.catalogLoaded, bottomInset)
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp + bottomInset)) {
                 when (page) {
@@ -190,6 +192,7 @@ fun ModuleApp(
                         onShade = { navigate(Page.Shade) },
                         onSystemControls = { navigate(Page.SystemControls) },
                         onStartup = { navigate(Page.Startup) },
+                        onMultiApp = { navigate(Page.MultiApp) },
                     )
 
                     Page.Harassment -> {

@@ -17,6 +17,7 @@
 | 小窗 | 共用 FrameworkAccess、任务准入和恢复；参数布局按宿主真实方法解析，不复制引擎 |
 | 返回／通知／截图 | 保留原生角落准入、通知正文原 PendingIntent、派发前回退与派发后不重发；字段／getter 仅局部解析，不恢复长侧滑 |
 | 桌面与图标 | getter、缓存参数及协变返回值局部解析，空白双击仍核真实桌面状态；不自动写 Minimal／ThemePreference |
+| [应用多开](<contracts/background.md#应用多开>) | 使用原生 `CLONE` 和每用户包状态；Launcher3 个人抽屉与角标按实际用户接入。官方 astonc 基线的整机／同父配额为 3／1；通过启动预检后调整为 15／15。创建容量、运行并发和分身启停后的共享媒体访问分别核验。 |
 | 锁屏与弹幕 | 锁屏按实际交互处理器核验当前和即将进入的状态，保留指纹、认证和内容命中保护；弹幕仅替换已识别的原生横幅决策，保留全屏意图 |
 | 导航 | 保既有 SystemUI／Taskbar owner、显示器及原生手势边界，不恢复旧逐应用模板 |
 | 横屏双栏 | 保 Pixel 字段／emit；LOS getter 在真实 repository 的 Resources 身份及精确求值调用栈内逐次投影，配置刷新 callback 为必要条件；不把 suspend collect 当异步作用域，不写 Flow 或强开 Scene／Dual |

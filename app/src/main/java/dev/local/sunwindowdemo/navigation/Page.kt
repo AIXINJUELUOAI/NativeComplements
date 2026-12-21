@@ -11,4 +11,5 @@ enum class Page(val title: String) {
     Startup("应用自启动管理"),
     GameHandle("小白条位置"),
     SystemControls("状态栏与控制中心"),
+    MultiApp("应用多开"),
 }

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherApps
 import android.graphics.Bitmap
-import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
@@ -23,7 +22,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.core.ui.appListIconBitmap
-import dev.local.sunwindowdemo.core.ui.rasterizeAppIcon
+import dev.local.sunwindowdemo.core.ui.rasterizeBadgedAppIcon
 import java.text.Collator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -43,11 +42,7 @@ internal class StartupProfileCatalog private constructor(
         val info = installed[pkg] ?: return null
         if (!BackgroundStore.profileAccessible(context, profile.id(), profile.serial())) return null
         return icons.get(pkg) ?: runCatching {
-            val pm = context.packageManager
-            // The framework can badge a mutable BitmapDrawable in place. Give it our own copy.
-            val bitmap = rasterizeAppIcon(context, info.loadUnbadgedIcon(pm))
-            val badged = pm.getUserBadgedIcon(BitmapDrawable(context.resources, bitmap), StartupUserAccess.handle(profile.id()))
-            if (badged is BitmapDrawable && badged.bitmap === bitmap) bitmap else rasterizeAppIcon(context, badged)
+            rasterizeBadgedAppIcon(context, info.loadUnbadgedIcon(context.packageManager), StartupUserAccess.handle(profile.id()))
         }.getOrNull()?.takeIf {
             BackgroundStore.profileAccessible(context, profile.id(), profile.serial())
         }?.also { icons.put(pkg, it) }

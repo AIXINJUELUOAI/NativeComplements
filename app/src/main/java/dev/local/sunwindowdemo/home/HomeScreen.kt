@@ -25,6 +25,7 @@ fun HomeScreen(
     onShade: () -> Unit = {},
     onSystemControls: () -> Unit = {},
     onStartup: (() -> Unit)? = null,
+    onMultiApp: (() -> Unit)? = null,
 ) {
     AdaptationNotice(onAbout)
     Text("版本 ${BuildConfig.VERSION_NAME}", Modifier.padding(start = 16.dp, bottom = 20.dp),
@@ -32,6 +33,7 @@ fun HomeScreen(
     SettingsGroup {
         FeatureRow("小窗", "window", onWindow)
         onStartup?.let { FeatureRow(Page.Startup.title, "apps", it) }
+        onMultiApp?.let { FeatureRow(Page.MultiApp.title, "apps", it) }
         FeatureRow("游戏模式", "game", onGameMode)
         FeatureRow("快捷建议", "spark", onSuggestions)
         FeatureRow("图标适配", "apps", onIcons)

@@ -48,3 +48,18 @@
 | 部分唤醒锁（独立于 Path 与自启动开关） | [BackgroundWakeLockAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/BackgroundWakeLockAccess.java>) 取得真实 PowerManagerService 锁实例和 UID、acquire/release、前台、播放、定位、通话、窗口租约及额度。`BackgroundWakeBudget.holding/exhausted/deadline` 共用每应用已核实部分锁占用。 | 在原 Power 锁内按实例沿原生停用／恢复，预算和抵扣按事件推进、必要截止点重算；锁释放、期限、保护或功能退出时恢复。开启项不受模块后台额度限制。 |
 
 **验收要点：** 关开两组用真实开机／通知访问／认证／配件／Provider／Job／闹钟核实际派发；同一已有 PID 的新静默请求也检查。前台交互要能完成；核真划卡的整包退出与开启项的同 PID、同连接保活，再核明确停止、当前输入法与 Thanox 接回。记录 `BackgroundLaunchLog` 决策与实际 `am_proc_start`、连接及退出分开。任选一个制约出口成功不能代表整个后台用量链都已适配。
+
+## 应用多开
+
+| 部位 | 事实、动作与结果 |
+|---|---|
+| [MultiAppQuotaAccess](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppQuotaAccess.java>) | API 37 的 `system_server` 启动阶段，在 `UserTypeFactory.customizeBuilders` 完成 ROM 配置后、用户类型发布前，仅把已启用且两项配额均为正数的 `CLONE` 整机／同父配额提升至至少 15 份。配额设置归 Android 适配，逻辑层只消费原生余量。预检、去优化或应用失败沿用原生，停用模块后下次启动恢复原生创建配额。 |
+| [MultiAppPlatform](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppPlatform.java>) → [MultiAppControl](<../../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/multiapp/MultiAppControl.java>) | 读取 Android 确认的父用户、`CLONE` 资料、序列号、当前配额、每用户安装身份和就绪状态。共用规则选择可复用资料及编号；序号不参与权限、启动或停止判定。 |
+| [MultiAppHost](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppHost.java>) | AM 第 600 阶段后独立连接。管理命令核签名权限、实际发送 UID 和本用户管理器；桌面接口只向实际系统 HOME 提供只读快照。特权写操作在 worker 串行执行，带原版与资料快照核对、原生创建／启动／`installExistingPackageAsUser` 及安装读回。管理页按指定用户发起卸载；成功回执和系统卸载事件共用同一确认出口。一次消费该安装的归属记录；超时只读回，不重发命令，也不丢弃稍后核对系统事件所需的身份。 |
+| [MultiAppPackageMonitor](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppPackageMonitor.java>) | 在系统宿主注册包管理器私有回调，接受用户发起、已清除数据的单用户永久卸载。核对事件用户、完整 UID 和资料序列号。原应用仍在父用户、命中已管理安装且目标确已卸载，才向共用清理出口交付事件；更新、归档、隐藏、保留数据及父应用联动去除不触发清理。 |
+| [MultiAppProfileCleanup](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppProfileCleanup.java>) | 仅清理模块创建的目标资料。普通 `removeUser` 保留权限与生命周期；在原生标记删除前，按父用户与资料的实际 ID、序列号、类型及资料关系核对，并在原生锁内读包状态。只忽略可核实的系统预装；额外安装、归档、保留数据或已发现的安装会话阻止清理。原生接入或状态无法核实时保留资料。 |
+| 管理器与 [MultiAppLauncher](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppLauncher.java>) | 用 `LauncherApps` 打开明确用户的真实组件。Launcher3 个人抽屉只额外纳入已核实的受管分身；数字只替换该条目的原生分身角标层，变更按包及实际用户更新模型。未知宿主与其他用户的原生筛选、主题及角标保留。 |
+
+事件、执行和管理器共用多开的 `Status` 与 `ProfileCleanup`。应用卸载的完成、拒绝、失败和未知按回执与读回收口；资料清理区分保留、原生接受、拒绝、不可用及未知。原生接受只表示开始移除，资料消失以系统快照或原生事件确认。
+
+多开与自启动各自接入。父用户资格、存储及权限继续由 Android 检查。包管理器共用 APK 代码与版本，每个用户独立拥有安装、UID、私有数据及运行权限。原生 `CLONE` 的媒体访问与文档选择继续走 Android 的授权、共享挂载及资料生命周期。

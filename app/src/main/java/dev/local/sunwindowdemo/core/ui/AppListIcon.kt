@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.UserHandle
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -52,6 +54,13 @@ internal fun rasterizeAppIcon(context: Context, source: Drawable): Bitmap {
         }
     }
     return bitmap
+}
+
+internal fun rasterizeBadgedAppIcon(context: Context, source: Drawable, user: UserHandle): Bitmap {
+    // Android can badge a mutable BitmapDrawable in place; only give it an owned copy.
+    val bitmap = rasterizeAppIcon(context, source)
+    val badged = context.packageManager.getUserBadgedIcon(BitmapDrawable(context.resources, bitmap), user)
+    return if (badged is BitmapDrawable && badged.bitmap === bitmap) bitmap else rasterizeAppIcon(context, badged)
 }
 
 @Composable

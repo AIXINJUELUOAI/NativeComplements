@@ -37,6 +37,8 @@ public final class ProductFeatures {
         isolated("MotionAccess",note,()->dev.local.sunwindowdemo.features.motion.MotionAccess.install(module,loader,note));
         isolated("BackgroundHost",note,()->dev.local.sunwindowdemo.features.background.BackgroundHost.install(module,loader,note,
                 new dev.local.sunwindowdemo.features.background.StartupControl()));
+        isolated("MultiAppQuota", note, () -> dev.local.sunwindowdemo.features.multiapp.MultiAppQuotaAccess.install(module, loader, note));
+        isolated("MultiAppHost", note, () -> dev.local.sunwindowdemo.features.multiapp.MultiAppHost.install(module, loader, note));
         isolated("FloatingCallRefresh",note,()->dev.local.sunwindowdemo.features.callrefresh.FloatingCallRefresh.install(module,loader,note));
         isolated("AppVolumeHost",note,()->AppVolumeHost.install(module,loader,note,
             ()->WindowAudioGain.install(module,loader,note)));
@@ -80,6 +82,7 @@ public final class ProductFeatures {
         isolated("RotationSuggestion",note,()->RotationSuggestion.connect(app,()->SystemUiHost.live));
     }
     static void installLauncher(Hooks module,ClassLoader loader,Consumer<String> note){
+        isolated("MultiAppLauncher", note, () -> dev.local.sunwindowdemo.features.multiapp.MultiAppLauncher.install(module, loader, note));
         isolated("LauncherMinusOne",note,()->dev.local.sunwindowdemo.features.minusone.LauncherMinusOne.install(module,loader,note));
         isolated("LauncherRotationSuggestion",note,()->LauncherRotationSuggestion.install(module,loader,note));
         isolated("DesktopDoubleTap",note,()->DesktopDoubleTap.install(module,loader,note));
@@ -89,6 +92,7 @@ public final class ProductFeatures {
             (gesture,started,home)->dev.local.sunwindowdemo.features.navbar.NavbarTaskbarHost.onNativeSwipe(gesture,started,home)));
     }
     static void connectLauncher(Context context){
+        isolated("MULTIAPP_LAUNCHER", ProductFeatures::warning, () -> dev.local.sunwindowdemo.features.multiapp.MultiAppLauncher.connect(context));
         isolated("LauncherRotationSuggestion",ProductFeatures::warning,()->LauncherRotationSuggestion.connect(context));
         isolated("DesktopDoubleTap",ProductFeatures::warning,()->DesktopDoubleTap.connect(context));
     }
