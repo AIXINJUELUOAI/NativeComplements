@@ -94,6 +94,16 @@ REQUIRED = {
         "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"},
     (PREFIX + "features/minusone/LauncherMinusOne;", "connect"): {
         "com.android.launcher3.qsb.OSEManager", "reloadOse", "recreateOverlay"},
+    (PREFIX + "features/gamemode/GameGestureServerGuard;", "install"): {
+        "com.android.server.wm.DisplayPolicy", "requestTransientBars", "systemReady",
+        "isAwake", "isKeyguardShowing", "mContext", "mDisplayContent",
+        "mTopGestureHost", "mBottomGestureHost", "mLeftGestureHost", "mRightGestureHost",
+        "com.android.server.wm.DisplayContent", "getDisplayId", "mCurrentFocus", "getImeWindow",
+        "com.android.server.wm.WindowState", "isVisible", "getTask", "getOwningUid", "mAttrs",
+        "com.android.server.wm.Task", "getWindowingMode"},
+    (PREFIX + "features/gamemode/GameShadeGestureGuard;", "install"): {
+        "com.android.systemui.shade.NotificationPanelViewController",
+        "handleExternalInterceptTouch", "handleExternalTouch", "isFullyCollapsed", "mBarState"},
 }
 
 # Verify the delivered APK includes the restored runtime and the integrated navigation host.

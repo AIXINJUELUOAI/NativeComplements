@@ -17,6 +17,11 @@ class GameModeStoreTest {
 
     @Test fun cornerOptInAndClampedSizeAreIndependentOfPanel() {
         assertFalse(GameModeStore.read(context).getBoolean("corner_rejection"))
+        assertFalse(GameModeStore.read(context).getBoolean("gesture_guard"))
+        GameModeStore.gestureGuard(context, true)
+        assertTrue(GameModeStore.read(context).getBoolean("gesture_guard"))
+        GameModeStore.gestureGuard(context, false)
+        assertFalse(GameModeStore.read(context).getBoolean("gesture_guard"))
         assertFalse(GameModeStore.read(context).getBoolean("corner_show_regions"))
         GameModeStore.showCornerRegions(context, true)
         assertTrue(GameModeStore.read(context).getBoolean("corner_show_regions"))

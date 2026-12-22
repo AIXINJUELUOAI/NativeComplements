@@ -100,4 +100,18 @@ class ExplanatoryCopyTest {
         compose.onNodeWithText("暂无拦截记录").assertIsDisplayed()
         compose.onNodeWithText("仅记录已同步确认关联短信", substring = true).assertDoesNotExist()
     }
+
+    @Test fun gameGestureGuardToggleHasNoExplanatoryCopy() {
+        val context = compose.activity
+        dev.local.sunwindowdemo.features.gamemode.GameModeStore.prefs(context).edit().clear().commit()
+        compose.setContent {
+            ComplementsTheme(dynamic = false) {
+                dev.local.sunwindowdemo.features.gamemode.GameModeScreen(emptyList(), true)
+            }
+        }
+        compose.onNodeWithText("手势防误触").performScrollTo().assertIsDisplayed()
+        listOf("连滑", "3 次", "三次", "误触屏蔽", "时间窗口", "音游").forEach {
+            compose.onNodeWithText(it, substring = true).assertDoesNotExist()
+        }
+    }
 }

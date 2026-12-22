@@ -187,7 +187,7 @@ public class SettingsBackupTest {
         String locks="{\"example.one\":{\"delay\":30,\"budget\":15,\"period\":60},\"example.two\":false}";
         prefs("background_management").edit().putString("rules",rules).putString("background_wake_locks",locks).commit();
         prefs("motion_access").edit().putInt("default_mode",1).putString("rules","{\"example.one\":2}").commit();
-        prefs("game_mode").edit().putInt("corner_radius_percent",10).putString("quick","mute,dnd")
+        prefs("game_mode").edit().putInt("corner_radius_percent",10).putBoolean("gesture_guard",true).putString("quick","mute,dnd")
                 .putString("quick_apps","example.two,example.one").putFloat("handle_position_portrait",.75f).commit();
         prefs("barrage").edit().putBoolean("migrated",true).putBoolean("enabled",true).putInt("lines",5).commit();
         prefs("landscape_shade").edit().putInt("notification_icon_scale",110).putBoolean("cover_monet",true)
@@ -214,6 +214,7 @@ public class SettingsBackupTest {
         assertEquals(locks,prefs("background_management").getString("background_wake_locks",""));
         assertEquals("{\"example.one\":2}",prefs("motion_access").getString("rules",""));
         assertEquals(10f,prefs("game_mode").getFloat("corner_radius_percent",0),0);
+        assertTrue(prefs("game_mode").getBoolean("gesture_guard",false));
         assertEquals("mute,dnd",prefs("game_mode").getString("quick",""));
         assertEquals("example.two,example.one",prefs("game_mode").getString("quick_apps",""));
         assertFalse(prefs("game_mode").contains("handle_position_landscape"));

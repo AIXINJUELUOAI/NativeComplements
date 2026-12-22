@@ -258,6 +258,9 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     int gameHandleInput(MotionEvent event,Runnable claim){
         return extras==null?GameHandleSwipe.PASS:extras.gameHandleInput(event,claim);
     }
+    boolean gameBackGestureBlocked(MotionEvent event,int leftEdgePx,int rightEdgePx,boolean handleObserved){
+        return extras!=null&&extras.gameBackGestureBlocked(event,leftEdgePx,rightEdgePx,handleObserved);
+    }
     private volatile boolean backendReady;
     private volatile String backendState="";
     // ponytail: one SystemUI process, bounded strings only across product ClassLoaders; never a control channel.

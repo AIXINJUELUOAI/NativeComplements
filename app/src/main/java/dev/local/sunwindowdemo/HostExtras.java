@@ -16,6 +16,7 @@ interface HostExtras extends AutoCloseable {
     void publishRotationSettings();
     boolean blocksEdgeTouch(float x, float y);
     default int gameHandleInput(MotionEvent event,Runnable claim){return GameHandleSwipe.PASS;}
+    default boolean gameBackGestureBlocked(MotionEvent event,int leftEdgePx,int rightEdgePx,boolean handleObserved){return false;}
     void environment(String foreground, boolean fullscreen, boolean systemFocus, String overlayTitle, boolean keyboard,
                      boolean screenshotVisible, boolean panelShown, boolean openWaitShown, int imeTop, String actualForeground);
     void edgeEnvironment(boolean systemOverlay, boolean keyboard);
