@@ -184,7 +184,7 @@ final class BackgroundBindAccess {
 
     private void installServiceStopDiagnostics(Hooks module, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> service = target(loader, "am.ServiceRecord");
-        Method stop = method(bind.getDeclaringClass(), "bringDownServiceLocked", void.class, service, boolean.class, int.class);
+        Method stop = ServiceTeardownAccess.resolve(bind.getDeclaringClass(), "bringDownServiceLocked", service);
         Method bound = method(service, "hasAutoCreateConnections", boolean.class);
         AtomicInteger samples = new AtomicInteger(32);
         hook(module, stop, chain -> {
@@ -194,7 +194,7 @@ final class BackgroundBindAccess {
                 Object app = serviceHost.invoke(record);
                 if (host.startupLive() && host.startupManaged(target) && app != null
                         && (Boolean) bound.invoke(record) && BackgroundBootAccess.takeBootSample(samples)) {
-                    int owner = target.uid, process = (Integer) pid.invoke(app), caller = Binder.getCallingUid();
+                    int owner = target.uid, process = (Integer) pid.invoke(app), caller = ServiceTeardownAccess.callingUid(chain);
                     boolean force = (Boolean) chain.getArg(1);
                     int reason = (Integer) chain.getArg(2);
                     String route = serviceStopRoute(Thread.currentThread().getStackTrace());

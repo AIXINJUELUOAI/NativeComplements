@@ -34,7 +34,8 @@ final class WindowLauncherLaunch {
         for(String name:new String[]{"getLaunchWindowingMode","getLaunchActivityType","getLaunchTaskId","getLaunchDisplayId",
                 "getCallerDisplayId","getLaunchTaskDisplayAreaFeatureId"})instance(a.method(optionsType,name),int.class);
         for(String name:new String[]{"getAvoidMoveToFront","getTaskOverlay","getLaunchTaskBehind","getTransientLaunch",
-                "getLaunchNextToBubble","getTaskAlwaysOnTop"})instance(a.method(optionsType,name),boolean.class);
+                "getTaskAlwaysOnTop"})instance(a.method(optionsType,name),boolean.class);
+        WindowBubbleAccess.preflightOptions(optionsType);
         instance(a.method(optionsType,"getLaunchRootTask"),token);
         instance(a.method(optionsType,"getLaunchTaskDisplayArea"),token);
         instance(a.method(optionsType,"getLaunchTaskFragmentToken"),android.os.IBinder.class);
@@ -138,7 +139,8 @@ final class WindowLauncherLaunch {
         }
         if(a.integer(options,"getLaunchTaskDisplayAreaFeatureId")!=-1)return false;
         for(String name:new String[]{"getAvoidMoveToFront","getTaskOverlay","getLaunchTaskBehind","getTransientLaunch",
-                "getLaunchNextToBubble","getTaskAlwaysOnTop"})if(a.bool(options,name))return false;
+                "getTaskAlwaysOnTop"})if(a.bool(options,name))return false;
+        if(WindowBubbleAccess.requested(options))return false;
         for(String name:new String[]{"getLaunchRootTask","getLaunchTaskFragmentToken","getLaunchTaskDisplayArea"})
             if(a.call(options,name)!=null)return false;
         return true;

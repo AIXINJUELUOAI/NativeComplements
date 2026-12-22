@@ -28,6 +28,8 @@
 | 恢复、宿主失联与旧状态 | `WindowEngine` 读取当前 Task／安装身份、绑定对象、任务 ready、原始快照和 journal → [WindowRecoveryPolicy.eligibility](<../../../window-runtime/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowRecoveryPolicy.java>)。识别用户关闭、接管失败、宿主死亡和重启恢复。 | `restoreTask` 按真实对象恢复 mode、bounds、AOT、配置、crop／圆角及焦点，释放自有层。用户关闭保持原退后台语义；派发后失败只恢复相应原任务，已完成才清 journal，未知继续等待。保留旧包的隔离与迁回，不挪用其他 owner 的恢复记录。 |
 | 联系人条和菜单工具 | [ContactNotifications](<../../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/ContactNotifications.java>) 接原生通知 pipeline／真实会话 Shortcut，`ContactSwitchBar.notification/update` 核当前普通小窗与会话；[WindowTools](<../../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowTools.java>) 接原生截图／录屏，`SystemUiHost.quickAction` 接用户选择的菜单操作。 | 原生会话仍有效才打开，联系人 Surface 入队／拒收均有释放；仅放行[已登记的快捷功能](<../../../app/src/main/java/dev/local/sunwindowdemo/adapters/systemui/QuickActionCatalog.java>)，保留系统 UI、权限、电源和音量原生语义。截图优先、结束后复位，资料只留现有私有缓存。 |
 
+普通桌面启动和保留原生全屏的入口都由 [WindowBubbleAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/floatingwindow/legacy/WindowBubbleAccess.java>) 识别气泡任务。旧宿主核原生邻接标志；已移除邻接字段的 QPR2 路径核原生气泡来源和 TaskView organizer 标志。相关成员不能完整核实时保留原生启动。
+
 ### 启动回执
 
 [WindowCommands.observe](<../../../window-runtime/src/main/java/dev/local/sunwindowdemo/window/runtime/WindowCommands.java>) 接 `Send.dispatch(Reply)` 与 `Timeout.after(long, Runnable)`；`Reply.complete(handled, superseded, dispatched, taskId)` 属本次原请求。`SUBMITTED` 只证明已提交；`HANDLED` 可含原生展示与复用，首帧及可交互另核；`REJECTED` 才允许原路径重发；`UNAVAILABLE` 表示入口不可用。`FAILED_AFTER_DISPATCH`、`SUPERSEDED` 或 `TIMED_OUT` 均不能推出可重发。通知分别通过 `Scope.open` 持有回执，建议 `LatestOperation` 只保留当前请求。

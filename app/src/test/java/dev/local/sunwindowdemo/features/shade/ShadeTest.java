@@ -55,6 +55,15 @@ public class ShadeTest {
 
     static final class LegacyRepository { Object legacyUseSplitShade; }
     static final class HydratedRepository { Object legacyUseSplitShade$delegate; }
+    static final class ResourceRepository { private void updateFromResources() {} }
+    static final class WrongResourceRepository { static void updateFromResources() {} }
+
+    @Test public void hydratedQpr2UsesItsNativeResourceEvaluation() throws Exception {
+        assertEquals(ResourceRepository.class, ComposeShadeLayout.resourceUpdate(ResourceRepository.class).getDeclaringClass());
+        assertThrows(NoSuchMethodException.class, () -> ComposeShadeLayout.resourceUpdate(HydratedRepository.class));
+        assertThrows(IllegalStateException.class, () -> ComposeShadeLayout.resourceUpdate(WrongResourceRepository.class));
+    }
+
     @Test public void composeAbiReadsFieldShapeWithoutTouchingNativeFlow() throws Exception {
         assertFalse(ComposeShadeLayout.hydrated(LegacyRepository.class));
         assertTrue(ComposeShadeLayout.hydrated(HydratedRepository.class));

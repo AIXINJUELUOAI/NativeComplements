@@ -8,7 +8,7 @@
 | 构建、测试签名、检查与正式打包 | [构建与检查](<development/build.md>) |
 | 社区贡献、接入范围和维护者归属 | [社区适配与协作](<development/contributing.md>) |
 | 适配新发行版所需的事件和执行接口 | [完整接入合同](<adaptation/contracts/README.md>) |
-| 查现行架构、功能边界和指定 ROM 的实现 | [宿主接入索引](<adaptation/README.md>) · [LineageOS 24.0](<adaptation/lineageos-24.0.md>) |
+| 查现行架构、功能边界和指定 ROM 的实现 | [宿主接入索引](<adaptation/README.md>) · [LineageOS 24.0](<adaptation/lineageos-24.0.md>) · [PixelOS 17 QPR2](<adaptation/pixelos-17.md>) |
 | 设备手测及不可变回归基线 | [设备验收参考](<testing/device-acceptance.md>) · [Demo8.2 回归基线](<testing/demo8.2-baseline.md>) |
 | 项目许可、资源来源及第三方修改声明 | [LICENSE](<../LICENSE>) · [NOTICE](<legal/NOTICE.md>) |
 

@@ -10,13 +10,10 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
-import android.view.View;
 import dev.local.sunwindowdemo.core.LauncherTargets;
 import dev.local.sunwindowdemo.core.ReflectiveAccess;
 import dev.local.sunwindowdemo.foundation.Operation;
 import dev.local.sunwindowdemo.hook.bridge.Hooks;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -27,9 +24,10 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-/** Only the actual Launcher3 HOME gets a view of managed clone entries. */
+import static dev.local.sunwindowdemo.features.multiapp.MultiAppLauncherAccess.type;
+
+/** Only the actual system HOME gets a view of managed clone entries. */
 public final class MultiAppLauncher {
-    private static final String PREFIX = "com.android.launcher3.";
     private static MultiAppLauncher installed;
 
     private record Key(String pkg, UserHandle user) {}
@@ -43,8 +41,8 @@ public final class MultiAppLauncher {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable reload = this::read;
     private final ThreadLocal<Badge> binding = new ThreadLocal<>();
-    private final Field itemUser;
-    private final Method component, launcherState, model, callbacks, packageChanged;
+    private final MultiAppLauncherAccess.Item itemAccess;
+    private final MultiAppLauncherAccess.Model modelAccess;
     private volatile ViewState state = ViewState.EMPTY;
     private Context context;
     private Operation watching;
@@ -64,35 +62,22 @@ public final class MultiAppLauncher {
 
     public static void connect(Context context) {
         var launcher = installed;
-        if (launcher != null && LauncherTargets.LINEAGE.equals(context.getPackageName())) launcher.attach(context);
+        if (launcher != null && LauncherTargets.isLauncher(context.getPackageName())) launcher.attach(context);
     }
 
     private MultiAppLauncher(ClassLoader loader, Consumer<String> note) throws ReflectiveOperationException {
         this.note = note;
-        var item = type(loader, "model.data.ItemInfo");
-        itemUser = ReflectiveAccess.field(item, "user");
-        component = ReflectiveAccess.method(item, "getTargetComponent");
-        var appState = type(loader, "LauncherAppState");
-        launcherState = ReflectiveAccess.method(appState, "getInstance", Context.class);
-        model = ReflectiveAccess.method(appState, "getModel");
-        callbacks = ReflectiveAccess.method(model.getReturnType(), "newModelCallbacks");
-        packageChanged = ReflectiveAccess.method(callbacks.getReturnType(), "onPackageChanged", String.class, UserHandle.class);
-        if (itemUser.getType() != UserHandle.class || component.getReturnType() != ComponentName.class
-                || launcherState.getReturnType() != appState || packageChanged.getReturnType() != void.class) {
-            throw new NoSuchMethodException("Launcher3 item or model ABI");
-        }
+        itemAccess = MultiAppLauncherAccess.Item.resolve(type(loader, "model.data.ItemInfo"));
+        modelAccess = MultiAppLauncherAccess.Model.resolve(type(loader, "LauncherAppState"), type(loader, "LauncherModel"));
     }
 
     private void installDrawer(Hooks hooks, ClassLoader loader) throws ReflectiveOperationException {
+        var container = type(loader, "allapps.ActivityAllAppsContainerView");
         var holder = type(loader, "allapps.ActivityAllAppsContainerView$AdapterHolder");
-        var setup = ReflectiveAccess.method(holder, "setup", View.class, Predicate.class);
-        var page = ReflectiveAccess.field(holder, "mType");
-        if (setup.getReturnType() != void.class || page.getType() != int.class) {
-            throw new NoSuchMethodException("Launcher3 personal drawer");
-        }
-        hooks.hook(setup).intercept(chain -> {
-            // MAIN is 0 in this Launcher3 adapter; work, private and search retain their matchers.
-            if (page.getInt(chain.getThisObject()) != 0 || !(chain.getArg(1) instanceof Predicate<?> original)) {
+        var drawer = MultiAppLauncherAccess.Drawer.resolve(container, holder);
+        if (!hooks.deoptimize(drawer.rebind())) throw new IllegalStateException("Launcher drawer rebind");
+        hooks.hook(drawer.setup()).intercept(chain -> {
+            if (!drawer.personal(chain.getThisObject()) || !(chain.getArg(1) instanceof Predicate<?> original)) {
                 return chain.proceed();
             }
             @SuppressWarnings("unchecked") var nativeMatch = (Predicate<Object>) original;
@@ -103,38 +88,31 @@ public final class MultiAppLauncher {
 
     private void installBadge(Hooks hooks, ClassLoader loader) {
         try (var group = hooks.group()) {
-            var row = type(loader, "model.data.ItemInfoWithIcon");
-            var info = type(loader, "icons.BitmapInfo");
-            var bitmap = ReflectiveAccess.field(row, "bitmap");
-            var custom = ReflectiveAccess.field(info, "badgeInfo");
-            var newIcon = ReflectiveAccess.method(row, "newIcon", Context.class, int.class);
-            var badge = ReflectiveAccess.method(info, "getBadgeDrawable", Context.class, int.class);
-            var badgeType = ReflectiveAccess.method(info, "getBadgeType");
-            if (bitmap.getType() != info || custom.getType() != info || badge.getReturnType() != Drawable.class
-                    || !badgeType.getReturnType().isEnum()) throw new NoSuchMethodException("Launcher3 clone badge");
-            var iconFactory = ReflectiveAccess.method(info, "newIcon", Context.class, int.class, type(loader, "icons.IconShape"));
-            hooks.deoptimize(iconFactory);
-            group.hook(newIcon).intercept(chain -> {
+            var badge = MultiAppLauncherAccess.Badge.resolve(type(loader, "model.data.ItemInfoWithIcon"),
+                    type(loader, "BubbleTextView"), type(loader, "icons.BitmapInfo"), type(loader, "icons.IconShape"));
+            if (!hooks.deoptimize(badge.standardIcon()) || !hooks.deoptimize(badge.newIcon())
+                    || !hooks.deoptimize(badge.iconFactory())) throw new IllegalStateException("Launcher clone badge callers");
+            group.hook(badge.newIcon()).intercept(chain -> {
                 var item = state.numbered() ? matching(chain.getThisObject()) : null;
                 var previous = binding.get();
                 try {
                     if (item == null) binding.remove();
-                    else binding.set(new Badge(bitmap.get(chain.getThisObject()), item.number()));
+                    else binding.set(new Badge(badge.bitmap().get(chain.getThisObject()), item.number()));
                     return chain.proceed();
                 } finally {
                     if (previous == null) binding.remove();
                     else binding.set(previous);
                 }
             });
-            group.hook(badge).intercept(chain -> {
+            group.hook(badge.drawable()).intercept(chain -> {
                 var nativeBadge = chain.proceed();
                 var request = binding.get();
                 Object bitmapInfo = chain.getThisObject();
-                if (nativeBadge == null || request == null || request.bitmap() != bitmapInfo || custom.get(bitmapInfo) != null
-                        || !(badgeType.invoke(bitmapInfo) instanceof Enum<?> type) || !"CLONE".equals(type.name())) {
+                if (!(nativeBadge instanceof Drawable) || request == null || request.bitmap() != bitmapInfo
+                        || !badge.nativeClone(bitmapInfo)) {
                     return nativeBadge;
                 }
-                var resources = ((Context) chain.getArg(0)).getResources();
+                var resources = ((Context) chain.getArg(badge.contextArgument())).getResources();
                 int background = resources.getColor(android.R.color.system_accent1_700, null);
                 return new MultiAppBadge(request.number(), background, Color.WHITE);
             });
@@ -188,7 +166,8 @@ public final class MultiAppLauncher {
     private Item matching(Object row) {
         if (state.items().isEmpty()) return null;
         try {
-            if (component.invoke(row) instanceof ComponentName name && itemUser.get(row) instanceof UserHandle user) {
+            if (itemAccess.component().invoke(row) instanceof ComponentName name
+                    && itemAccess.user().get(row) instanceof UserHandle user) {
                 return state.items().get(new Key(name.getPackageName(), user));
             }
         } catch (ReflectiveOperationException | RuntimeException ignored) {
@@ -224,14 +203,18 @@ public final class MultiAppLauncher {
     }
 
     private void read() {
-        if (!LauncherTargets.LINEAGE.equals(LauncherTargets.home(context))) {
+        if (!actualHome()) {
             set(ViewState.EMPTY);
             return;
         }
         int requested = generation;
         MultiAppChannel.desktop(context, result -> {
-            if (requested == generation) set(verified(result.snapshot()));
+            if (requested == generation) set(actualHome() ? verified(result.snapshot()) : ViewState.EMPTY);
         });
+    }
+
+    private boolean actualHome() {
+        return context.getPackageName().equals(LauncherTargets.home(context));
     }
 
     private ViewState verified(MultiAppControl.Snapshot snapshot) {
@@ -276,16 +259,11 @@ public final class MultiAppLauncher {
         }
         if (changed.isEmpty()) return;
         try {
-            var launcher = launcherState.invoke(null, context);
-            var commands = callbacks.invoke(model.invoke(launcher));
+            var commands = modelAccess.commands(context);
             // Launcher enqueues and rebinds these exact per-user entries on its model worker.
-            for (var key : changed) packageChanged.invoke(commands, key.pkg(), key.user());
+            for (var key : changed) modelAccess.packageChanged().invoke(commands, key.pkg(), key.user());
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             note.accept("MULTIAPP_LAUNCHER_REFRESH " + unavailable.getClass().getSimpleName());
         }
-    }
-
-    private static Class<?> type(ClassLoader loader, String name) throws ClassNotFoundException {
-        return Class.forName(PREFIX + name, false, loader);
     }
 }

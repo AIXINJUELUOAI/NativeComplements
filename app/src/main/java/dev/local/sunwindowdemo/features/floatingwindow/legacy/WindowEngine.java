@@ -1668,7 +1668,7 @@ final class WindowEngine {
             if(task==target||!a.bool(task,"isAttached")||find(owner.taskId)!=task||!a.bool(task,"isVisibleRequested")
                 ||a.integer(task,"getWindowingMode")!=5||a.call(task,"topRunningActivity")!=source
                 ||(Boolean)a.field(source,"finishing")||!a.bool(source,"attachedToProcess")
-                ||a.bool(source,"getLaunchedFromBubble")||(Boolean)a.field(task,"mLaunchNextToBubble"))return false;
+                ||WindowBubbleAccess.task(a,task,source))return false;
             if(realCallingUid!=owner.uid||!WindowPolicy.sameWindowCaller((Integer)a.field(request,"launchedFromUid"),realCallingUid,
                 a.integer(source,"getUid"),(String)a.field(request,"launchedFromPackage"),owner.pkg)
                 ||!owner.pkg.equals(a.field(source,"packageName")))return false;
@@ -1680,10 +1680,10 @@ final class WindowEngine {
                 ||!a.bool(target,"isAttached")||!a.bool(target,"isLeafTask")||!a.bool(target,"isRootTask")
                 ||find((Integer)a.field(target,"mTaskId"))!=target||a.integer(target,"getActivityType")!=1
                 ||a.integer(target,"getWindowingMode")!=1||a.bool(target,"isAlwaysOnTop")
-                ||(Boolean)a.field(target,"mLaunchNextToBubble")||(Boolean)a.field(target,"mReparentLeafTaskIfRelaunch")
+                ||(Boolean)a.field(target,"mReparentLeafTaskIfRelaunch")
                 ||(Boolean)a.field(target,"mReparentLeafTaskIfRelaunchFromHome"))return false;
             Object nativeTop=a.call(target,"topRunningActivity");int uid=a.integer(request,"getUid");
-            if(nativeTop==null||uid<10000||uid/100000!=currentUser||uid!=a.integer(nativeTop,"getUid")
+            if(WindowBubbleAccess.task(a,target,nativeTop)||uid<10000||uid/100000!=currentUser||uid!=a.integer(nativeTop,"getUid")
                 ||!a.field(request,"packageName").equals(a.field(nativeTop,"packageName")))return false;
             Object requestDisplay=a.call(request,"getDisplayContent");
             if(requestDisplay!=null&&requestDisplay!=display)return false;
@@ -1694,7 +1694,7 @@ final class WindowEngine {
             if(intent==null||(intent.getFlags()&(Intent.FLAG_ACTIVITY_CLEAR_TASK|Intent.FLAG_ACTIVITY_NEW_DOCUMENT|Intent.FLAG_ACTIVITY_TASK_ON_HOME))!=0)return false;
             if(options!=null){
                 int mode=(Integer)a.call(options,"getLaunchWindowingMode");
-                if((mode!=0&&mode!=1)||options.getLaunchBounds()!=null||ShareWindow.explicitTask(options)
+                if((mode!=0&&mode!=1)||options.getLaunchBounds()!=null||ShareWindow.explicitTask(options)||WindowBubbleAccess.requested(options)
                     ||(Integer)a.call(options,"getLaunchDisplayId")!=-1||(Integer)a.call(options,"getCallerDisplayId")!=-1
                     ||a.call(options,"getLaunchTaskDisplayArea")!=null||(Integer)a.call(options,"getLaunchTaskDisplayAreaFeatureId")!=-1)return false;
             }

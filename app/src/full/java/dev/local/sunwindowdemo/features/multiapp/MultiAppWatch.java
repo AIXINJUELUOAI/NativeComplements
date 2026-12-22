@@ -28,6 +28,7 @@ final class MultiAppWatch {
         filter.addAction(Intent.ACTION_PROFILE_ACCESSIBLE);
         filter.addAction(Intent.ACTION_PROFILE_INACCESSIBLE);
         filter.addAction(Intent.ACTION_USER_UNLOCKED);
+        filter.addAction("android.intent.action.ACTION_PREFERRED_ACTIVITY_CHANGED");
         var launcher = context.getSystemService(LauncherApps.class);
         var callback = new LauncherApps.Callback() {
             @Override public void onPackageAdded(String pkg, UserHandle user) { nativeChanged.accept(user); }

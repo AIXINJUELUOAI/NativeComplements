@@ -358,10 +358,9 @@ INHERITED = {
 INHERITED.update(SUGGESTION_ENVIRONMENT_CHECKS)
 
 
-# These optional lookups fail closed on the archived PixelUI host. The launcher
-# adapter rejects installation during ABI preflight; the fullscreen guard throws
-# to its existing native fallback. Do not treat this as support for either path.
-PIXELUI_UNAVAILABLE = {
+# The archived QPR2 host dropped adjacency; its replacement source contract is
+# checked separately in verify_pixelos17.py.
+PIXELUI_REMOVED_ADJACENCY = {
     ("Landroid/app/ActivityOptions;", "fields", "mLaunchNextToBubble", "Z"),
     ("Landroid/app/ActivityOptions;", "methods", "getLaunchNextToBubble", "()Z"),
     (WM + "Task;", "fields", "mLaunchNextToBubble", "Z"),
@@ -467,11 +466,11 @@ def main():
                 if "SystemUI" in name and (owner.startswith("Lcom/android/quickstep/") or owner.startswith(dex.BAR)):
                     continue
                 classes.setdefault(owner, body)
-        unavailable = PIXELUI_UNAVAILABLE if label == "PixelUI" else set()
+        unavailable = PIXELUI_REMOVED_ADJACENCY if label == "PixelUI" else set()
         assert unavailable <= set(CHECKS), "Optional target inventory changed"
         failures = verify(classes, unavailable)
         if unavailable:
-            print("SKIP", label, "3 absent bubble members: optional launcher/fullscreen paths retain native fallback; those features are unverified")
+            print("PASS", label, "legacy bubble adjacency absent, as expected")
         add_args = "(" + WM + "Session;Landroid/view/IWindow;Landroid/view/WindowManager$LayoutParams;IIII"
         expected_add = add_args + (")" + ADD if label == "PixelUI" else "Landroid/view/InputChannel;Landroid/view/WindowRelayoutResult;)I")
         assert any(m["name"] == "addWindow" and m["descriptor"] == expected_add for m in classes[WM + "WindowManagerService;"]["methods"])

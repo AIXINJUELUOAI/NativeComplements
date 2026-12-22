@@ -47,7 +47,7 @@ final class StartupServiceRestartAccess {
         var restart = method(active, "scheduleServiceRestartLocked", boolean.class, service, boolean.class);
         var perform = method(active, "performServiceRestartLocked", void.class, service);
         var restarting = field(active, "mRestartingServices", ArrayList.class);
-        var down = method(active, "bringDownServiceLocked", void.class, service, boolean.class, int.class);
+        var down = ServiceTeardownAccess.resolve(active, "bringDownServiceLocked", service);
         if (!module.deoptimize(method(active, "killServicesLocked", void.class, access.clientThread.getDeclaringClass(),
                 boolean.class))) throw new IllegalStateException("service restart dispatch");
         try (var group = module.group()) {
@@ -62,7 +62,9 @@ final class StartupServiceRestartAccess {
                 if (!((ArrayList<?>) restarting.get(chain.getThisObject())).contains(record) || !access.denied(record)) {
                     return chain.proceed();
                 }
-                down.invoke(chain.getThisObject(), record, true, SERVICE_BIND_OOMADJ_POLICY_LEGACY);
+                // Like the native app-idle rejection, a scheduled restart has no synchronous caller.
+                ServiceTeardownAccess.bringDown(down, chain.getThisObject(), record, SERVICE_BIND_OOMADJ_POLICY_LEGACY,
+                        -1, -1);
                 return null;
             });
             group.commit();

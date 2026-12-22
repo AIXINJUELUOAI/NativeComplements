@@ -15,6 +15,7 @@
 | 旧独立小窗的身份与迁回兼容 | [退役产品兼容](<standalone-window.md>) |
 | 九个模块入口及共享宿主关系 | [系统功能总览](<system-features.md>) |
 | LOS24 接入来源与取舍 | [LineageOS 24.0](<lineageos-24.0.md>) |
+| PixelOS 17.2 源码、随附 Launcher 和接入范围 | [PixelOS 17 QPR2](<pixelos-17.md>) |
 | 导航、双栏、状态栏及信号 | [外观边界](<appearance-boundary.md>) |
 | 图标素材、抽屉与系统图标 | [图标边界](<icon-boundary.md>) |
 | 快捷建议、旋转与弹幕 | [通知与建议边界](<notification-boundary.md>) |

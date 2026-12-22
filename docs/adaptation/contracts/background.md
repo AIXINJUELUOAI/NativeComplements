@@ -17,6 +17,8 @@
 | 明确停止和重开 `STOP_OBSERVATION` | [StartupStopAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupStopAccess.java>) 捕获真实包／应用／组件／进程停止，`restoreStops(saved, observingStops)`、`recordStop(Stop)`；`Stop` 按 `Kind` 和当前 `Identity` 绑定。确认准确重开才 `resume(Stop)`，用当前有效令牌。 | 保存／恢复已确认停止；不让旧命令解除后一次停止或影响新安装。停止优先于背景许可和进程保活；原生系统自己的停止与权限检查仍执行。 |
 | 最近任务 `RECENTS`、`RECENTS_SERVICES` | [StartupLifecycleAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/StartupLifecycleAccess.java>) 关联实际 HOME／原生最近任务调用与确切 Task 的真实移除。`removal(target, userRemoved)`、`cardDismissed(Identity)`、`visible(Identity)`、`recentsRebuilt()`；单划及清空同包去重。 | `StartupExecution.stopAfterRemoval(control, dismissal, PackageStop)` 执行本用户原生 `forceStopPackage`，区分 `NOT_ISSUED / NATIVE_RETURNED / OUTCOME_UNKNOWN`；原 PID 退出、绑定和服务清理另核，不盲重试。开启项的真划卡只移卡，跳过该事务附带的进程／服务终止；服务清理组独立。按 Home、锁屏、无卡、自动裁剪不是用户划卡。 |
 
+QPR2 的具体任务移除与明确停止会继续传递原始调用者 UID／PID；适配器和入口记录逐项核对。最近任务恢复完成后在 WM 锁内读回当前列表，原生读盘保持在锁外。[ServiceTeardownAccess](<../../../app/src/main/java/dev/local/sunwindowdemo/features/background/ServiceTeardownAccess.java>) 解析精确的原生服务出口，显式停止沿用原请求身份，异步重启清理按原生无同步调用者处理。
+
 管理器的[分身图标加载](<../../../app/src/full/java/dev/local/sunwindowdemo/features/background/StartupAppCatalog.kt>)以已授权的资料序列号和包名单为输入。选择变化、目标资料的包事件更新目录；加载器用 `LauncherApps` 核对目标用户的安装身份，读取原图并由 `PackageManager.getUserBadgedIcon` 合成系统角标。每份目录独立缓存位图，界面直接显示合成结果或占位。图标读失败不改变应用资格、开关和宿主执行。
 
 ## 全部启动渠道
@@ -58,7 +60,7 @@
 | [MultiAppHost](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppHost.java>) | AM 第 600 阶段后独立连接。管理命令核签名权限、实际发送 UID 和本用户管理器；桌面接口只向实际系统 HOME 提供只读快照。特权写操作在 worker 串行执行，带原版与资料快照核对、原生创建／启动／`installExistingPackageAsUser` 及安装读回。管理页按指定用户发起卸载；成功回执和系统卸载事件共用同一确认出口。一次消费该安装的归属记录；超时只读回，不重发命令，也不丢弃稍后核对系统事件所需的身份。 |
 | [MultiAppPackageMonitor](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppPackageMonitor.java>) | 在系统宿主注册包管理器私有回调，接受用户发起、已清除数据的单用户永久卸载。核对事件用户、完整 UID 和资料序列号。原应用仍在父用户、命中已管理安装且目标确已卸载，才向共用清理出口交付事件；更新、归档、隐藏、保留数据及父应用联动去除不触发清理。 |
 | [MultiAppProfileCleanup](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppProfileCleanup.java>) | 仅清理模块创建的目标资料。普通 `removeUser` 保留权限与生命周期；在原生标记删除前，按父用户与资料的实际 ID、序列号、类型及资料关系核对，并在原生锁内读包状态。只忽略可核实的系统预装；额外安装、归档、保留数据或已发现的安装会话阻止清理。原生接入或状态无法核实时保留资料。 |
-| 管理器与 [MultiAppLauncher](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppLauncher.java>) | 用 `LauncherApps` 打开明确用户的真实组件。Launcher3 个人抽屉只额外纳入已核实的受管分身；数字只替换该条目的原生分身角标层，变更按包及实际用户更新模型。未知宿主与其他用户的原生筛选、主题及角标保留。 |
+| 管理器与 [MultiAppLauncher](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppLauncher.java>) | 用 `LauncherApps` 打开明确用户的真实组件。[MultiAppLauncherAccess](<../../../app/src/full/java/dev/local/sunwindowdemo/features/multiapp/MultiAppLauncherAccess.java>) 解析 Launcher3／Pixel Launcher 的个人抽屉、模型与角标入口；仅额外纳入已核实的受管分身。数字只替换该条目的原生分身角标层，变更按包及实际用户更新模型。未知宿主与其他用户的原生筛选、主题及角标保留。 |
 
 事件、执行和管理器共用多开的 `Status` 与 `ProfileCleanup`。应用卸载的完成、拒绝、失败和未知按回执与读回收口；资料清理区分保留、原生接受、拒绝、不可用及未知。原生接受只表示开始移除，资料消失以系统快照或原生事件确认。
 

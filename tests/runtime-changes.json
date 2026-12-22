@@ -78,6 +78,7 @@
   "Rules.java": "Move geometry to window-runtime; share bounded package-key syntax via PackageNames.",
   "OpenPolicy.java": "Map protocol 16 acknowledgements to terminal outcomes, giving supersession precedence over older results.",
   "WindowReceivers.java": "Own authenticated WMS receiver lifetimes, delay activation until initialization and unregister in reverse order.",
+  "WindowBubbleAccess.java": "Resolve bubble protection locally for WindowLauncherLaunch and the native fullscreen return in WindowEngine. Keep legacy adjacency, and on QPR2 use native bubble origin and task-view organizer ownership. Missing or incomplete evidence leaves the native launch alone.",
   "WindowSettings.java": "Publish an immutable read-only SystemUI configuration only after a current worker commit; quarantine failed restores and keep the existing preferences format.",
   "PlaybackPorts.java": "Expose separate Android player operations and subscriptions for window mute and application gain. Bind media usage and gain writes to the same observed player instance.",
   "SystemUiOverlay.java": "Share the verified trusted-overlay ABI across SystemUI surfaces.",
