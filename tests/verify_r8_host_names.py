@@ -94,6 +94,10 @@ REQUIRED = {
         "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"},
     (PREFIX + "features/minusone/LauncherMinusOne;", "connect"): {
         "com.android.launcher3.qsb.OSEManager", "reloadOse", "recreateOverlay"},
+    (PREFIX + "WindowShellDecorGuard;", "install"): {
+        "com.android.wm.shell.windowdecor.DesktopModeWindowDecorViewModel",
+        "com.android.wm.shell.windowdecor.CaptionWindowDecorViewModel",
+        "onTaskOpening", "onTaskChanging", "onTaskInfoChanged", "destroyWindowDecoration"},
 }
 
 # Verify the delivered APK includes the restored runtime and the integrated navigation host.

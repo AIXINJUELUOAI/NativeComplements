@@ -42,6 +42,7 @@ public final class BackBridge extends XposedModule {
         // Corner support is optional; missing pilfer ABI must not disable the independent blocker.
         installEdgeTouchAdmission(p.getDefaultClassLoader());
         WindowTools.install(this,p.getDefaultClassLoader(),this::note);
+        WindowShellDecorGuard.install(this,p.getDefaultClassLoader(),this::note);
         NotificationWindow.install(this,p.getDefaultClassLoader(),this::note);
         installScreenshotHooks(p.getDefaultClassLoader());
     }

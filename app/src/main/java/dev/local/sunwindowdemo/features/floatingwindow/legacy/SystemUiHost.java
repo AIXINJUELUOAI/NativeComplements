@@ -154,6 +154,14 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private volatile long navigationBlockUntil;
     private long navigationSequence;
     private int activeTask=-1,pinnedTask=-1,publishedHidden=-2;
+    private static volatile int[] ownedTasks=new int[0];
+    static void setOwnedTasks(int[] ids){ownedTasks=ids==null||ids.length==0?new int[0]:ids.clone();}
+    static boolean ownsTask(int taskId){
+        if(taskId<=0)return false;
+        int[] current=ownedTasks;
+        for(int id:current)if(id==taskId)return true;
+        return false;
+    }
     private final android.os.Binder dropChannel=new android.os.Binder(){
         @Override protected boolean onTransact(int code,android.os.Parcel data,android.os.Parcel reply,int flags) throws android.os.RemoteException {
             if(code<android.os.IBinder.FIRST_CALL_TRANSACTION||code>android.os.IBinder.FIRST_CALL_TRANSACTION+3)return super.onTransact(code,data,reply,flags);
@@ -305,7 +313,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             else if(i.hasExtra("foreground"))ownerEnvironmentAt=android.os.SystemClock.elapsedRealtime();
         }
         if(!backendReady){
-            cancelOpenWait();hideFan();hidePanel();hideControls();removeHot();
+            cancelOpenWait();hideFan();hidePanel();hideControls();removeHot();setOwnedTasks(null);
             // No owner environment is available: fail closed for shared overlays and edge admission.
             foreground="";fullscreenApp="";systemFocus=true;keyboard=true;updateOverlayPriority();publish(false);return;
         }
@@ -320,6 +328,13 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         activeTask="active".equals(backendState)?i.getIntExtra("taskId",-1):-1;
         Intent pinnedFrame="active".equals(backendState)?i.getParcelableExtra("pinnedFrame",Intent.class):null;
         pinnedTask=pinnedFrame==null?-1:pinnedFrame.getIntExtra("taskId",-1);
+        if("active".equals(backendState)){
+            if(i.hasExtra("ownedTaskIds"))setOwnedTasks(i.getIntArrayExtra("ownedTaskIds"));
+            else if(activeTask>0&&pinnedTask>0)setOwnedTasks(new int[]{activeTask,pinnedTask});
+            else if(activeTask>0)setOwnedTasks(new int[]{activeTask});
+            else if(pinnedTask>0)setOwnedTasks(new int[]{pinnedTask});
+            else setOwnedTasks(null);
+        }else setOwnedTasks(null);
         publish(false);
         try{if(!config.enabled()||!getSystemService(android.os.PowerManager.class).isInteractive()||getSystemService(KeyguardManager.class).isKeyguardLocked())hideControls();else {controls.update(i);if(contacts!=null)contacts.update(i);
             Intent mini=i.getParcelableExtra("pinnedFrame",Intent.class);
@@ -762,5 +777,5 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     @Override public void onConfigurationChanged(Configuration c){cancelOpenWait();hideFan();hidePanel();removeHot();refresh();Wire.send(this,"STATUS");}
     @Override public void onLowMemory(){}
-    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();if(extras!=null)extras.closeBarrage();if(quick!=null){quick.close();quick=null;}if(extras!=null)extras.close();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(contacts!=null)contacts.close();if(controls!=null){controls.close();}if(miniControls!=null)miniControls.close();Wire.listen(null);navigationBlockUntil=0;cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);hideFan();hidePanel();removeHot();publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
+    private void cleanup(){if(cleaned)return;setOwnedTasks(null);dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();if(extras!=null)extras.closeBarrage();if(quick!=null){quick.close();quick=null;}if(extras!=null)extras.close();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(contacts!=null)contacts.close();if(controls!=null){controls.close();}if(miniControls!=null)miniControls.close();Wire.listen(null);navigationBlockUntil=0;cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);hideFan();hidePanel();removeHot();publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
 }

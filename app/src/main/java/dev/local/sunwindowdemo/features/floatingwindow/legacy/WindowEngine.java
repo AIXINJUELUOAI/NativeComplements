@@ -2488,11 +2488,24 @@ final class WindowEngine {
         if(!horizontal&&avoidCutout)a.call(display,"getStableRect",new Class<?>[]{Rect.class},safe);
         int types=avoidCutout?android.view.WindowInsets.Type.displayCutout():0;
         if(!horizontal)types|=android.view.WindowInsets.Type.systemBars();
-        if(types==0)return safe;
         Object state=a.call(a.call(display,"getInsetsStateController"),"getRawInsetsState");
-        Insets insets=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,types,true);
-        safe.left=Math.max(safe.left,bounds.left+insets.left);safe.top=Math.max(safe.top,bounds.top+insets.top);
-        safe.right=Math.min(safe.right,bounds.right-insets.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-insets.bottom);
+        if(types!=0){
+            Insets insets=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,types,true);
+            safe.left=Math.max(safe.left,bounds.left+insets.left);safe.top=Math.max(safe.top,bounds.top+insets.top);
+            safe.right=Math.min(safe.right,bounds.right-insets.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-insets.bottom);
+        }
+        if(horizontal){
+            int visibleTypes=android.view.WindowInsets.Type.statusBars();
+            int densityDpi=0;
+            try{Configuration dc=a.config(display,false);if(dc!=null)densityDpi=dc.densityDpi;}
+            catch(ReflectiveOperationException ignored){}
+            if(Geometry.logicalShort(bounds.width(),bounds.height(),densityDpi)<Math.min(bounds.width(),bounds.height())){
+                visibleTypes|=android.view.WindowInsets.Type.navigationBars();
+            }
+            Insets visible=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,visibleTypes,false);
+            safe.left=Math.max(safe.left,bounds.left+visible.left);safe.top=Math.max(safe.top,bounds.top+visible.top);
+            safe.right=Math.min(safe.right,bounds.right-visible.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-visible.bottom);
+        }
         return safe;
     }
     private void prepareGeometry(Session s) throws Exception {
@@ -4667,6 +4680,12 @@ final class WindowEngine {
         syncBackgroundProtection();
         result.putExtra("normalOccupied",normalOccupied());
         result.putExtra("blockUpNavigation",blocksUpNavigation());
+        java.util.LinkedHashSet<Integer> owned=new java.util.LinkedHashSet<>();
+        for(Session item:sessions)if(item!=null&&!item.restoring&&item.taskId>0)owned.add(item.taskId);
+        if(pendingStart!=null&&pendingStart.target!=null&&!pendingStart.target.restoring&&pendingStart.target.taskId>0)
+            owned.add(pendingStart.target.taskId);
+        int[] ownedIds=new int[owned.size()];int idx=0;for(int id:owned)ownedIds[idx++]=id;
+        result.putExtra("ownedTaskIds",ownedIds);
         Session mini=pinned;
         if(mini!=null&&!mini.restoring){
             Intent frame=new Intent().putExtra("protocol",Wire.PROTOCOL).putExtra("state","active")

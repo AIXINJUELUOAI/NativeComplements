@@ -85,6 +85,11 @@ public final class AppList {
         int margin=Math.round((landscape?4:12)*c.getResources().getDisplayMetrics().density);
         int physicalShort=Math.min(display.width(),display.height());
         int logicalShort=Geometry.logicalShort(display.width(),display.height(),c.getResources().getDisplayMetrics().densityDpi);
+        if(landscape){
+            int visibleTypes=android.view.WindowInsets.Type.statusBars()
+                |(logicalShort<physicalShort?android.view.WindowInsets.Type.navigationBars():0);
+            bars=android.graphics.Insets.max(bars,metrics.getWindowInsets().getInsets(visibleTypes));
+        }
         return Geometry.place(logicalShort,false,
             display.left+bars.left,display.top+bars.top,display.right-bars.right,display.bottom-bars.bottom,margin,
             logicalShort<physicalShort);
