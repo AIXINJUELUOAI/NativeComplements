@@ -2,6 +2,7 @@ package dev.local.sunwindowdemo
 
 import android.app.Activity
 import android.content.*
+import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
@@ -42,7 +43,7 @@ class WindowController(private val activity: Activity) {
     private var enableRequest: String? = null
     private var enableRequestedAt = 0L
     private val enableTimeout = Runnable {
-        if (enableRequest != null) finishEnable(FreeformEnablePolicy.Decision.BACKEND_UNKNOWN)
+        if (enableRequest != null) finishEnable(FreeformEnablePolicy.evaluate(globalFreeform(), hasFreeformFeature(), null))
     }
     private val change = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> handler.post { if (!destroyed) preferences = store.read() } }
     private val receiver = object : BroadcastReceiver() {
@@ -131,6 +132,9 @@ class WindowController(private val activity: Activity) {
         Settings.Global.getInt(activity.contentResolver, "enable_freeform_support")
     } catch (_: Settings.SettingNotFoundException) { null }
       catch (_: SecurityException) { null }
+    private fun hasFreeformFeature(): Boolean = runCatching {
+        activity.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+    }.getOrDefault(false)
     private fun cancelEnable() {
         enableRequest = null
         enableChecking = false
@@ -145,17 +149,12 @@ class WindowController(private val activity: Activity) {
             persistEnabled(false)
             return
         }
-        val setting = globalFreeform()
-        if (setting != 1) {
-            finishEnable(FreeformEnablePolicy.evaluate(setting, null))
-            return
-        }
         enableRequest = UUID.randomUUID().toString()
         enableRequestedAt = SystemClock.elapsedRealtime()
         enableChecking = true
         handler.postDelayed(enableTimeout, 2000)
         runCatching { Wire.requestStatus(activity, enableRequest) }
-            .onFailure { finishEnable(FreeformEnablePolicy.Decision.BACKEND_UNKNOWN) }
+            .onFailure { finishEnable(FreeformEnablePolicy.evaluate(globalFreeform(), hasFreeformFeature(), null)) }
     }
     private fun acceptEnableStatus(intent: Intent, senderUid: Int) {
         if (!FreeformEnablePolicy.matchesStatus(senderUid, intent.getIntExtra("protocol", 0),
@@ -168,7 +167,7 @@ class WindowController(private val activity: Activity) {
             FreeformEnablePolicy.Capability(intent.getBooleanExtra(keys[0], false),
                 intent.getBooleanExtra(keys[1], false), intent.getBooleanExtra(keys[2], false),
                 intent.getBooleanExtra(keys[3], false), intent.getBooleanExtra(keys[4], true)) else null
-        finishEnable(FreeformEnablePolicy.evaluate(globalFreeform(), capability))
+        finishEnable(FreeformEnablePolicy.evaluate(globalFreeform(), hasFreeformFeature(), capability))
     }
     private fun finishEnable(decision: FreeformEnablePolicy.Decision) {
         cancelEnable()
