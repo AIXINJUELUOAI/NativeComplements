@@ -11,7 +11,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
-import java.util.Objects;
 import java.util.WeakHashMap;
 import static dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option.*;
 
@@ -19,7 +18,7 @@ import static dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option.*;
 final class NativeQsGrid {
     private final Hooks module;
     private final QsGridPreferences preferences;
-    private final ThreadLocal<String> secondaryLabel = new ThreadLocal<>();
+    private final ThreadLocal<Boolean> secondaryLabel = new ThreadLocal<>();
 
     NativeQsGrid(Hooks module, QsGridPreferences preferences) {
         this.module = module;
@@ -27,7 +26,7 @@ final class NativeQsGrid {
     }
 
     @SuppressWarnings("DiscouragedApi")
-    void install(Context context, ClassLoader loader, boolean legacy) {
+    boolean install(Context context, ClassLoader loader, boolean legacy) {
         var resources = context.getResources();
         var systemUi = ShadeStore.SYSTEM_UI;
         int columns = resources.getIdentifier("quick_settings_infinite_grid_num_columns", "integer", systemUi);
@@ -35,7 +34,7 @@ final class NativeQsGrid {
         int dualColumns = resources.getIdentifier("quick_settings_dual_shade_num_columns", "integer", systemUi);
         int rows = resources.getIdentifier("quick_settings_paginated_grid_num_rows", "integer", systemUi);
         int compactRows = resources.getIdentifier("quick_qs_paginated_grid_num_rows", "integer", systemUi);
-        if (columns == 0 || rows == 0 || compactRows == 0 || (!legacy && (splitColumns == 0 || dualColumns == 0))) return;
+        if (columns == 0 || rows == 0 || compactRows == 0 || (!legacy && (splitColumns == 0 || dualColumns == 0))) return false;
         try (var group = module.group()) {
             var getInteger = Resources.class.getMethod("getInteger", int.class);
             if (!legacy || dualColumns != 0) {
@@ -59,9 +58,10 @@ final class NativeQsGrid {
             });
             group.commit();
             Log.i("PixelOSControlCenter", "Native Quick Settings grid settings registered");
+            return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i("PixelOSControlCenter", "Native Quick Settings grid unavailable", error);
-            return;
+            return false;
         }
     }
 
@@ -209,7 +209,7 @@ final class NativeQsGrid {
         }
     }
 
-    void installLabels(ClassLoader loader, boolean legacy) {
+    boolean installLabels(ClassLoader loader) {
         try (var group = module.group()) {
             var tilePackage = QS + "ui.compose.infinitegrid.";
             var tiles = loader.loadClass(tilePackage + "CommonTileKt");
@@ -225,40 +225,55 @@ final class NativeQsGrid {
             span.setAccessible(true);
             var fontSize = span.getType().getDeclaredField("fontSize");
             fontSize.setAccessible(true);
-            var copyStyle = labelCopy(loader, style, legacy);
+            var copyStyle = labelCopy(loader, style);
             if (fontSize.getType() != long.class || label.getReturnType() != void.class || labels.getReturnType() != void.class
                     || !Modifier.isStatic(label.getModifiers()) || !Modifier.isStatic(labels.getModifiers()))
                 throw new NoSuchMethodException("QS tile label ABI");
 
             group.hook(labels).intercept(chain -> {
                 var previous = secondaryLabel.get();
-                secondaryLabel.set((String) chain.getArg(1));
+                secondaryLabel.set(false);
                 try { return chain.proceed(); }
                 finally { if (previous == null) secondaryLabel.remove(); else secondaryLabel.set(previous); }
             });
             group.hook(label).intercept(chain -> {
-                int scale = preferences.get(Objects.equals(secondaryLabel.get(), chain.getArg(0))
-                        ? SECONDARY_LABEL_SIZE : LABEL_SIZE);
+                var secondary = secondaryLabel.get();
+                if (secondary == null) return chain.proceed();
+                secondaryLabel.set(true); // LargeTileLabels emits the primary label before the optional secondary.
+                int scale = preferences.get(secondary ? SECONDARY_LABEL_SIZE : LABEL_SIZE);
                 if (scale == 100) return chain.proceed();
                 var original = chain.getArg(2);
                 long encoded = fontSize.getLong(span.get(original));
                 long resized = QsLayoutPolicy.labelSize(encoded, scale);
                 if (resized == encoded) return chain.proceed();
-                // Both copies default all native attributes except fontSize (Kotlin bit 1).
-                var copyArgs = copyStyle.getParameterCount() == 15
-                        ? new Object[] {original, 0L, resized, null, null, null, 0L, null, 0, 0, 0L, null, null, 0, ~2}
-                        : new Object[] {original, 0L, resized, null, null, 0L, 0, 0L, null, 0, ~2};
                 var args = chain.getArgs().toArray();
-                args[2] = copyStyle.invoke(null, copyArgs);
+                args[2] = copyLabelStyle(copyStyle, original, resized);
                 return chain.proceed(args);
             });
             group.commit();
+            return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i("PixelOSControlCenter", "Native Quick Settings label sizing unavailable", error);
+            return false;
         }
     }
 
-    private static Method labelCopy(ClassLoader loader, Class<?> style, boolean legacy) throws ReflectiveOperationException {
+    // The Kotlin default mask keeps every native attribute except fontSize (bit 1).
+    static Object copyLabelStyle(Method copy, Object original, long resized) throws ReflectiveOperationException {
+        var parameters = copy.getParameterTypes();
+        var args = new Object[parameters.length];
+        int mask = parameters.length - (parameters[parameters.length - 1] == Object.class ? 2 : 1);
+        args[0] = original;
+        for (int position = 1; position < mask; position++) {
+            if (parameters[position] == long.class) args[position] = 0L;
+            else if (parameters[position] == int.class) args[position] = 0;
+        }
+        args[2] = resized;
+        args[mask] = ~2;
+        return copy.invoke(null, args);
+    }
+
+    private static Method labelCopy(ClassLoader loader, Class<?> style) throws ReflectiveOperationException {
         String name = "copy-p1EtxEg$default";
         var fontWeight = loader.loadClass("androidx.compose.ui.text.font.FontWeight");
         var fontFamily = loader.loadClass("androidx.compose.ui.text.font.FontFamily");
@@ -270,9 +285,22 @@ final class NativeQsGrid {
                     loader.loadClass("androidx.compose.ui.graphics.Shadow"), int.class, int.class, long.class,
                     loader.loadClass("androidx.compose.ui.text.PlatformTextStyle"), lineHeightStyle, int.class, int.class);
         } catch (ClassNotFoundException | NoSuchMethodException missing) {
-            if (!legacy) throw missing;
-            copy = style.getDeclaredMethod(name, style, long.class, long.class, fontWeight, fontFamily,
-                    long.class, int.class, long.class, lineHeightStyle, int.class, int.class);
+            try {
+                copy = style.getDeclaredMethod(name, style, long.class, long.class, fontWeight, fontFamily,
+                        long.class, int.class, long.class, lineHeightStyle, int.class, int.class);
+            } catch (NoSuchMethodException unoptimized) {
+                var font = "androidx.compose.ui.text.font.";
+                var textStyle = "androidx.compose.ui.text.style.";
+                copy = style.getDeclaredMethod(name, style, long.class, long.class, fontWeight,
+                        loader.loadClass(font + "FontStyle"), loader.loadClass(font + "FontSynthesis"), fontFamily,
+                        String.class, long.class, loader.loadClass(textStyle + "BaselineShift"),
+                        loader.loadClass(textStyle + "TextGeometricTransform"),
+                        loader.loadClass("androidx.compose.ui.text.intl.LocaleList"), long.class,
+                        loader.loadClass(textStyle + "TextDecoration"), loader.loadClass("androidx.compose.ui.graphics.Shadow"),
+                        loader.loadClass("androidx.compose.ui.graphics.drawscope.DrawStyle"), int.class, int.class,
+                        long.class, loader.loadClass(textStyle + "TextIndent"), loader.loadClass("androidx.compose.ui.text.PlatformTextStyle"),
+                        lineHeightStyle, int.class, int.class, loader.loadClass(textStyle + "TextMotion"), int.class, Object.class);
+            }
         }
         if (!Modifier.isStatic(copy.getModifiers()) || copy.getReturnType() != style)
             throw new NoSuchMethodException("TextStyle copy ABI");

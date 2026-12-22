@@ -172,6 +172,65 @@ def verify_source(root):
     base(f"{UI}/navigationbar/gestural/DisplayBackGestureHandler.kt", "override fun pilferPointers() = inputMonitorCompat.pilferPointers()")
     print("PASS: native viewport, bubble ownership, notification handoff and hydrated SystemUI source")
 
+    volume = f"{UI}/volume/dialog"
+    base(f"{volume}/ui/binder/VolumeDialogViewBinder.kt",
+         "private val viewModel: VolumeDialogViewModel,",
+         "fun CoroutineScope.bind( dialog: Dialog, isVolumeDialogVertical: Boolean = true, shouldAnimateVisibility: Boolean = true,",
+         "viewModel.fillTouchableBounds(this)")
+    base(f"{volume}/VolumeDialog.kt", "setContentView(R.layout.volume_dialog)",
+         "shouldAnimateVisibility = animation is VolumeDialogAnimation.Spring")
+    base(f"{volume}/ui/viewmodel/VolumeDialogViewModel.kt", "private val touchableBoundsViews: MutableCollection<View>",
+         "it.invokeOnCancellation { touchableBoundsViews.removeAll(views.toSet()) }")
+    base(f"{volume}/settings/ui/binder/VolumeDialogSettingsButtonViewBinder.kt",
+         "view.requireViewById<ImageButton>(R.id.volume_dialog_settings)", "button.setOnClickListener { viewModel.onButtonClicked() }")
+    base("packages/SystemUI/res/layout/volume_dialog.xml", "<androidx.constraintlayout.widget.ConstraintLayout",
+         'android:id="@+id/volume_dialog_main_slider_container"', 'android:id="@+id/volume_dialog_floating_sliders_container"')
+    base("packages/SystemUI/AndroidManifest.xml", 'android:name="android.permission.MODIFY_AUDIO_ROUTING"',
+         'android:name="android.permission.MANAGE_BIOMETRIC"')
+    base("media/java/android/media/AudioPlaybackConfiguration.java", "PLAYER_TYPE_AAUDIO = 13;", "IPlayer getIPlayer()",
+         "dest.writeStrongInterface(ips == null ? null : ips.getIPlayer());")
+    base("media/java/android/media/PlayerProxy.java", "public void setVolume(float vol)", "public void applyVolumeShaper(")
+    base(f"{SERVER}/audio/AudioService.java", "mPlaybackMonitor.getActivePlaybackConfigurations(")
+    base(f"{SERVER}/audio/PlaybackActivityMonitor.java", "AudioSystem.newAudioPlayerId()", "void releasePlayer(int piid, int binderUid)")
+    base("core/java/android/hardware/fingerprint/FingerprintManager.java",
+         "public List<FingerprintSensorPropertiesInternal> getSensorPropertiesInternal()")
+    base("core/java/android/hardware/fingerprint/FingerprintSensorPropertiesInternal.java", "boolean isAnyUdfpsType()")
+    base(f"{UI}/keyguard/ui/view/DeviceEntryIconView.kt",
+         "context: Context, attrs: AttributeSet?, defStyleAttrs: Int = 0, logger: TouchHandlingViewLogger? = null,",
+         "IconType.FINGERPRINT -> lockIconState[0] = android.R.attr.state_middle")
+    base(f"{UI}/keyguard/ui/binder/DeviceEntryIconViewBinder.kt",
+         "fgIconView.setImageState( view.getIconState(viewModel.type, viewModel.useAodVariant),")
+    base(f"{UI}/statusbar/phone/StatusIconContainer.java", "mIgnoredSlots.contains(icon.getSlot())")
+    base("core/res/res/values/config.xml", 'name="status_bar_wifi">wifi', 'name="status_bar_mobile">mobile',
+         'name="status_bar_stacked_mobile">stacked_mobile')
+    qs = f"{UI}/qs/panels"
+    base(f"{qs}/data/repository/QSColumnsRepository.kt", "@ShadeDisplayAware configurationRepository: ConfigurationRepository",
+         "val columns: Flow<Int>", "resources.getInteger(R.integer.quick_settings_infinite_grid_num_columns)")
+    base(f"{qs}/data/repository/QuickQuickSettingsRowRepository.kt",
+         "resources.getInteger(R.integer.quick_qs_paginated_grid_num_rows)")
+    base(f"{qs}/ui/compose/PaginatedGridLayout.kt", "integerResource(R.integer.quick_settings_paginated_grid_num_rows)")
+    base(f"{qs}/ui/compose/infinitegrid/CommonTile.kt", "fun LargeTileLabels(", "private fun TileLabel(",
+         "get() = dimensionResource(id = R.dimen.common_tile_default_tile_height)")
+    base(f"{qs}/ui/compose/infinitegrid/Tile.kt", "fun ContentScope.Tile(", "private fun TileExpandable(",
+         'return animateShapeAsState(targetValue = tileRadius(uiState), label = "QSTileCornerRadius")')
+    base(f"{UI}/brightness/ui/compose/BrightnessSlider.kt", "drawSliderBackground: Boolean = true,")
+    display = f"{SERVER}/display"
+    base(f"{display}/DisplayPowerController.java", "private final HighBrightnessModeController mHbmController;",
+         "private DisplayDevice mDisplayDevice;", "mBrightnessClamperController.setIsHbmAllowed(mHbmController.isHbmCurrentlyAllowed());",
+         "mHandler = new DisplayControllerHandler(handler.getLooper());", "private void sendUpdatePowerState()")
+    base(f"{display}/HighBrightnessModeController.java", "private final HighBrightnessModeState mState;",
+         "return mState.isTimeAvailable() && !mState.isHdrLayerPresent() && mState.isAutoBrightnessEnabled() && !mState.isBlockedByLowPowerMode()",
+         "int getHighBrightnessMode() { return mState.getHbmMode(); }",
+         "mState.setHbmMode(newHbmMode);", "return BrightnessInfo.HIGH_BRIGHTNESS_MODE_SUNLIGHT;")
+    base(f"{display}/mode/DisplayModeDirector.java", "public void start(SensorManager sensorManager)",
+         "getDesiredDisplayModeSpecs(int displayId) { synchronized (mLock) { SparseArray<Vote> votes = mVotesStorage.getVotes(displayId);",
+         "Display.Mode[] modes = mSupportedModesByDisplay.get(displayId);", "void notifyDesiredDisplayModeSpecsChangedLocked()")
+    base(f"{display}/mode/VotesStorage.java", "SparseArray<Vote> getVotes(int displayId)", "GLOBAL_ID")
+    base(f"{display}/mode/Vote.java", "static Vote forPhysicalRefreshRates(float minRefreshRate, float maxRefreshRate)",
+         "static Vote forSupportedModes(List<Integer> modeIds)", 'return "PRIORITY_FLICKER_REFRESH_RATE_SWITCH";',
+         'return "PRIORITY_LOW_POWER_MODE_RENDER_RATE";', 'return "PRIORITY_SKIN_TEMPERATURE";', 'return "PRIORITY_UDFPS";')
+    print("PASS: QPR2 native volume animation and ownership, fingerprint layers, QS and display protection")
+
     require(TELECOM, "src/com/android/server/telecom/CallsManager.java",
             "void onCallFilteringComplete(Call incomingCall, CallFilteringResult result, boolean timeout)")
     phone = "src/java/com/android/internal/telephony"

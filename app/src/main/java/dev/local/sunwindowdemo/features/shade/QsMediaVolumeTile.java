@@ -22,7 +22,7 @@ public final class QsMediaVolumeTile extends TileService {
 
     @Override public void onStartListening() {
         super.onStartListening();
-        if (!listening && PixelOsShade.supports(this)) {
+        if (!listening) {
             registerReceiver(volumeUpdates, new IntentFilter("android.media.VOLUME_CHANGED_ACTION"), RECEIVER_NOT_EXPORTED);
             listening = true;
         }
@@ -47,7 +47,7 @@ public final class QsMediaVolumeTile extends TileService {
 
     @Override public void onClick() {
         var audio = getSystemService(AudioManager.class);
-        if (!PixelOsShade.supports(this) || audio == null || audio.isVolumeFixed()) return;
+        if (!supports(audio)) return;
         int stream = AudioManager.STREAM_MUSIC;
         int minimum = audio.getStreamMinVolume(stream);
         int maximum = audio.getStreamMaxVolume(stream);
@@ -62,13 +62,19 @@ public final class QsMediaVolumeTile extends TileService {
         var tile = getQsTile();
         if (tile == null) return;
         int stream = AudioManager.STREAM_MUSIC;
-        if (!PixelOsShade.supports(this) || audio == null || audio.isVolumeFixed()) {
+        if (!supports(audio)) {
             tile.setState(Tile.STATE_UNAVAILABLE);
+            tile.setSubtitle(null);
         } else {
             boolean muted = audio.getStreamVolume(stream) <= audio.getStreamMinVolume(stream);
             tile.setState(muted ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE);
             tile.setSubtitle(getString(muted ? R.string.qs_media_muted : R.string.qs_media_unmuted));
         }
         tile.updateTile();
+    }
+
+    static boolean supports(AudioManager audio) {
+        return audio != null && !audio.isVolumeFixed()
+                && audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC) > audio.getStreamMinVolume(AudioManager.STREAM_MUSIC);
     }
 }

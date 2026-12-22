@@ -106,10 +106,23 @@ REQUIRED = {
         "androidx.compose.runtime.Composer", "androidx.compose.ui.Modifier"},
     (PREFIX + "features/shade/StackedSignalDisplay;", "<init>"): {"sun.misc.Unsafe"},
     (PREFIX + "TaskCleanupGuard;", "install"): {"com.android.server.am.ActivityManagerService", "forceStopPackage"},
-    (PREFIX + "features/appvolume/MediaVolumeModule;", "installSideMixer"): {
+    (PREFIX + "features/appvolume/MediaVolumeAccess;", "resolve",
+     "(Ljava/lang/ClassLoader;)" + PREFIX + "features/appvolume/MediaVolumeAccess;"): {
         "kotlinx.coroutines.CoroutineScope",
-        "com.android.systemui.volume.dialog.ui.binder.VolumeDialogViewBinder",
-        "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"},
+        "com.android.systemui.volume.dialog.ui.binder.VolumeDialogViewBinder"},
+    (PREFIX + "features/appvolume/MediaVolumeAccess;", "resolve",
+     "(" + "Ljava/lang/Class;" * 4 + ")" + PREFIX + "features/appvolume/MediaVolumeAccess;"): {
+        "viewModel", "touchableBoundsViews", "visibilityInteractor", "resetDismissTimeout", "isVolumeDialogVertical"},
+    (PREFIX + "features/appvolume/MediaVolumeModule;", "installSideMixer"): {
+        "androidx.constraintlayout.widget.ConstraintLayout", "androidx.constraintlayout.widget.ConstraintLayout$LayoutParams"},
+    (PREFIX + "features/appvolume/MediaPlayers;", "<init>"): {"getIPlayer", "getPlayerInterfaceId", "PLAYER_TYPE_AAUDIO"},
+    (PREFIX + "features/manualhbm/ManualHbmAccess;", "resolve"): {
+        "mBrightnessRangeController", "mHbmController", "mDisplayDevice", "getHighBrightnessMode"},
+    (PREFIX + "features/manualhbm/ManualHbmAccess;", "limits",
+     "(Ljava/lang/Class;)" + PREFIX + "features/manualhbm/ManualHbmAccess$Limits;"): {
+        "mState", "mIsHdrLayerPresent", "isHdrLayerPresent"},
+    (PREFIX + "features/shade/OutdoorRefreshModule;", "installHooks"): {"mVotesStorage", "mSupportedModesByDisplay", "priorityToString"},
+    (PREFIX + "features/shade/LockscreenFingerprintLayers;", "hasUdfps"): {"getSensorPropertiesInternal", "isAnyUdfpsType"},
     (PREFIX + "features/minusone/LauncherMinusOne;", "connect"): {
         "com.android.launcher3.qsb.OSEManager", "reloadOse", "recreateOverlay"},
 }
@@ -150,11 +163,11 @@ REMOVED_NAVBAR_OWNERS = {PREFIX + "features/navbar/" + name + ";" for name in RE
 
 
 def check(apk, window=False):
-    excluded = {"features/navbar/", "features/edgetouch/", "features/shade/", "features/appvolume/", "features/minusone/"}
+    excluded = {"features/navbar/", "features/edgetouch/", "features/shade/", "features/appvolume/", "features/manualhbm/", "features/minusone/"}
     shared = lambda owner: not any(owner.startswith(prefix) for prefix in excluded) and owner not in {"features/iconlayers/IconOverrides", "features/iconlayers/IconPolicy", "features/iconlayers/IconImages"}
     required = {key: value for key, value in REQUIRED.items() if not window or shared(key[0][len(PREFIX):])}
     runtime = {PREFIX + owner + ";": methods for owner, methods in RUNTIME_METHODS.items() if not window or shared(owner)}
-    dex.TARGETS = {owner for owner, _ in required} | set(runtime)
+    dex.TARGETS = {key[0] for key in required} | set(runtime)
     found = set()
     runtime_found = set()
     with zipfile.ZipFile(apk) as archive:
@@ -180,6 +193,9 @@ def check(apk, window=False):
                     runtime_found.add(owner)
                 for method in cls["methods"]:
                     key = owner, method["name"]
+                    exact = (*key, method["descriptor"])
+                    if exact in required:
+                        key = exact
                     if key not in required:
                         continue
                     strings = set()

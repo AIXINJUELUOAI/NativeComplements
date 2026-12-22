@@ -9,6 +9,9 @@ import android.media.AudioPlaybackConfiguration;
 import android.media.VolumeShaper;
 import android.os.Handler;
 import android.os.Binder;
+import android.os.IBinder;
+import android.os.IInterface;
+import android.os.SystemClock;
 import android.util.Log;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -29,21 +32,22 @@ final class MediaPlayers {
     private final Handler handler;
     private final Binder owner = new Binder();
     private final SharedPreferences preferences;
-    private final Method clientUid, playerId, playerState, playerType, playerProxy, applyShaper, setShaperId;
+    private final Method clientUid, playerId, playerState, playerType, playerProxy, playerBinder;
     private final int aaudio;
     private final int paused;
     private final int started;
-    private final VolumeShaper.Operation replace;
-    private final Map<Integer, Integer> applied = new HashMap<>();
-    private final Map<Integer, Integer> pending = new HashMap<>();
-    private final Set<Integer> failed = new HashSet<>();
+    private final Shaper shaper;
+    private final Map<PlayerKey, Integer> applied = new HashMap<>();
+    private final Map<Integer, GainRequest> pending = new HashMap<>();
+    private final Set<PlayerKey> failed = new HashSet<>();
     private final Set<Runnable> observers = new HashSet<>();
     private final Map<String, App> knownApps = new HashMap<>();
     private List<Player> players = List.of();
     private List<App> apps = List.of();
     private boolean enabled;
     private boolean showPercentage = true;
-    private boolean aaudioReady;
+    private boolean aaudioReady, probingAAudio;
+    private long nextProbe;
     private List<AudioPlaybackConfiguration> snapshot = List.of();
 
     MediaPlayers(Context context, Handler handler, boolean enabled) throws ReflectiveOperationException {
@@ -63,14 +67,11 @@ final class MediaPlayers {
         started = config.getField("PLAYER_STATE_STARTED").getInt(null);
         paused = config.getField("PLAYER_STATE_PAUSED").getInt(null);
         playerProxy = config.getMethod("getPlayerProxy");
-        applyShaper = playerProxy.getReturnType().getMethod("applyVolumeShaper",
-                VolumeShaper.Configuration.class, VolumeShaper.Operation.class);
-        setShaperId = VolumeShaper.Configuration.Builder.class.getMethod("setId", int.class);
-        Class<?> operations = Class.forName("android.media.VolumeShaper$Operation$Builder");
-        Object builder = operations.getConstructor(VolumeShaper.Operation.class)
-                .newInstance(VolumeShaper.Operation.PLAY);
-        operations.getMethod("replace", int.class, boolean.class).invoke(builder, SHAPER_ID, false);
-        replace = (VolumeShaper.Operation) operations.getMethod("build").invoke(builder);
+        playerBinder = config.getDeclaredMethod("getIPlayer");
+        if (!IInterface.class.isAssignableFrom(playerBinder.getReturnType()))
+            throw new NoSuchMethodException("native player identity");
+        playerBinder.setAccessible(true);
+        shaper = Shaper.resolve(playerProxy.getReturnType());
 
         update(audio.getActivePlaybackConfigurations());
         audio.registerAudioPlaybackCallback(new AudioManager.AudioPlaybackCallback() {
@@ -79,7 +80,14 @@ final class MediaPlayers {
                 update(configurations);
             }
         }, handler);
-        AppVolumeHost.send(context, handler, owner, -1, null, 100, true, ready -> {
+    }
+
+    void probeAAudio() {
+        if (aaudioReady || probingAAudio || SystemClock.uptimeMillis() < nextProbe) return;
+        probingAAudio = true;
+        nextProbe = SystemClock.uptimeMillis() + 2_000;
+        AppVolumeHost.status(context, handler, ready -> {
+            probingAAudio = false;
             aaudioReady = ready;
             if (ready) update(snapshot);
         });
@@ -119,8 +127,8 @@ final class MediaPlayers {
             AppVolumeHost.send(context, handler, owner, -1, null, 100, true, ignored -> {});
         }
         for (Player player : players) {
-            if (!enabled && player.aaudio()) { applied.remove(player.id()); continue; }
-            if (applied.containsKey(player.id()) || preferences.contains(player.app().key())) {
+            if (!enabled && player.aaudio()) { applied.remove(player.key()); continue; }
+            if (applied.containsKey(player.key()) || enabled && preferences.contains(player.app().key())) {
                 apply(player, enabled ? gain(player.app()) : 100);
             }
         }
@@ -130,38 +138,41 @@ final class MediaPlayers {
     private void update(List<AudioPlaybackConfiguration> snapshot) {
         this.snapshot = List.copyOf(snapshot);
         List<Player> next = new ArrayList<>();
-        Set<Integer> ids = new HashSet<>();
+        Set<PlayerKey> instances = new HashSet<>();
         Map<String, App> visible = new LinkedHashMap<>();
         for (AudioPlaybackConfiguration config : snapshot) {
             if (!AppVolumeHost.media(config.getAudioAttributes())) continue;
             try {
                 boolean nativeAudio = (Integer) playerType.invoke(config) == aaudio;
-                if (nativeAudio && !aaudioReady) continue;
+                if (nativeAudio ? !aaudioReady : shaper == null) continue;
                 int uid = (Integer) clientUid.invoke(config);
                 if (uid < 10_000 || uid == android.os.Process.myUid()
                         || uid / 100_000 != android.os.Process.myUid() / 100_000) continue;
                 String[] names = packages.getPackagesForUid(uid);
                 if (names == null || names.length != 1) continue;
                 Object proxy = playerProxy.invoke(config);
-                if (proxy == null) continue;
+                var endpoint = (IInterface) playerBinder.invoke(config);
+                if (proxy == null || endpoint == null) continue;
                 int id = (Integer) playerId.invoke(config);
                 int state = (Integer) playerState.invoke(config);
                 String key = uid + ":" + names[0];
                 App app = knownApps.computeIfAbsent(key, unused -> loadApp(key, names[0]));
-                ids.add(id);
-                next.add(new Player(id, uid, names[0], app, proxy, nativeAudio));
+                var instance = new PlayerKey(uid, id, endpoint.asBinder());
+                if (instances.add(instance)) next.add(new Player(instance, names[0], app, proxy, nativeAudio));
                 if (state == started || state == paused) visible.putIfAbsent(key, app);
             } catch (ReflectiveOperationException | RuntimeException ignored) {
                 // Released players and ambiguous shared UIDs are omitted.
             }
         }
         players = next;
-        applied.keySet().retainAll(ids);
-        failed.retainAll(ids);
+        applied.keySet().retainAll(instances);
+        failed.retainAll(instances);
         knownApps.keySet().retainAll(next.stream().map(player -> player.app().key()).toList());
         for (Player player : players) {
-            if (preferences.contains(player.app().key()) && !applied.containsKey(player.id())) {
-                apply(player, enabled ? gain(player.app()) : 100);
+            if (!enabled && !player.aaudio() && applied.containsKey(player.key())) {
+                apply(player, 100);
+            } else if (enabled && preferences.contains(player.app().key()) && !applied.containsKey(player.key())) {
+                apply(player, gain(player.app()));
             }
         }
         List<App> activeApps = new ArrayList<>(visible.values());
@@ -186,37 +197,66 @@ final class MediaPlayers {
     }
 
     private void apply(Player player, int gain) {
-        Integer old = applied.get(player.id());
+        var key = player.key();
+        Integer old = applied.get(key);
         if (player.aaudio()) {
-            Integer queued = pending.get(player.uid());
-            if (queued != null && queued == gain) return;
+            GainRequest queued = pending.get(key.uid());
+            if (queued != null && queued.level() == gain && queued.instances().contains(key)) return;
             if (queued == null && old != null && old == gain) return;
-            pending.put(player.uid(), gain);
-            AppVolumeHost.send(context, handler, owner, player.uid(), player.packageName(), gain, false, success -> {
-                if (!Integer.valueOf(gain).equals(pending.get(player.uid()))) return;
-                pending.remove(player.uid());
+            Set<PlayerKey> instances = new HashSet<>();
+            for (Player current : players) {
+                if (current.aaudio() && current.app().key().equals(player.app().key())) instances.add(current.key());
+            }
+            var request = new GainRequest(gain, instances);
+            pending.put(key.uid(), request);
+            AppVolumeHost.send(context, handler, owner, key.uid(), player.packageName(), gain, false, success -> {
+                if (pending.get(key.uid()) != request) return;
+                pending.remove(key.uid());
                 if (success) {
                     for (Player current : players) {
-                        if (current.aaudio() && current.uid() == player.uid()) applied.put(current.id(), gain);
+                        if (current.aaudio() && request.instances().contains(current.key())) applied.put(current.key(), gain);
                     }
-                } else if (failed.add(player.id())) Log.w(TAG, "Could not adjust AAudio player");
+                } else if (failed.add(key)) Log.w(TAG, "Could not adjust AAudio player");
             });
             return;
         }
         if (old != null && old == gain) return;
         try {
-            float level = gain / 100f;
-            var shape = new VolumeShaper.Configuration.Builder().setDuration(1)
-                    .setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR)
-                    .setCurve(new float[] {0f, 1f}, new float[] {level, level});
-            setShaperId.invoke(shape, SHAPER_ID);
-            applyShaper.invoke(player.proxy(), shape.build(), old == null ? VolumeShaper.Operation.PLAY : replace);
-            applied.put(player.id(), gain);
+            shaper.apply(player.proxy(), gain, old != null);
+            applied.put(key, gain);
         } catch (ReflectiveOperationException | RuntimeException error) {
-            if (failed.add(player.id())) Log.w(TAG, "Could not adjust local audio player", error);
+            if (failed.add(key)) Log.w(TAG, "Could not adjust local audio player", error);
         }
     }
 
     record App(String key, String name, Drawable icon) {}
-    private record Player(int id, int uid, String packageName, App app, Object proxy, boolean aaudio) {}
+    private record PlayerKey(int uid, int id, IBinder endpoint) {}
+    private record GainRequest(int level, Set<PlayerKey> instances) {}
+    private record Player(PlayerKey key, String packageName, App app, Object proxy, boolean aaudio) {}
+
+    private record Shaper(Method apply, Method setId, VolumeShaper.Operation replace) {
+        static Shaper resolve(Class<?> proxy) {
+            try {
+                var apply = proxy.getMethod("applyVolumeShaper", VolumeShaper.Configuration.class, VolumeShaper.Operation.class);
+                var setId = VolumeShaper.Configuration.Builder.class.getMethod("setId", int.class);
+                var operations = Class.forName("android.media.VolumeShaper$Operation$Builder");
+                var builder = operations.getConstructor(VolumeShaper.Operation.class).newInstance(VolumeShaper.Operation.PLAY);
+                operations.getMethod("replace", int.class, boolean.class).invoke(builder, SHAPER_ID, false);
+                var replace = (VolumeShaper.Operation) operations.getMethod("build").invoke(builder);
+                return new Shaper(apply, setId, replace);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                Log.w(TAG, "Ordinary player gain unavailable", unavailable);
+                return null;
+            }
+        }
+
+        void apply(Object player, int gain, boolean replacing) throws ReflectiveOperationException {
+            float level = gain / 100f;
+            var shape = new VolumeShaper.Configuration.Builder().setDuration(1)
+                    .setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR)
+                    .setCurve(new float[] {0f, 1f}, new float[] {level, level});
+            setId.invoke(shape, SHAPER_ID);
+            apply.invoke(player, shape.build(), replacing ? replace : VolumeShaper.Operation.PLAY);
+        }
+    }
 }

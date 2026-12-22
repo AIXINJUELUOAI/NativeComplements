@@ -1,8 +1,5 @@
 package dev.local.sunwindowdemo.features.manualhbm;
 
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
 import android.os.Handler;
 import dev.local.sunwindowdemo.R;
 import android.os.Looper;
@@ -45,16 +42,16 @@ public final class HbmTileService extends TileService {
         else request(true);
     }
 
+    @Override
+    public void onTileRemoved() {
+        HbmControl.stop(this);
+    }
+
     private void request(boolean toggle) {
         long generation = ++requestGeneration;
-        Intent intent = new Intent(HbmControl.ACTION).setPackage("android")
-                .putExtra(HbmControl.TOGGLE, toggle);
-        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent result) {
-                if (generation == requestGeneration) updateTile(getResultCode());
-            }
-        }, null, HbmControl.UNAVAILABLE, null, null);
+        HbmControl.request(this, handler, toggle, status -> {
+            if (generation == requestGeneration) updateTile(status.state());
+        });
     }
 
     private void updateTile(int status) {

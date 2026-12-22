@@ -75,9 +75,13 @@ public final class WifiSignalVisibility {
         return java.lang.reflect.Modifier.isStatic(method.getModifiers()) && method.getReturnType() == result;
     }
 
-    static void update(Context context, boolean value, boolean legacy) {
-        setEnabled(available && value && (legacy || (matchesSlot(context, WIFI)
-                && matchesSlot(context, MOBILE) && matchesSlot(context, STACKED_MOBILE))));
+    static boolean supports(Context context) {
+        return available && matchesSlot(context, WIFI) && matchesSlot(context, MOBILE)
+                && matchesSlot(context, STACKED_MOBILE);
+    }
+
+    static void update(Context context, boolean value) {
+        setEnabled(value && supports(context));
     }
 
     @SuppressWarnings("DiscouragedApi")

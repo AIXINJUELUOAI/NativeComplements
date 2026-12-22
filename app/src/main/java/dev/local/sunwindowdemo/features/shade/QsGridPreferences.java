@@ -4,6 +4,7 @@ import android.app.BroadcastOptions;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import java.util.Arrays;
 
 final class QsGridPreferences {
     enum Option {
@@ -55,12 +56,14 @@ final class QsGridPreferences {
         for (Option option : Option.values()) result.putInt(option.key, read(context, option));
     }
 
-    void load(Bundle settings) {
+    boolean load(Bundle settings) {
         var next = defaults();
         if (settings != null) {
             for (Option option : Option.values()) next[option.ordinal()] = option.normalize(settings.getInt(option.key, option.initial));
         }
+        if (Arrays.equals(values, next)) return false;
         values = next;
+        return true;
     }
 
     int get(Option option) { return values[option.ordinal()]; }

@@ -17,6 +17,7 @@ final class RoundQsTiles {
 
     RoundQsTiles(Hooks module) { this.module = module; }
     void setEnabled(boolean value) { enabled = ready && value; }
+    boolean ready() { return ready; }
     private static final String TILE_PACKAGE = SYSTEM_UI + ".qs.panels.ui.compose.infinitegrid.";
     private static final int TILE_ICON_ONLY = 2;
     private static final int TILE_MODIFIER = 5;
@@ -39,7 +40,7 @@ final class RoundQsTiles {
             var modifier = loader.loadClass("androidx.compose.ui.Modifier");
             var emptyModifier = modifier.getField("Companion").get(null);
             var size = loader.loadClass("androidx.compose.foundation.layout.SizeKt");
-            var center = size.getField("WrapContentSizeCenter").get(null);
+            var center = center(size, modifier, emptyModifier);
             var then = modifier.getMethod("then", modifier);
             var heightIn = findMangled(size, "heightIn-", modifier, float.class, float.class);
             var ratio = loader.loadClass("androidx.compose.foundation.layout.AspectRatioKt")
@@ -52,7 +53,7 @@ final class RoundQsTiles {
                 var parameters = method.getParameterTypes();
                 if (!method.getName().equals("Tile") || method.getReturnType() != void.class
                         || !java.lang.reflect.Modifier.isStatic(method.getModifiers())
-                        || !(parameters.length == 16 || (legacy && parameters.length == 15))) return false;
+                        || (parameters.length != 16 && parameters.length != 15)) return false;
                 int composerIndex = parameters.length - 4;
                 return parameters[1] == viewModel && parameters[TILE_ICON_ONLY] == boolean.class
                         && parameters[3] == function && parameters[7] == modifier
@@ -66,14 +67,14 @@ final class RoundQsTiles {
                 return method.getName().equals("TileExpandable") && method.getReturnType() == void.class
                         && java.lang.reflect.Modifier.isStatic(method.getModifiers()) && parameters.length == 9
                         && (parameters[0].getName().equals(SYSTEM_UI + ".animation.ExpandableImpl")
-                            || (legacy && parameters[0].getName().equals(SYSTEM_UI + ".animation.Expandable")))
+                             || parameters[0].getName().equals(SYSTEM_UI + ".animation.Expandable"))
                         && parameters[1] == function && parameters[2].getName().equals("androidx.compose.ui.graphics.Shape")
                         && parameters[3] == function && parameters[TILE_MODIFIER] == modifier
                         && parameters[7] == composer && parameters[8] == int.class;
             });
             if (!modifier.isInstance(emptyModifier) || !modifier.isInstance(center) || then.getReturnType() != modifier
                     || heightIn.getReturnType() != modifier || ratio.getReturnType() != modifier
-                    || animateShape.getReturnType() != loader.loadClass("androidx.compose.runtime.MutableState"))
+                    || !loader.loadClass("androidx.compose.runtime.State").isAssignableFrom(animateShape.getReturnType()))
                 throw new NoSuchMethodException("QS tile shape helpers");
 
             group.hook(animateShape).intercept(chain -> {
@@ -110,6 +111,17 @@ final class RoundQsTiles {
             Log.i(TAG, "Native circular quick settings tiles registered");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i(TAG, "Native tile shape unavailable", error);
+        }
+    }
+
+    private static Object center(Class<?> size, Class<?> modifier, Object empty) throws ReflectiveOperationException {
+        try {
+            return size.getField("WrapContentSizeCenter").get(null);
+        } catch (NoSuchFieldException unoptimized) {
+            var alignment = size.getClassLoader().loadClass("androidx.compose.ui.Alignment");
+            var centered = QsTargets.alignment(alignment, "Center");
+            return size.getMethod("wrapContentSize", modifier, alignment, boolean.class)
+                    .invoke(null, empty, centered, false);
         }
     }
 

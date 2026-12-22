@@ -9,6 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.local.sunwindowdemo.core.ui.GroupTitle
 import dev.local.sunwindowdemo.core.ui.SettingsGroup
 import dev.local.sunwindowdemo.core.ui.SliderRow
@@ -38,7 +41,10 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
     var notificationIconScale by remember { mutableIntStateOf(ShadeStore.iconScale(context, true)) }
     var systemIconScale by remember { mutableIntStateOf(ShadeStore.iconScale(context, false)) }
     var signalDisplay by remember { mutableStateOf(ShadeStore.read(context).getBoolean("signalDisplay")) }
-    val pixelOs = remember(context) { PixelOsShade.supports(context) }
+    val support = shadeHostSupport(section, false)
+    val mediaTile = remember(context) {
+        QsMediaVolumeTile.supports(context.getSystemService(android.media.AudioManager::class.java))
+    }
     var mergeSignalIcons by remember { mutableStateOf(ShadeStore.mergeSignalIcons(context)) }
     var floatingCallRefresh by remember { mutableStateOf(ShadeStore.floatingCallRefresh(context)) }
     DisposableEffect(context) {
@@ -93,13 +99,13 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                 ToggleRow("双击锁屏空白处息屏", value = lockscreenDoubleTapSleep) {
                     ShadeStore.setLockscreenDoubleTapSleep(context, it)
                 }
-                if (pixelOs) {
+                if (support has ShadeHostStatus.FINGERPRINT) {
                     ToggleRow("隐藏屏下指纹背景", value = hideUdfpsBackground) {
                         ShadeStore.setUdfpsHidden(context, false, it)
                     }
                     ToggleRow("移除屏下指纹前景图标",
                         value = hideUdfpsForeground) { ShadeStore.setUdfpsHidden(context, true, it) }
-                    if (!hideUdfpsBackground && !hideUdfpsForeground) {
+                    if (support has ShadeHostStatus.FINGERPRINT_SIZE && !hideUdfpsBackground && !hideUdfpsForeground) {
                         SliderRow("指纹背景大小",
                             value = udfpsSize, range = LockscreenFingerprintLayers.MIN_SIZE..LockscreenFingerprintLayers.MAX_SIZE,
                             unit = "%") { ShadeStore.setUdfpsSize(context, it) }
@@ -113,7 +119,7 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                     ToggleRow("视频悬浮窗保持高刷",
                         value = floatingCallRefresh) { ShadeStore.setFloatingCallRefresh(context, it) }
                     displayExtras()
-                    OutdoorRefreshOptions()
+                    OutdoorRefreshOptions(shadeHostSupport(section, true))
                 }
             }
         }
@@ -121,7 +127,9 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
             GroupTitle("状态栏")
             SettingsGroup {
                 ToggleRow("信号显示调整", value = signalDisplay) { ShadeStore.setSignalDisplay(context, it) }
-                if (pixelOs) ToggleRow("合并信号图标", value = mergeSignalIcons) { ShadeStore.setMergeSignalIcons(context, it) }
+                if (support has ShadeHostStatus.SIGNAL) {
+                    ToggleRow("合并信号图标", value = mergeSignalIcons) { ShadeStore.setMergeSignalIcons(context, it) }
+                }
                 SliderRow("通知图标大小", value = notificationIconScale, range = 80..120, unit = "%") {
                     ShadeStore.setIconScale(context, true, it)
                 }
@@ -145,11 +153,9 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
                     }
                 }
             }
-            if (pixelOs) {
-                QsSliderSettings()
-                QsGridSettings()
-            }
-            if (android.os.Build.VERSION.SDK_INT == 37 && android.os.Build.DEVICE == "dada") {
+            if (support has ShadeHostStatus.SLIDERS || mediaTile) QsSliderSettings(support, mediaTile)
+            QsGridSettings(support)
+            if (support has ShadeHostStatus.MIXER) {
                 GroupTitle("音量")
                 SettingsGroup {
                     ToggleRow("独立应用音量", value = appVolume) {
@@ -162,4 +168,30 @@ fun ShadeScreen(bottomInset: Dp = 0.dp, desktopExtras: @Composable () -> Unit = 
             }
         }
     }
+}
+
+internal infix fun Int.has(flag: Int): Boolean = this and flag != 0
+
+@Composable
+private fun shadeHostSupport(section: ShadeSection, display: Boolean): Int {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var support by remember(context, section, display) { mutableIntStateOf(0) }
+    DisposableEffect(context, lifecycle, section, display) {
+        var generation = 0
+        fun refresh() {
+            val requested = ++generation
+            ShadeHostStatus.read(context, display) { value -> if (requested == generation) support = value }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+            if (event == Lifecycle.Event.ON_PAUSE) generation++
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            generation++
+            lifecycle.removeObserver(observer)
+        }
+    }
+    return support
 }

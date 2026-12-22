@@ -33,10 +33,11 @@ final class NativeQsAdaptiveBrightness {
             var function2 = loader.loadClass("kotlin.jvm.functions.Function2");
             var brightness = loader.loadClass(ShadeStore.SYSTEM_UI + ".brightness.ui.compose.BrightnessSliderKt");
             var slider = QsTargets.brightnessSlider(brightness, modifier, composer);
+            if (slider.getParameterCount() != 18) return; // LOS supplies its own icon and native click callback.
             var scope = loader.loadClass("androidx.compose.foundation.layout.BoxScopeInstance");
             var box = scope.getField("INSTANCE").get(null);
             var alignment = loader.loadClass("androidx.compose.ui.Alignment");
-            var end = loader.loadClass("androidx.compose.ui.Alignment$Companion").getField("CenterEnd").get(null);
+            var end = QsTargets.alignment(alignment, "CenterEnd");
             var size = loader.loadClass("androidx.compose.foundation.layout.SizeKt")
                     .getMethod("size-3ABfNKs", modifier, float.class);
             var align = scope.getMethod("align", modifier, alignment);

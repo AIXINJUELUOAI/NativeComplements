@@ -57,9 +57,9 @@ final class NativeQsVolumeSlider {
     private Method drawSceneElement;
     private SliderContents compactSliders, expandedSliders;
     private int scrimColorId, revision;
-    private long transparentColor;
     private AudioManager audio;
     private boolean installed;
+    private boolean nativeBrightnessSlots;
     private String label;
 
     private record State(boolean enabled, int min, int max, int volume, int revision) { }
@@ -118,6 +118,7 @@ final class NativeQsVolumeSlider {
                         boolean.class, composer, int.class);
             }
             final Method pairedLayout = compactLayout;
+            final boolean nativeBrightness = pairedLayout.getParameterCount() == 6;
             layout.setAccessible(true);
             pairedLayout.setAccessible(true);
             var panel = SYSUI + ".volume.panel.component.volume.";
@@ -151,8 +152,10 @@ final class NativeQsVolumeSlider {
             }));
             captureBrightnessPalette(group, loader, composer, modifier, drawSlider.getParameterTypes()[10], stockAbi);
             installSceneElements(group, loader, composer, modifier);
-            installCompactBrightness(group, loader, composer, modifier, stockAbi);
-            adaptiveBrightness.install(group, loader, composer, modifier, emptyModifier, drawBrightness, () -> brightnessModel);
+            if (!nativeBrightness) {
+                installCompactBrightness(group, loader, composer, modifier);
+                adaptiveBrightness.install(group, loader, composer, modifier, emptyModifier, drawBrightness, () -> brightnessModel);
+            }
 
             try {
                 var text = QsTargets.unique(loader.loadClass("androidx.compose.material3.TextKt"), method -> {
@@ -174,8 +177,9 @@ final class NativeQsVolumeSlider {
                 finally { if (previous == null) hideHeading.remove(); else hideHeading.set(previous); }
             });
 
-            if (pairedLayout.getParameterCount() == 6) {
+            if (nativeBrightness) {
                 installBrightnessSlots(group, fragment, layout, pairedLayout, composer);
+                nativeBrightnessSlots = true;
             } else {
                 installPairedLayouts(group, layout, pairedLayout);
             }
@@ -406,7 +410,8 @@ final class NativeQsVolumeSlider {
                 || (expandedSliders != null && content == expandedSliders.volume()));
     }
 
-    private void captureBrightnessPalette(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier, Class<?> colors, boolean stockAbi) {
+    private void captureBrightnessPalette(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier,
+                                          Class<?> colors, boolean stockAbi) {
         try (var group = parent.group()) {
             var brightness = loader.loadClass(SYSUI + ".brightness.ui.compose.BrightnessSliderKt");
             var brightnessSlider = QsTargets.brightnessSlider(brightness, modifier, composer);
@@ -456,7 +461,7 @@ final class NativeQsVolumeSlider {
         } finally { call(endGroup, composer); }
     }
 
-    private void installCompactBrightness(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier, boolean stockAbi) {
+    private void installCompactBrightness(Hooks parent, ClassLoader loader, Class<?> composer, Class<?> modifier) {
         try (var group = parent.group()) {
             var container = loader.loadClass(SYSUI + ".qs.ui.viewmodel.QuickSettingsContainerViewModel");
             brightnessModelField = container.getDeclaredField("brightnessSliderViewModel");
@@ -468,28 +473,30 @@ final class NativeQsVolumeSlider {
             var brightness = loader.loadClass(prefix + "BrightnessSliderKt");
             var dimensions = loader.loadClass(prefix + "BrightnessSliderDimensions");
             var resource = loader.loadClass("androidx.compose.ui.res.ColorResources_androidKt");
-            if (stockAbi) {
+            try {
                 drawBrightness = brightness.getDeclaredMethod("BrightnessSliderContainer", brightnessModelField.getType(),
                         modifier, colors, dimensions, boolean.class, composer, int.class, int.class);
-                colorResource = resource.getMethod("colorResource", int.class, composer, int.class);
-                // The stock QQS caller passes packed transparent sRGB as a literal zero.
-                transparentColor = 0L;
-            } else {
+            } catch (NoSuchMethodException withoutBackgroundFlag) {
                 drawBrightness = brightness.getDeclaredMethod("BrightnessSliderContainer", brightnessModelField.getType(),
                         modifier, colors, dimensions, composer, int.class, int.class);
-                colorResource = resource.getMethod("colorResource", composer, int.class);
-                transparentColor = loader.loadClass("androidx.compose.ui.graphics.Color").getField("Transparent").getLong(null);
             }
+            try {
+                colorResource = resource.getMethod("colorResource", int.class, composer, int.class);
+            } catch (NoSuchMethodException compactColor) {
+                colorResource = resource.getMethod("colorResource", composer, int.class);
+            }
+            boolean backgroundFlag = drawBrightness.getParameterCount() == 8;
+            boolean colorIdFirst = colorResource.getParameterCount() == 3;
             if (!QsTargets.staticUi(drawBrightness) || colorResource.getReturnType() != long.class
                     || !java.lang.reflect.Modifier.isStatic(colorResource.getModifiers()))
                 throw new NoSuchMethodException("Quick Quick Settings brightness");
             compactBrightness = composableLambda.invoke(null, 0x5fdc6e11, true,
                     kotlinFunction(function2, args -> {
                         if (brightnessModel != null && scrimColorId != 0) {
-                            var tint = stockAbi ? call(colorResource, null, scrimColorId, args[0], 0)
+                            var tint = colorIdFirst ? call(colorResource, null, scrimColorId, args[0], 0)
                                     : call(colorResource, null, args[0], scrimColorId);
-                            var palette = brightnessColors.newInstance(transparentColor, tint);
-                            if (stockAbi) {
+                            var palette = brightnessColors.newInstance(0L, tint);
+                            if (backgroundFlag) {
                                 // As in the native QQS call, default both the dimensions and new flag.
                                 call(drawBrightness, null, brightnessModel, sliderModifier, palette, null, false, args[0], 0, 24);
                             } else {
@@ -571,6 +578,8 @@ final class NativeQsVolumeSlider {
     boolean supportsCompactBrightness() {
         return available() && drawSceneElement != null && compactBrightness != null && scrimColorId != 0;
     }
+
+    boolean supportsBrightnessPlacement() { return available() && (nativeBrightnessSlots || supportsCompactBrightness()); }
     boolean supportsAdaptiveBrightness() { return available() && adaptiveBrightness.available(); }
 
     void configurationChanged() {

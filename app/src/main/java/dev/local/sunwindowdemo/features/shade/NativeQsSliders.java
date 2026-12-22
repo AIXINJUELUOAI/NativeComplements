@@ -27,4 +27,11 @@ public final class NativeQsSliders {
         sliders.setEnabled(PREFERENCES.get(QsSliderPreferences.Option.MEDIA_SLIDER) != 0);
         sliders.configurationChanged();
     }
+
+    static int support() {
+        if (sliders == null || !sliders.available()) return 0;
+        return ShadeHostStatus.SLIDERS
+                | (sliders.supportsBrightnessPlacement() ? ShadeHostStatus.COMPACT_BRIGHTNESS : 0)
+                | (sliders.supportsAdaptiveBrightness() ? ShadeHostStatus.ADAPTIVE_BRIGHTNESS : 0);
+    }
 }

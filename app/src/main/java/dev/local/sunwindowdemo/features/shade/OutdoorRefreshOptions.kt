@@ -11,9 +11,9 @@ import dev.local.sunwindowdemo.features.shade.OutdoorRefreshSettings.Options
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshPolicy.Trigger
 
 @Composable
-internal fun OutdoorRefreshOptions() {
+internal fun OutdoorRefreshOptions(support: Int) {
+    if (!(support has ShadeHostStatus.FIXED_REFRESH)) return
     val context = LocalContext.current
-    if (!remember(context) { OutdoorRefreshSettings.supportedDevice() && PixelOsShade.supports(context) }) return
     var options by remember(context) { mutableStateOf(OutdoorRefreshSettings.read(context)) }
     DisposableEffect(context) {
         val prefs = ShadeStore.preferences(context)
@@ -27,7 +27,8 @@ internal fun OutdoorRefreshOptions() {
 
     ToggleRow("户外固定 120 Hz", value = options.enabled()) { save(Options(it, options.trigger(), options.brightness(), options.light())) }
     if (options.enabled()) {
-        Trigger.entries.forEach { trigger ->
+        val light = support has ShadeHostStatus.AMBIENT_LIGHT
+        Trigger.entries.filter { it != Trigger.LIGHT || light }.forEach { trigger ->
             val title = when (trigger) {
                 Trigger.MANUAL -> "手动触发"
                 Trigger.BRIGHTNESS -> "按亮度百分比触发"
@@ -42,7 +43,7 @@ internal fun OutdoorRefreshOptions() {
             Trigger.BRIGHTNESS -> SliderRow("屏幕亮度阈值", value = options.brightness(), range = 1..100, unit = "%") {
                 save(Options(true, options.trigger(), it, options.light()))
             }
-            Trigger.LIGHT -> SliderRow("环境光照度阈值", value = options.light() / 100, range = 1..300, unit = " lx",
+            Trigger.LIGHT -> if (light) SliderRow("环境光照度阈值", value = options.light() / 100, range = 1..300, unit = " lx",
                 valueLabel = { "${it * 100} lx" }) { save(Options(true, options.trigger(), options.brightness(), it * 100)) }
         }
     }

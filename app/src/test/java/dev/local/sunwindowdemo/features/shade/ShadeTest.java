@@ -24,6 +24,26 @@ public class ShadeTest {
     @Before public void reset() { ShadeStore.preferences(context).edit().clear().commit(); }
     @After public void restoreUid() { ShadowBinder.setCallingUid(Process.myUid()); }
 
+    @Test public void outdoorVotePreservesNativeProtectionAndNeverChangesTheNativeVotes() {
+        var votes = new android.util.SparseArray<Object>();
+        var desired = new Object();
+        var protective = java.util.List.of(9, 20, 22, 24);
+        Object systemVote = new Object();
+        votes.put(10, systemVote);
+        var adjusted = OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired);
+        assertNotSame(votes, adjusted);
+        assertSame(systemVote, adjusted.get(10));
+        assertSame(desired, adjusted.get(21));
+        assertNull(votes.get(21));
+        for (int priority : protective) {
+            votes.put(priority, systemVote);
+            assertSame(votes, OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired));
+            votes.remove(priority);
+        }
+        votes.put(21, systemVote);
+        assertSame(votes, OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired));
+    }
+
     @Test public void onlyEnabledLandscapeAtLeast600dpOverridesNative() {
         Configuration c = new Configuration();
         c.orientation = Configuration.ORIENTATION_LANDSCAPE;

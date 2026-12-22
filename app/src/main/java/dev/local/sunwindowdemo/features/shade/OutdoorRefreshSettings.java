@@ -2,7 +2,6 @@ package dev.local.sunwindowdemo.features.shade;
 
 import android.content.Context;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import dev.local.sunwindowdemo.features.shade.OutdoorRefreshPolicy.Trigger;
 
@@ -29,10 +28,6 @@ final class OutdoorRefreshSettings {
     }
 
     private OutdoorRefreshSettings() {}
-
-    static boolean supportedDevice() {
-        return Build.VERSION.SDK_INT == 37 && "dada".equals(Build.DEVICE);
-    }
 
     static Options read(Context context) {
         var prefs = ShadeStore.preferences(context);

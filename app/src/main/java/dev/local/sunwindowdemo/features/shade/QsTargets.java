@@ -42,11 +42,24 @@ final class QsTargets {
         return Modifier.isStatic(method.getModifiers()) && method.getReturnType() == void.class;
     }
 
+    static Object alignment(Class<?> type, String name) throws ReflectiveOperationException {
+        var companion = type.getField("Companion").get(null);
+        try {
+            return companion.getClass().getMethod("get" + name).invoke(companion);
+        } catch (NoSuchMethodException optimized) {
+            return companion.getClass().getField(name).get(null);
+        }
+    }
+
     static Method brightnessSlider(Class<?> type, Class<?> modifier, Class<?> composer) throws NoSuchMethodException {
         return unique(type, method -> {
             var args = method.getParameterTypes();
-            return staticUi(method) && method.getName().equals("BrightnessSlider") && args.length == 18
-                    && args[COMPOSER] == composer && args[TRACK_MODIFIER] == modifier;
+            if (!staticUi(method) || !method.getName().equals("BrightnessSlider")) return false;
+            if (args.length == 20) {
+                return args[11] == modifier && args[16] == composer
+                        && args[2] == boolean.class && args[9].getName().equals("kotlin.jvm.functions.Function1");
+            }
+            return args.length == 18 && args[COMPOSER] == composer && args[TRACK_MODIFIER] == modifier;
         });
     }
 }

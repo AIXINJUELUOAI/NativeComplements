@@ -1098,6 +1098,81 @@ def main() -> None:
     has(f"{telecom}/callfiltering/CallFilteringResult.java", r"public static class Builder", "LOS filtering builder")
     has(f"{telecom}/callfiltering/CallFilteringResult.java", r"public static Builder from\(", "LOS filtering builder.from")
 
+    ui = "frameworks_base/packages/SystemUI/src/com/android/systemui"
+    volume = f"{ui}/volume/dialog"
+    has(f"{volume}/ui/binder/VolumeDialogViewBinder.kt",
+        r"private val viewModel: VolumeDialogViewModel,", "LOS native mixer private view model")
+    has(f"{volume}/ui/binder/VolumeDialogViewBinder.kt",
+        r"fun CoroutineScope\.bind\(dialog: Dialog, isVolumeDialogVertical: Boolean = true\)", "LOS three-argument bind")
+    has(f"{volume}/ui/viewmodel/VolumeDialogViewModel.kt",
+        r"private val touchableBoundsViews: MutableCollection<View>", "LOS native mixer touchable owner")
+    has(f"{volume}/VolumeDialog.kt", r"bind\(this@VolumeDialog, isVolumeDialogVertical\)", "LOS native volume binder caller")
+    has(f"{volume}/VolumeDialog.kt",
+        r"if \(volumePanelOnLeft\)\s*View\.LAYOUT_DIRECTION_RTL.*LineageSettings\.Secure\.VOLUME_PANEL_ON_LEFT",
+        "LOS native panel position and inherited layout direction")
+    has(f"{volume}/settings/ui/binder/VolumeDialogSettingsButtonViewBinder.kt",
+        r"R\.id\.volume_dialog_settings.*button\.setOnClickListener \{ viewModel\.onButtonClicked\(\) \}",
+        "LOS native settings action")
+    has("frameworks_base/packages/SystemUI/res/layout/volume_dialog.xml",
+        r'<androidx\.constraintlayout\.widget\.ConstraintLayout.*android:id="@\+id/volume_dialog_main_slider_container"'
+        r'.*android:id="@\+id/volume_dialog_floating_sliders_container"', "LOS native volume constraints")
+    has("frameworks_base/packages/SystemUI/AndroidManifest.xml",
+        r'android:name="android.permission.MODIFY_AUDIO_ROUTING"', "LOS native playback authorization")
+    has("frameworks_base/media/java/android/media/AudioPlaybackConfiguration.java",
+        r"PLAYER_TYPE_AAUDIO = 13;.*IPlayer getIPlayer\(\).*dest\.writeStrongInterface",
+        "LOS AAudio type and native player endpoint")
+    has("frameworks_base/media/java/android/media/PlayerProxy.java", r"public void applyVolumeShaper\(", "LOS VolumeShaper")
+    has("frameworks_base/services/core/java/com/android/server/audio/PlaybackActivityMonitor.java",
+        r"AudioSystem\.newAudioPlayerId\(\).*void releasePlayer\(int piid, int binderUid\)", "LOS native player lifecycle")
+    has(f"{ui}/keyguard/ui/view/DeviceEntryIconView.kt",
+        r"attrs: AttributeSet\?.*defStyleAttrs: Int = 0,.*logger: TouchHandlingViewLogger\? = null",
+        "LOS original device entry constructor")
+    has(f"{ui}/keyguard/ui/view/DeviceEntryIconView.kt",
+        r"IconType\.FINGERPRINT -> lockIconState\[0\] = android\.R\.attr\.state_middle", "LOS fingerprint image state")
+    has(f"{ui}/keyguard/ui/binder/DeviceEntryIconViewBinder.kt",
+        r"fgIconView\.setImageState\(\s*view\.getIconState\(viewModel\.type, viewModel\.useAodVariant\),", "LOS fingerprint bind")
+    has(f"{ui}/statusbar/phone/StatusIconContainer.java",
+        r"mIgnoredSlots\.contains\(icon\.getSlot\(\)\)", "LOS native signal filtering")
+    has("frameworks_base/core/res/res/values/config.xml",
+        r'name="status_bar_wifi">wifi</string>.*name="status_bar_mobile">mobile</string>.*'
+        r'name="status_bar_stacked_mobile">stacked_mobile</string>', "LOS native signal slots")
+    qs = f"{ui}/qs/panels/ui/compose"
+    has(f"{qs}/infinitegrid/CommonTile.kt", r"fun LargeTileLabels\(.*private fun TileLabel\(", "LOS native labels")
+    has(f"{qs}/infinitegrid/Tile.kt", r"fun ContentScope\.Tile\(.*private fun TileExpandable\(.*"
+        r'label = "QSTileCornerRadius"', "LOS native tile shape")
+    has(f"{ui}/brightness/ui/compose/BrightnessSlider.kt",
+        r"if \(hasAutoBrightness && showAutoBrightness\).*drawAutoBrightnessButton\(autoMode = autoMode, onIconClick = onIconClick\)"
+        r".*LineageSettings\.Secure\.QS_SHOW_AUTO_BRIGHTNESS.*onIconClick = \{ viewModel\.onIconClick\(\) \}",
+        "LOS native adaptive brightness control")
+    display = "frameworks_base/services/core/java/com/android/server/display"
+    has(f"{display}/DisplayPowerController.java",
+        r"private DisplayDevice mDisplayDevice;.*mHandler = new DisplayControllerHandler\(handler\.getLooper\(\)\);"
+        r".*private void sendUpdatePowerState\(\)",
+        "LOS display owner, panel and handler")
+    has(f"{display}/DisplayPowerController.java", r"private final BrightnessRangeController mBrightnessRangeController;",
+        "LOS display range owner")
+    has(f"{display}/BrightnessRangeController.java",
+        r"private final HighBrightnessModeController mHbmController;.*"
+        r"boolean isHbmCurrentlyAllowed\(\) \{\s*return mHbmController\.isHbmCurrentlyAllowed\(\);",
+        "LOS nested HBM controller")
+    has(f"{display}/HighBrightnessModeController.java",
+        r"return !mIsHdrLayerPresent\s*&& \(mIsAutoBrightnessEnabled && mIsTimeAvailable && mIsInAllowedAmbientRange"
+        r"\s*&& !mIsBlockedByLowPowerMode\);", "LOS native HBM protections")
+    has(f"{display}/HighBrightnessModeController.java",
+        r"int getHighBrightnessMode\(\).*private void updateHbmMode\(\).*return BrightnessInfo\.HIGH_BRIGHTNESS_MODE_SUNLIGHT;",
+        "LOS native HBM status and update")
+    has(f"{display}/mode/DisplayModeDirector.java",
+        r"public void start\(SensorManager sensorManager\)", "LOS display start")
+    has(f"{display}/mode/DisplayModeDirector.java",
+        r"getDesiredDisplayModeSpecs\(int displayId\) \{\s*synchronized \(mLock\) \{\s*"
+        r"SparseArray<Vote> votes = mVotesStorage\.getVotes\(displayId\);\s*"
+        r"Display\.Mode\[\] modes = mSupportedModesByDisplay\.get\(displayId\);",
+        "LOS synchronized default display vote owner")
+    has(f"{display}/mode/VotesStorage.java", r"SparseArray<Vote> getVotes\(int displayId\).*GLOBAL_ID", "LOS merged native votes")
+    for priority in ("FLICKER_REFRESH_RATE_SWITCH", "LOW_POWER_MODE_RENDER_RATE", "SKIN_TEMPERATURE", "UDFPS"):
+        has(f"{display}/mode/Vote.java", rf'return "PRIORITY_{priority}";', f"LOS refresh priority {priority}")
+    print("PASS: LOS native panel side, playback ownership, fingerprint, native QS controls and display protection")
+
     print("PASS: LineageOS 24.0 source contract "
           "(framework/window, SystemUI, Launcher3/iconloader, Telecom, SMS/telephony); "
           "static source only, no device behavior implied")

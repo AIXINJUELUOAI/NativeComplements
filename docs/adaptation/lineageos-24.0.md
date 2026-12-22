@@ -21,7 +21,8 @@
 | 锁屏与弹幕 | 锁屏按实际交互处理器核验当前和即将进入的状态，保留指纹、认证和内容命中保护；弹幕仅替换已识别的原生横幅决策，保留全屏意图 |
 | 导航 | 保既有 SystemUI／Taskbar owner、显示器及原生手势边界，不恢复旧逐应用模板 |
 | 横屏双栏 | 保 Pixel 字段／emit；LOS getter 在真实 repository 的 Resources 身份及精确求值调用栈内逐次投影，配置刷新 callback 为必要条件；不把 suspend collect 当异步作用域，不写 Flow 或强开 Scene／Dual |
-| 快捷设置 | Compose 三槽位保留原生磁贴和媒体内容，只在本次布局中投影亮度槽；底置遇到原生横排无底部槽时使用上方槽。网格按 `ConfigurationRepository` 接口与原生 Flow getter 接入，保留原生采集和取消。经归档核实的 Pixel 布局及 R8 入口继续独立解析 |
+| 快捷设置 | 紧凑与展开布局均有三个原生槽，保留磁贴和媒体内容、原生自动亮度按钮及点击。底置遇到原生横排无底部槽时使用上方槽。网格按 `ConfigurationRepository` 与原生 Flow getter 接入，保留原生采集和取消。 |
+| [独立应用音量、指纹与显示](<contracts/device-services.md>) | astonc 原生 `bind` 接收 scope、dialog、方向，竖向面板保留原生左右位置；`viewModel` 和触区集合为 Kotlin 私有成员。指纹外观核实际图层与状态。手动 HBM 从 `BrightnessRangeController` 绑定实际控制器并读其限制字段；户外刷新率复核本机模式、原生锁和投票。 |
 | 信号／旋转 | Kotlin 静态 binder 与接口 getter 局部接入；保原生订阅、输入、点击和超时，各组 deopt／安装失败局部回滚 |
 | 自启动管理 | 从 Settings 的 `Allow background usage` 追到 `OP_RUN_ANY_IN_BACKGROUND` 与电源名单。按目标接入服务准入、Job 约束及额度、闹钟策略、进程冻结和例行回收、节电网络及部分唤醒锁。使用原生最近任务事件确认用户移除，配置、包、输入法和 Thanox 状态由事件更新。内联常量按固定源码核对；完整豁免和同进程保活须以设备行为确认 |
 | 暗处 AOD | mDozeHost 接口／实现按可赋值关系解析，保用户、系统 AOD、原生省电和接近保护；不丢已有接近事件回调 |

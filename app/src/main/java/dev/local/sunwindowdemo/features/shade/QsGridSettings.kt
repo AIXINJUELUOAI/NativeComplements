@@ -11,7 +11,11 @@ import dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option
 import dev.local.sunwindowdemo.features.shade.QsGridPreferences.Option.*
 
 @Composable
-internal fun QsGridSettings() {
+internal fun QsGridSettings(support: Int) {
+    val grid = support has ShadeHostStatus.GRID
+    val round = support has ShadeHostStatus.ROUND
+    val labels = support has ShadeHostStatus.LABELS
+    if (!grid && !round && !labels) return
     val context = LocalContext.current
     var values by remember(context) { mutableStateOf(Option.entries.associateWith { QsGridPreferences.read(context, it) }) }
     DisposableEffect(context) {
@@ -23,20 +27,26 @@ internal fun QsGridSettings() {
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     val update = { option: Option, value: Int -> QsGridPreferences.set(context, option, value) }
-    GroupTitle("磁贴外观")
-    SettingsGroup {
-        ToggleRow("原生圆形磁贴",
-            value = values.getValue(ROUND_TILES) != 0) { update(ROUND_TILES, if (it) 1 else 0) }
-        SliderRow("磁贴标签字号", value = values.getValue(LABEL_SIZE), range = LABEL_SIZE.min..LABEL_SIZE.max, unit = "%") {
-            update(LABEL_SIZE, it)
-        }
-        SliderRow("磁贴副标签字号", value = values.getValue(SECONDARY_LABEL_SIZE),
-            range = SECONDARY_LABEL_SIZE.min..SECONDARY_LABEL_SIZE.max, unit = "%") {
-            update(SECONDARY_LABEL_SIZE, it)
+    if (round || labels) {
+        GroupTitle("磁贴外观")
+        SettingsGroup {
+            if (round) ToggleRow("原生圆形磁贴",
+                value = values.getValue(ROUND_TILES) != 0) { update(ROUND_TILES, if (it) 1 else 0) }
+            if (labels) {
+                SliderRow("磁贴标签字号", value = values.getValue(LABEL_SIZE), range = LABEL_SIZE.min..LABEL_SIZE.max, unit = "%") {
+                    update(LABEL_SIZE, it)
+                }
+                SliderRow("磁贴副标签字号", value = values.getValue(SECONDARY_LABEL_SIZE),
+                    range = SECONDARY_LABEL_SIZE.min..SECONDARY_LABEL_SIZE.max, unit = "%") {
+                    update(SECONDARY_LABEL_SIZE, it)
+                }
+            }
         }
     }
-    GridOrientation("竖屏磁贴数量", PORTRAIT_COLUMNS, PORTRAIT_ROWS, PORTRAIT_COMPACT_ROWS, values, update)
-    GridOrientation("横屏磁贴数量", LANDSCAPE_COLUMNS, LANDSCAPE_ROWS, LANDSCAPE_COMPACT_ROWS, values, update)
+    if (grid) {
+        GridOrientation("竖屏磁贴数量", PORTRAIT_COLUMNS, PORTRAIT_ROWS, PORTRAIT_COMPACT_ROWS, values, update)
+        GridOrientation("横屏磁贴数量", LANDSCAPE_COLUMNS, LANDSCAPE_ROWS, LANDSCAPE_COMPACT_ROWS, values, update)
+    }
 }
 
 @Composable

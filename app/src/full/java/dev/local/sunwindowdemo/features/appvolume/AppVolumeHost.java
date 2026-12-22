@@ -27,6 +27,7 @@ import java.util.function.Consumer;
 /** SystemUI-only AAudio attenuation, sharing the window/call multiplier owner. */
 public final class AppVolumeHost {
     public static final String ACTION="dev.nativecomplements.module.APP_VOLUME_GAIN";
+    public static final String STATUS="dev.nativecomplements.module.APP_VOLUME_GAIN_STATUS";
     private static final String SYSTEM_UI="com.android.systemui";
     private final Context context;
     private final Handler worker;
@@ -79,7 +80,7 @@ public final class AppVolumeHost {
     }
 
     static void install(Hooks module,ClassLoader loader,Consumer<String> note,Supplier<PlaybackPorts.Volume> playback){
-        if(Build.VERSION.SDK_INT!=37||!"dada".equals(Build.DEVICE))return;
+        if(Build.VERSION.SDK_INT!=37)return;
         try{
             Class<?> service=Class.forName("com.android.server.audio.AudioService",false,loader);
             Method ready=service.getDeclaredMethod("systemReady");
@@ -105,7 +106,7 @@ public final class AppVolumeHost {
                 }
                 return result;
             });
-        }catch(Exception failure){note.accept("APP_VOLUME_GAIN_UNAVAILABLE "+failure.getClass().getSimpleName());}
+        }catch(Exception | LinkageError failure){note.accept("APP_VOLUME_GAIN_UNAVAILABLE "+failure.getClass().getSimpleName());}
     }
 
     static void connect(Context context,PlaybackPorts.Volume gain)throws Exception{
@@ -125,9 +126,10 @@ public final class AppVolumeHost {
                 observing=true;
                 context.registerReceiver(new BroadcastReceiver(){
                     @Override public void onReceive(Context c,Intent intent){
-                        setResultCode(host.receive(getSentFromUid(),intent)?1:0);
+                        if(!isOrderedBroadcast() || getSentFromUid()!=host.systemUiUid)return;
+                        setResultCode(STATUS.equals(intent.getAction()) || host.receive(getSentFromUid(),intent)?1:0);
                     }
-                },new IntentFilter(ACTION),null,handler,Context.RECEIVER_EXPORTED);
+                },volumeActions(),null,handler,Context.RECEIVER_EXPORTED);
             }catch(RuntimeException | LinkageError failure){
                 if(observing)try{host.manager.unregisterAudioPlaybackCallback(callback);}catch(RuntimeException ignored){}
                 throw failure;
@@ -136,6 +138,12 @@ public final class AppVolumeHost {
             thread.quit();
             throw failure;
         }
+    }
+
+    private static IntentFilter volumeActions(){
+        var filter=new IntentFilter(ACTION);
+        filter.addAction(STATUS);
+        return filter;
     }
 
     boolean receive(int sender,Intent intent){
@@ -206,6 +214,14 @@ public final class AppVolumeHost {
         Bundle extras=new Bundle();extras.putBinder("owner",owner);
         Intent request=new Intent(ACTION).setPackage("android").putExtras(extras)
                 .putExtra("uid",uid).putExtra("package",pkg).putExtra("level",level).putExtra("reset",reset);
+        request(context,handler,request,complete);
+    }
+
+    public static void status(Context context,Handler handler,Consumer<Boolean> complete){
+        request(context,handler,new Intent(STATUS).setPackage("android"),complete);
+    }
+
+    private static void request(Context context,Handler handler,Intent request,Consumer<Boolean> complete){
         try{
             context.sendOrderedBroadcast(request,null,BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle(),
                     new BroadcastReceiver(){

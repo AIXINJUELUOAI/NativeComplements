@@ -16,6 +16,8 @@ manifest 中的 [AOSP Launcher3](https://android.googlesource.com/platform/packa
 | [系统界面与桌面](<contracts/system-ui.md>) | 横屏双栏可在 Hydrated `ShadeConfigRepository.updateFromResources` 的原生求值中投影，沿配置回调刷新。QS 展开布局仍有亮度／磁贴／媒体三个槽，紧凑布局为磁贴／媒体两个槽。Pixel Launcher 的 Taskbar 刷新、负一屏 overlay 重建均核到了原生调用。 |
 | [通信、设置与设备服务](<contracts/interaction.md#来电和短信>) | 来电原生过滤、短信阻止状态和永久删除、Settings 应用详情取图继续使用现有接线。原厂触控、手动 HBM、户外刷新率和配件控制仍依各自的[设备能力](<contracts/device-services.md>)。 |
 
+QPR2 的音量面板 `bind` 源码另有 `shouldAnimateVisibility`；两槽紧凑布局的亮度使用当前原生滑条模型。指纹外观取原生传感器能力和指纹图标绑定。手动 HBM 绑定 `DisplayPowerController` 的直接控制器，从 `HighBrightnessModeState` 读取实际限制；户外刷新率在原生投票时复核默认面板模式及保护。Pixel Launcher 的预置 DEX 只验证桌面与 Quickstep。
+
 ## 验证范围
 
 [源码与 DEX 检查](<../../tests/verify_pixelos17.py>)固定 manifest、相关仓库提交和两份 Launcher APK 的摘要，可用 `--manifest`、`--source` 指定浅克隆目录。检查包事件、资料锁、任务与服务出口、SystemUI 求值，并读取原 APK 的真实声明与调用关系。SystemUI／Framework 的发行 DEX、ART Hook 命中及[设备效果](<../testing/device-acceptance.md>)需要分别验证。

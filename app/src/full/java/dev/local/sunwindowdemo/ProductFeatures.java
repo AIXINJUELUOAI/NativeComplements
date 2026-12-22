@@ -72,6 +72,8 @@ public final class ProductFeatures {
         }));
     }
     static void connectSystemUi(android.app.Application app,Consumer<String> note){
+        isolated("SHADE_STATUS",note,()->dev.local.sunwindowdemo.features.shade.ShadeHostStatus.connect(app,
+            ()->dev.local.sunwindowdemo.features.appvolume.MediaVolumeModule.available(app)));
         isolated("SHADE_CONNECT",note,()->dev.local.sunwindowdemo.features.shade.LandscapeShade.connect(app));
         isolated("STATUS_BAR_CONNECT",note,()->dev.local.sunwindowdemo.features.shade.StatusBarOffset.connect(app));
         isolated("SignalDisplay",note,()->dev.local.sunwindowdemo.features.shade.SignalDisplay.connect(app));
