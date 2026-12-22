@@ -72,12 +72,16 @@ final class Geometry {
         return y==base.y()?base:new Placement(base.width(),base.height(),base.scale(),base.x(),y);
     }
     static final int MAX_LOGICAL_SHORT_DP = 412;
+    /** Portrait large screens size the canvas from their width instead of the landscape height cap. */
+    static final float PORTRAIT_SHORT_RATIO = .72f;
 
     static int logicalShort(int displayWidth, int displayHeight, int densityDpi) {
         int physicalShort = Math.min(displayWidth, displayHeight);
         if (physicalShort <= 0 || densityDpi <= 0) return physicalShort;
         int cap = Math.round(MAX_LOGICAL_SHORT_DP * (densityDpi / 160f));
-        return cap > 0 ? Math.min(physicalShort, cap) : physicalShort;
+        if (cap <= 0 || cap >= physicalShort) return physicalShort;
+        if (displayHeight > displayWidth) cap = Math.max(cap, Math.round(physicalShort * PORTRAIT_SHORT_RATIO));
+        return Math.min(physicalShort, cap);
     }
 
     static Placement place(int logicalShort, boolean appLandscape,
@@ -100,7 +104,8 @@ final class Geometry {
         float scale;
         if (capped) {
             if (displayPortrait) {
-                scale = Math.min(appLandscape ? .90f : .80f, fit);
+                // Native density: a portrait canvas is shown 1:1; a landscape one spans 90% width.
+                scale = Math.min(appLandscape ? .90f * (right - left) / w : 1f, fit);
             } else {
                 float base = Math.min(1f, fit);
                 // Leave room for the rightward +10% handle feedback on a landscape canvas.

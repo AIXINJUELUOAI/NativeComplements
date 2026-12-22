@@ -2513,9 +2513,14 @@ final class WindowEngine {
             Rect displayBounds = (Rect) a.call(display, "getBounds");
             Rect safe = safeArea(display);
             Rect mini = safeArea(display,false);
-            float density=a.config(display,false).densityDpi/160f;
+            int densityDpi=a.config(display,false).densityDpi;
+            float density=densityDpi/160f;
             int margin=Math.round(density*(displayBounds.width()>displayBounds.height()?4:12));
-            boolean capped=s.logicalShort<Math.min(displayBounds.width(),displayBounds.height());
+            int physicalShort=Math.min(displayBounds.width(),displayBounds.height());
+            // Large-screen canvases follow the display orientation; uncapped phone canvases never change here.
+            int fitted=Geometry.logicalShort(displayBounds.width(),displayBounds.height(),densityDpi);
+            if(s.logicalShort<physicalShort&&fitted<physicalShort)s.logicalShort=fitted;
+            boolean capped=s.logicalShort<physicalShort;
             Geometry.Placement p = Geometry.place(s.logicalShort, s.landscape,
                 safe.left, safe.top, safe.right, safe.bottom, margin, capped);
             s.defaultScale=p.scale();

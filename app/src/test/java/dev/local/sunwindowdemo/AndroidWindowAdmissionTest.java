@@ -205,6 +205,9 @@ public class AndroidWindowAdmissionTest {
         a.call(nativeConfig,"setWindowingMode",new Class<?>[]{int.class},1);a.call(nativeConfig,"setAlwaysOnTop",new Class<?>[]{int.class},2);
         WindowEngine.Session snapshot;
         synchronized(LOCK){snapshot=adapter.snapshot(task,"example.app","token",false,null);}
+        assertEquals(1152,snapshot.logicalShort);
+        task.display.width=2560;task.display.height=1600;
+        synchronized(LOCK){snapshot=adapter.snapshot(task,"example.app","token",false,null);}
         assertEquals(901,snapshot.logicalShort);
     }
 }
