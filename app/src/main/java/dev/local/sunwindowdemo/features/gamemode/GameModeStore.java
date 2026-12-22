@@ -10,6 +10,8 @@ public final class GameModeStore {
     public static final String AUTHORITY="dev.nativecomplements.module.gamemode";
     public static final String CHANGED="dev.nativecomplements.module.GAMEMODE_CHANGED";
     public static final String CORNER_REGIONS="dev.nativecomplements.module.GAME_CORNER_REGIONS";
+    public static final String GESTURE_GUARD_STATE="dev.nativecomplements.module.GAME_GESTURE_GUARD";
+    public static final String TOP_TRANSIENT_ALLOWED="dev.nativecomplements.module.GAME_TOP_TRANSIENT_ALLOWED";
     public static final int APP_LIMIT=512;
     public static final int QUICK_LIMIT=12;
     public static final String SIDE_LEFT="left",SIDE_RIGHT="right";
@@ -30,6 +32,7 @@ public final class GameModeStore {
         out.putBoolean("brightness",p.getBoolean("brightness",false));
         out.putBoolean("corner_rejection",p.getBoolean("corner_rejection",false));
         out.putBoolean("corner_show_regions",p.getBoolean("corner_show_regions",false));
+        out.putBoolean("gesture_guard",p.getBoolean("gesture_guard",false));
         Object radius=p.getAll().get("corner_radius_percent"); // Preserve the first test build's integer value.
         out.putFloat("corner_radius_percent",clampCornerRadius(c,radius instanceof Number?((Number)radius).floatValue():GameCornerGeometry.DEFAULT_PERCENT));
         out.putStringArrayList("apps",new ArrayList<>(games(p)));
@@ -56,6 +59,7 @@ public final class GameModeStore {
         prefs(c).edit().remove(handleSideKey(landscape)).remove(handlePositionKey(landscape)).apply();changed(c);
     }
     public static void cornerRejection(Context c,boolean enabled){prefs(c).edit().putBoolean("corner_rejection",enabled).apply();changed(c);}
+    public static void gestureGuard(Context c,boolean enabled){prefs(c).edit().putBoolean("gesture_guard",enabled).apply();changed(c);}
     public static void showCornerRegions(Context c,boolean enabled){prefs(c).edit().putBoolean("corner_show_regions",enabled).apply();changed(c);}
     private static float clampCornerRadius(Context c,float percent){
         android.graphics.Rect bounds=c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();

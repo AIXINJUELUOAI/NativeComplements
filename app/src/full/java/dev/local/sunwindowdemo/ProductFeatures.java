@@ -17,6 +17,7 @@ final class ProductFeatures {
         dev.local.sunwindowdemo.features.manualhbm.ManualHbmModule.install(module,loader,note);
         installUndimSuggestion(module,loader,note);
         dev.local.sunwindowdemo.features.edgetouch.EdgeInputFilter.install(module,loader,note);
+        dev.local.sunwindowdemo.features.gamemode.GameGestureServerGuard.install(module,loader,note);
         dev.local.sunwindowdemo.features.motion.MotionAccess.install(module,loader,note);
         dev.local.sunwindowdemo.features.background.BackgroundHost.install(module,loader,note);
         dev.local.sunwindowdemo.features.callrefresh.FloatingCallRefresh.install(module,loader,note);
@@ -35,6 +36,7 @@ final class ProductFeatures {
         RotationSuggestion.install(module,loader,note);
         dev.local.sunwindowdemo.features.shade.NativeQsGridHost.install(module,loader,note);
         dev.local.sunwindowdemo.features.bluetooth.BluetoothCenter.install(module,loader,note);
+        dev.local.sunwindowdemo.features.gamemode.GameShadeGestureGuard.install(module,loader,note);
     }
     static void installNotifications(XposedModule module,ClassLoader loader,Consumer<String> note){
         installSuggestionNotifications(module,loader,note);
@@ -58,7 +60,11 @@ final class ProductFeatures {
         LauncherRotationSuggestion.install(module,loader,note);
         DesktopDoubleTap.install(module,loader,note);
     }
-    static void connectLauncher(Context context){LauncherRotationSuggestion.connect(context);DesktopDoubleTap.connect(context);}
+    static void connectLauncher(Context context){
+        LauncherRotationSuggestion.connect(context);
+        DesktopDoubleTap.connect(context);
+        dev.local.sunwindowdemo.features.gamemode.GameNavGestureGuard.connect(context);
+    }
     static HostExtras hostExtras(Context context){return new FullHostExtras(context);}
 
     private static void installUndimSuggestion(XposedModule module,ClassLoader loader,Consumer<String> note){
@@ -148,6 +154,10 @@ final class ProductFeatures {
         public int gameHandleInput(android.view.MotionEvent event,Runnable claim){
             GameModeHost game=gameMode;
             return game==null?GameHandleSwipe.PASS:game.handleSwipeInput(event,claim);
+        }
+        public boolean gameBackGestureBlocked(android.view.MotionEvent event,int leftEdgePx,int rightEdgePx,boolean handleObserved){
+            GameModeHost game=gameMode;
+            return game!=null&&game.backGestureBlocked(event,leftEdgePx,rightEdgePx,handleObserved);
         }
         public void environment(String foreground,boolean fullscreen,boolean systemFocus,String title,boolean keyboard,boolean screenshotVisible,boolean panelShown,boolean openWaitShown,int imeTop,String actualForeground){
             boolean suspended=BarrageHost.shouldSuspend(systemFocus,title,keyboard,panelShown,openWaitShown);

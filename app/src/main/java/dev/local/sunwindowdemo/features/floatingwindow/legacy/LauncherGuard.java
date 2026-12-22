@@ -52,6 +52,7 @@ public final class LauncherGuard extends XposedModule {
                         if(e.getActionMasked()==MotionEvent.ACTION_DOWN&&claims++<30)note("GUARD_OWNED corner-stream");
                         return null;
                     }
+                    if(dev.local.sunwindowdemo.features.gamemode.GameNavGestureGuard.shouldBlock(e,(Integer)displayId.invoke(e),context))return null;
                     return chain.proceed();
                 }
                 return chain.proceed();
@@ -98,6 +99,6 @@ public final class LauncherGuard extends XposedModule {
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
         context.sendBroadcast(new Intent(QUERY).setPackage(BackBridge.PACKAGE),null,android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
-    private void disconnect(){gate.disable();SwipeMini.configure(null,true);DefaultWindowNavigation.configure(null);visualLease=null;if(context!=null&&receiver!=null)try{context.unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(context!=null&&historyReceiver!=null)try{context.unregisterReceiver(historyReceiver);}catch(RuntimeException ignored){}context=null;receiver=null;historyReceiver=null;}
+    private void disconnect(){gate.disable();dev.local.sunwindowdemo.features.gamemode.GameNavGestureGuard.disconnect();SwipeMini.configure(null,true);DefaultWindowNavigation.configure(null);visualLease=null;if(context!=null&&receiver!=null)try{context.unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(context!=null&&historyReceiver!=null)try{context.unregisterReceiver(historyReceiver);}catch(RuntimeException ignored){}context=null;receiver=null;historyReceiver=null;}
     private void note(String s){try{log(4,"CornerGuard",s);}catch(Throwable ignored){}}
 }

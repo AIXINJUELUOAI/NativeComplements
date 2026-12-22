@@ -15,7 +15,9 @@ import android.widget.FrameLayout
 import dev.local.sunwindowdemo.features.gamemode.GameModePolicy
 import dev.local.sunwindowdemo.features.gamemode.GameModeStore
 import dev.local.sunwindowdemo.features.gamemode.GameCornerGeometry
+import dev.local.sunwindowdemo.features.gamemode.GameGestureGuardPolicy
 import dev.local.sunwindowdemo.features.gamemode.GameHandleGeometry
+import dev.local.sunwindowdemo.features.gamemode.GameShadeGestureGuard
 import java.util.concurrent.Executors
 
 /** Only this small edge target excludes Back; the rest of the display remains native. */
@@ -112,11 +114,16 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
     private var cornerExclusions = intArrayOf()
     private var cornerWidth = 0
     private var cornerHeight = 0
+    private val backPolicy = GameGestureGuardPolicy()
+    @Volatile private var gestureGuardActive = false
+    @Volatile private var gestureGuardWidth = 0
     private val cornerHeartbeat = object : Runnable {
         override fun run() {
             if (closed) return
             publishCorners()
-            if (config.getBoolean("enabled") && config.getBoolean("corner_rejection")) main.postDelayed(this, 1000)
+            publishGestureGuard()
+            if (config.getBoolean("enabled") && (config.getBoolean("corner_rejection") || config.getBoolean("gesture_guard")))
+                main.postDelayed(this, 1000)
         }
     }
     fun protectedRects(rectangles: IntArray) { cornerProtected = rectangles.clone(); publishCorners() }
@@ -147,6 +154,50 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
             .putExtra("protected", protected).putExtra("package", if (enabled) foreground else ""), null,
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle())
     }
+    private fun publishGestureGuard() {
+        val bounds = wm.currentWindowMetrics.bounds
+        val active = !closed && cornerConfigLive && config.getBoolean("gesture_guard") && gaming() &&
+            foreground == actualForeground && !expanded && !collapsing
+        if (!active && gestureGuardActive) {
+            backPolicy.reset()
+            GameShadeGestureGuard.reset()
+        }
+        gestureGuardActive = active
+        gestureGuardWidth = if (active) bounds.width() else 0
+        GameShadeGestureGuard.setActive(active)
+        val intent = Intent(GameModeStore.GESTURE_GUARD_STATE)
+            .putExtra("active", active)
+            .putExtra("package", if (active) foreground else "")
+            .putExtra("width", if (active) bounds.width() else 0)
+            .putExtra("height", if (active) bounds.height() else 0)
+            .putExtra("density", context.resources.displayMetrics.density)
+        val options = android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+        context.sendBroadcast(Intent(intent).setPackage("android"), null, options)
+        for (launcher in dev.local.sunwindowdemo.core.LauncherTargets.targets(context)) {
+            context.sendBroadcast(Intent(intent).setPackage(launcher), null, options)
+        }
+    }
+    fun backGestureBlocked(event: MotionEvent, leftEdgePx: Int, rightEdgePx: Int, gameHandleObserved: Boolean): Boolean {
+        if (!gestureGuardActive) return false
+        if (gameHandleObserved) return true
+        val finger = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+        val edge = if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val width = gestureGuardWidth
+            val defaultEdge = dp(32)
+            val left = if (leftEdgePx > 0) leftEdgePx else defaultEdge
+            val right = if (rightEdgePx > 0) rightEdgePx else defaultEdge
+            when {
+                width <= 0 || !finger || event.pointerCount != 1 -> null
+                event.x <= left -> GameGestureGuardPolicy.Edge.LEFT_BACK
+                event.x >= width - right -> GameGestureGuardPolicy.Edge.RIGHT_BACK
+                else -> null
+            }
+        } else null
+        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+        val threshold = maxOf(slop, dp(24).toFloat())
+        return backPolicy.onTouch(edge, event.actionMasked, event.deviceId, event.downTime, event.eventTime,
+            event.pointerCount, finger, event.x, event.y, slop, threshold)
+    }
     private var fullscreen = false
     private var blocked = true
     private var closed = false
@@ -166,12 +217,19 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
     private val iconsReloaded = Runnable { main.post { if (!closed) load() } }
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.action == Intent.ACTION_SCREEN_OFF) { blocked = true; hide(); publishCorners(); return }
+            if (i.action == Intent.ACTION_SCREEN_OFF) { blocked = true; hide(); publishCorners(); publishGestureGuard(); return }
+            if (i.action == GameModeStore.TOP_TRANSIENT_ALLOWED) {
+                if (sentFromUid == android.os.Process.SYSTEM_UID) GameShadeGestureGuard.grantTopGrace(android.os.SystemClock.uptimeMillis())
+                return
+            }
             if (sentFromUid == runCatching { context.packageManager.getApplicationInfo(Wire.PKG, 0).uid }.getOrDefault(-1)) load()
         }
     }
     init {
-        context.registerReceiver(receiver, IntentFilter(GameModeStore.CHANGED).apply { addAction(Intent.ACTION_SCREEN_OFF) }, null, main, Context.RECEIVER_EXPORTED)
+        context.registerReceiver(receiver, IntentFilter(GameModeStore.CHANGED).apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(GameModeStore.TOP_TRANSIENT_ALLOWED)
+        }, null, main, Context.RECEIVER_EXPORTED)
         dev.local.sunwindowdemo.features.iconlayers.IconAssets.onReload(iconsReloaded)
         restoreLegacyBrightness()
         load()
@@ -179,7 +237,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
     private fun load() {
         if (closed) return
         val revision = ++loadRevision
-        cornerConfigLive = false; publishCorners()
+        cornerConfigLive = false; publishCorners(); publishGestureGuard()
         worker.execute {
             val snapshot = dev.local.sunwindowdemo.core.HostSnapshot.open(context, "game_mode")
             val read = snapshot.read { context.contentResolver.call(Uri.parse("content://${GameModeStore.AUTHORITY}"), "read", null, null) }
@@ -215,6 +273,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         if (closed) return
         restoreLegacyBrightness()
         publishCorners()
+        publishGestureGuard()
         if (!gaming() || !config.getBoolean("panel", true)) { hide(); return }
         val model = GameHandleGeometry.read(context)
         val key = model.toString()
@@ -281,6 +340,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
         } else {
             expanded = !expanded
             publishCorners()
+            publishGestureGuard()
             removeOverlay()
             show()
         }
@@ -378,7 +438,7 @@ class GameModeHost(private val context: Context, private val launch: (String) ->
     private fun hide() { removeOverlay(); expanded = false }
     override fun close() {
         if (closed) return
-        closed = true; hide(); publishCorners(); restoreLegacyBrightness()
+        closed = true; hide(); publishCorners(); publishGestureGuard(); restoreLegacyBrightness()
         dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded)
         context.unregisterReceiver(receiver); main.removeCallbacksAndMessages(null); worker.shutdownNow()
     }

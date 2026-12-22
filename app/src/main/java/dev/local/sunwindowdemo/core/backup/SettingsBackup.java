@@ -370,7 +370,7 @@ public final class SettingsBackup {
         edge.put("left_width_dp", number(1, 48)); edge.put("right_width_dp", number(1, 48));
         edge.put("height_percent", number(20, 100)); edge.put("position_percent", number(0, 100)); edge.put("corner_dp", number(0, 64));
         Map<String, Field> game = group(groups, "game_mode");
-        bools(game, "enabled", "panel", "brightness", "corner_rejection", "corner_show_regions");
+        bools(game, "enabled", "panel", "brightness", "corner_rejection", "corner_show_regions", "gesture_guard");
         for (String key : new String[]{"side", "handle_side_landscape", "handle_side_portrait"}) game.put(key, choice("left", "right"));
         game.put("handle_position_landscape", decimal(0, 1)); game.put("handle_position_portrait", decimal(0, 1));
         game.put("corner_radius_percent", decimal(0, 100)); game.put("apps", packages(512)); game.put("games", packages(512));

@@ -73,13 +73,22 @@ public final class BackBridge extends XposedModule {
                 pilfer.setAccessible(true);cornerCompat=compat;cornerMonitor=monitor;cornerPilfer=pilfer;
             }catch(Throwable unavailable){note("CORNER_INPUT_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
             final Field compat=cornerCompat,monitor=cornerMonitor;final Method pilfer=cornerPilfer;
+            Field edgeWidthLeft=null,edgeWidthRight=null,leftInset=null,rightInset=null;
+            try{
+                Field wl=field(handler,"mEdgeWidthLeft"),wr=field(handler,"mEdgeWidthRight");
+                Field il=field(handler,"mLeftInset"),ir=field(handler,"mRightInset");
+                if(wl.getType()==int.class&&wr.getType()==int.class&&il.getType()==int.class&&ir.getType()==int.class){
+                    edgeWidthLeft=wl;edgeWidthRight=wr;leftInset=il;rightInset=ir;
+                }
+            }catch(Throwable ignored){}
+            final Field backWidthLeft=edgeWidthLeft,backWidthRight=edgeWidthRight,backLeftInset=leftInset,backRightInset=rightInset;
             cancel.setAccessible(true);eventDisplay.setAccessible(true);
             java.util.concurrent.atomic.AtomicBoolean active=new java.util.concurrent.atomic.AtomicBoolean(true);
             EdgeBackHookTarget.Callback direct=null;
             try{direct=EdgeBackHookTarget.synthetic(displayHandler,handler,cl);}
             catch(ReflectiveOperationException mismatch){note("EDGE_BACK_ADMISSION_SYNTHETIC_UNAVAILABLE "+mismatch.getClass().getSimpleName());}
             if(direct!=null){
-                installEdgeCallback(direct,displays,cancel,eventDisplay,unit,compat,monitor,pilfer,active);
+                installEdgeCallback(direct,displays,cancel,eventDisplay,unit,compat,monitor,pilfer,backWidthLeft,backWidthRight,backLeftInset,backRightInset,active);
                 note("EDGE_BACK_ADMISSION_READY");
             }else{
                 List<XposedInterface.HookHandle> hooks=new ArrayList<>();
@@ -88,7 +97,7 @@ public final class BackBridge extends XposedModule {
                         hooks.add(hook(target.constructor()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
                             Object result=chain.proceed();Object callback=chain.getArg(target.argument());
                             if(callback!=null)try{
-                                installEdgeCallback(EdgeBackHookTarget.captured(callback.getClass(),handler),displays,cancel,eventDisplay,unit,compat,monitor,pilfer,active);
+                                installEdgeCallback(EdgeBackHookTarget.captured(callback.getClass(),handler),displays,cancel,eventDisplay,unit,compat,monitor,pilfer,backWidthLeft,backWidthRight,backLeftInset,backRightInset,active);
                                 cornerReady=pilfer!=null;
                                 main.post(()->{SystemUiHost host=SystemUiHost.live;if(host!=null)host.refresh();});
                             }catch(Throwable failure){note("EDGE_BACK_ADMISSION_CALLBACK_UNAVAILABLE "+failure.getClass().getSimpleName());}
@@ -107,11 +116,13 @@ public final class BackBridge extends XposedModule {
     }
     private synchronized void installEdgeCallback(EdgeBackHookTarget.Callback target,Field displays,
                                      Method cancel,Method eventDisplay,Object unit,Field compat,Field monitor,Method pilfer,
+                                     Field backWidthLeft,Field backWidthRight,Field backLeftInset,Field backRightInset,
                                      java.util.concurrent.atomic.AtomicBoolean active)throws Exception{
         Method invoke=target.invoke();Field owner=target.owner();
         if(edgeCallbacks.contains(invoke))return;
         hook(invoke).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
             Object argument=chain.getArg(0);
+            int game=GameHandleSwipe.PASS;
             if(cornerReady&&argument instanceof MotionEvent event)try{
                 if((Integer)eventDisplay.invoke(event)==Display.DEFAULT_DISPLAY){
                     SystemUiHost host=SystemUiHost.live;
@@ -123,7 +134,7 @@ public final class BackBridge extends XposedModule {
                             try{pilfer.invoke(monitor.get(compat.get(display)));}
                             catch(Exception error){throw new IllegalStateException("gesture pilfer",error);}
                         };
-                        int game=host.gameHandleInput(event,()->{
+                        game=host.gameHandleInput(event,()->{
                             try{cancel.invoke(nativeHandler,event);}
                             catch(Exception error){throw new IllegalStateException("cancel native Back",error);}
                             takeInput.run();
@@ -134,6 +145,22 @@ public final class BackBridge extends XposedModule {
             }catch(Throwable failure){
                 cornerReady=false;note("CORNER_INPUT_DISABLED "+failure.getClass().getSimpleName());
                 SystemUiHost host=SystemUiHost.live;if(host!=null)host.cancelCornerInput();
+            }
+            if(argument instanceof MotionEvent event&&event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)){
+                try{
+                    if((Integer)eventDisplay.invoke(event)==Display.DEFAULT_DISPLAY){
+                        SystemUiHost host=SystemUiHost.live;
+                        if(host!=null){
+                            int leftEdge=0,rightEdge=0;
+                            if(backWidthLeft!=null&&backWidthRight!=null&&backLeftInset!=null&&backRightInset!=null){
+                                Object nativeHandler=owner.get(chain.getThisObject());
+                                leftEdge=backWidthLeft.getInt(nativeHandler)+backLeftInset.getInt(nativeHandler);
+                                rightEdge=backWidthRight.getInt(nativeHandler)+backRightInset.getInt(nativeHandler);
+                            }
+                            if(host.gameBackGestureBlocked(event,leftEdge,rightEdge,game==GameHandleSwipe.OBSERVE))return unit;
+                        }
+                    }
+                }catch(Throwable ignored){}
             }
             if(active.get()&&argument instanceof MotionEvent event&&event.getActionMasked()==MotionEvent.ACTION_DOWN
                 &&event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)){

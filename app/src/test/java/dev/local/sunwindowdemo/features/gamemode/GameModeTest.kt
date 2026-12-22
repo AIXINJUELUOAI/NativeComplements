@@ -319,4 +319,59 @@ class GameModeTest {
         assertEquals(120, GameModePolicy.handleTop(1000, 500, false, 28, 14, 64, listOf(android.graphics.Rect(0, 10, 80, 120))))
         assertEquals(28, GameModePolicy.handleTop(1000, 500, true, 28, 14, 64, listOf(android.graphics.Rect(0, 10, 80, 120))))
     }
+
+    @Test fun gestureGuardPublishesActiveStateAndBlocksFirstTwoBackSwipes() {
+        val context = RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(context.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(true)
+        org.robolectric.Shadows.shadowOf(context.getSystemService(android.app.KeyguardManager::class.java)).setKeyguardLocked(false)
+        val host = GameModeHost(context, {}, {})
+        try {
+            org.robolectric.util.ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(host, "worker")
+                .submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            val config = Bundle().apply {
+                putBoolean("enabled", true); putBoolean("panel", false); putBoolean("gesture_guard", true)
+                putStringArrayList("apps", arrayListOf("example.game"))
+            }
+            org.robolectric.util.ReflectionHelpers.setField(host, "config", config)
+            org.robolectric.util.ReflectionHelpers.setField(host, "cornerConfigLive", true)
+            host.environment("example.game", true, false, "example.game")
+            val published = org.robolectric.Shadows.shadowOf(context).broadcastIntents.last { it.action == GameModeStore.GESTURE_GUARD_STATE }
+            assertTrue(published.getBooleanExtra("active", false))
+            assertEquals("example.game", published.getStringExtra("package"))
+            val width = context.getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.bounds.width()
+            fun backSwipe(t: Long): Boolean {
+                fun finger(action: Int, eventTime: Long, x: Float, y: Float): android.view.MotionEvent {
+                    val props = arrayOf(android.view.MotionEvent.PointerProperties().apply {
+                        id = 0; toolType = android.view.MotionEvent.TOOL_TYPE_FINGER
+                    })
+                    val coords = arrayOf(android.view.MotionEvent.PointerCoords().apply { this.x = x; this.y = y })
+                    return android.view.MotionEvent.obtain(t, eventTime, action, 1, props, coords, 0, 0, 1f, 1f, 1, 0,
+                        android.view.InputDevice.SOURCE_TOUCHSCREEN, 0)
+                }
+                val down = finger(android.view.MotionEvent.ACTION_DOWN, t, 4f, 300f)
+                val move = finger(android.view.MotionEvent.ACTION_MOVE, t + 60, 90f, 302f)
+                val up = finger(android.view.MotionEvent.ACTION_UP, t + 100, 90f, 302f)
+                try {
+                    val b0 = host.backGestureBlocked(down, 32, 32, false)
+                    val b1 = host.backGestureBlocked(move, 32, 32, false)
+                    val b2 = host.backGestureBlocked(up, 32, 32, false)
+                    assertEquals(b0, b1); assertEquals(b0, b2)
+                    return b0
+                } finally { down.recycle(); move.recycle(); up.recycle() }
+            }
+            assertTrue(width > 0)
+            // Game handle observation blocks Back without advancing Back's streak.
+            val handleDown = android.view.MotionEvent.obtain(500, 500, android.view.MotionEvent.ACTION_DOWN, 4f, 300f, 0)
+            handleDown.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try { assertTrue(host.backGestureBlocked(handleDown, 32, 32, true)) } finally { handleDown.recycle() }
+            assertTrue(backSwipe(1000))
+            assertTrue(backSwipe(1600))
+            assertFalse(backSwipe(2200))
+            // Exiting the game clears state immediately.
+            host.environment("example.other", true, false, "example.other")
+            val cleared = org.robolectric.Shadows.shadowOf(context).broadcastIntents.last { it.action == GameModeStore.GESTURE_GUARD_STATE }
+            assertFalse(cleared.getBooleanExtra("active", true))
+        } finally { host.close() }
+    }
 }

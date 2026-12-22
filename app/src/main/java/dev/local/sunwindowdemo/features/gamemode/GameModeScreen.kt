@@ -71,6 +71,12 @@ fun GameModeScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp =
             SplitSwitchRow("快捷应用与功能", value = config.getBoolean("panel"), onToggle = { GameModeStore.panel(context, it) }, onDetails = onQuick, leading = { Glyph("apps") })
             SplitSwitchRow("弹幕通知", value = barrage.getBoolean("enabled"), onToggle = { BarrageStore.enabled(context, it) }, onDetails = onBarrage, leading = { Glyph("barrage") })
             SplitSwitchRow("角落防误触", value = config.getBoolean("corner_rejection"), onToggle = { GameModeStore.cornerRejection(context, it) }, onDetails = onCorner, leading = { Glyph("edge") })
+            val gestureGuard = config.getBoolean("gesture_guard")
+            SettingRow("手势防误触", onClick = { GameModeStore.gestureGuard(context, !gestureGuard) },
+                leading = { Glyph("gesture") }, trailing = {
+                    Switch(gestureGuard, { GameModeStore.gestureGuard(context, it) },
+                        modifier = Modifier.semantics { contentDescription = "手势防误触" })
+                })
         }
     }) { app ->
         AppChoice(app, app.packageName in chosen, { GameModeStore.select(context, app.packageName, it) },
