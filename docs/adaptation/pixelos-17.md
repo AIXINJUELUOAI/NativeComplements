@@ -4,6 +4,8 @@
 
 [PixelOS manifest `9a1763be2da6`](https://github.com/PixelOS-AOSP/android_manifest/tree/9a1763be2da6f2763fefac2f0d6e9d381bedbcb8) 选择 `seventeen-qpr2`、AOSP `android-17.0.0_r2` 和 PixelOS 17.2。Framework／SystemUI 来自 [PixelOS `ec8f3f4e679e`](https://github.com/PixelOS-AOSP/android_frameworks_base/tree/ec8f3f4e679e4c964840182c1c6fa8b83aa8bca6)；开启 GMS 的产品配置从 [Launcher 预置仓库 `a26288c54f8e`](https://gitlab.com/PixelOS-AOSP/proprietary_vendor_pixel_launcher/-/tree/a26288c54f8e2187941b3279d8eda1fe8cf0a542) 选择 Pixel Launcher 907。手机／平板 APK 资源不同，DEX 相同。最终设备的 HOME 仍以系统实际解析结果和本用户 UID 为准。
 
+manifest 中的 [AOSP Launcher3](https://android.googlesource.com/platform/packages/apps/Launcher3/+/91b64952f67240db038e90bfeed2c7e297697d9c) 及其 [iconloader](https://android.googlesource.com/platform/frameworks/libs/systemui/+/0299634ef3abacd2110085a93bbd5ae8752c3950/iconloaderlib/) 按标签对应的源码单独核对。Launcher3 个人抽屉用 `int` 字段和 `LauncherAppState` 的模型 getter；随附 Pixel Launcher 用 `byte` 字段及 `Companion` 入口。两个接入共用分身身份、模型刷新和角标规则。
+
 ## 原生路径
 
 | 接入 | 源码和预置包能确认的行为 |
@@ -18,4 +20,4 @@
 
 [源码与 DEX 检查](<../../tests/verify_pixelos17.py>)固定 manifest、相关仓库提交和两份 Launcher APK 的摘要，可用 `--manifest`、`--source` 指定浅克隆目录。检查包事件、资料锁、任务与服务出口、SystemUI 求值，并读取原 APK 的真实声明与调用关系。SystemUI／Framework 的发行 DEX、ART Hook 命中及[设备效果](<../testing/device-acceptance.md>)需要分别验证。
 
-`CLONE` 默认共享父用户媒体；该源码的 `StorageManagerService` 反向关联仍是一对一，vold 每卷也只记录一个共享挂载路径。资料创建配额不能证明多份同时运行时的媒体访问。应用内相册的选图、原图读取和发送，以及停用、删除一份后的媒体连续性，仍需分别验证。
+`CLONE` 默认共享父用户媒体，MediaProvider 仍按实际调用者 UID 检查图片权限和 AppOps。该源码的 `StorageManagerService` 反向关联仍是一对一，vold 每卷也只记录一个共享挂载路径。资料创建配额不能证明多份同时运行时的媒体访问。应用内相册的选图、原图读取和发送，以及停用、删除一份后的媒体连续性，仍需分别验证。

@@ -20,8 +20,11 @@ from verify_pixel_window_targets import CHECKS, INHERITED, TargetSet, members
 
 EXTERNAL = Path(__file__).resolve().parents[2] / "域外源码库"
 MANIFEST = "9a1763be2da6f2763fefac2f0d6e9d381bedbcb8"
+ANDROID_TAG = "refs/tags/android-17.0.0_r2"
 BASE = "frameworks/base"
 LAUNCHER = "vendor/pixel/launcher"
+AOSP_LAUNCHER = "packages/apps/Launcher3"
+ICONLOADER = "frameworks/libs/systemui"
 GMS = "vendor/pixel/gms"
 TELECOM = "packages/services/Telecomm"
 TELEPHONY = "frameworks/opt/telephony"
@@ -40,6 +43,10 @@ PROJECTS = {
     VOLD: ("android_system_vold", "3fca65869f37cde63883fba0b91fd4ec6b089023"),
     CUSTOM: ("android_vendor_custom", "f7019d0bd656bba60cefc9f7ab11529c3264fa74"),
 }
+AOSP_PROJECTS = {
+    AOSP_LAUNCHER: "91b64952f67240db038e90bfeed2c7e297697d9c",
+    ICONLOADER: "0299634ef3abacd2110085a93bbd5ae8752c3950",
+}
 PHONE_SHA256 = "109196f424d10102896b2b6a96ac284ec42012db12fdf923632d4a9a7c58159c"
 TABLET_SHA256 = "abde4cc6a729261eb9cc33723c8fe7ff8a81cd85340c775b7cedd0e07df06fa9"
 PREBUILT = "common/proprietary/system_ext/priv-app/NexusLauncherRelease"
@@ -54,7 +61,8 @@ def git(repo, *args):
 def verify_manifest(manifest, source):
     assert git(manifest, "rev-parse", "HEAD") == MANIFEST, "PixelOS manifest revision changed"
     manifest_text = ET.fromstring(git(manifest, "show", "HEAD:default.xml"))
-    assert manifest_text.find("default").get("revision") == "refs/tags/android-17.0.0_r2"
+    defaults = manifest_text.find("default")
+    assert defaults.get("revision") == ANDROID_TAG and defaults.get("remote") == "aosp"
     assert manifest_text.find("./remote[@name='github']").get("revision") == "refs/heads/seventeen-qpr2"
     assert manifest_text.find("./remote[@name='gitlab']").get("revision") == "seventeen-qpr2"
     assert "snippets/pixelos.xml" in {node.get("name") for node in manifest_text.findall("include")}
@@ -64,6 +72,12 @@ def verify_manifest(manifest, source):
         assert project is not None and project.get("name") == f"PixelOS-AOSP/{name}", path
         assert project.get("remote") == ("gitlab" if path in (LAUNCHER, GMS) else "github"), path
         assert project.get("revision") is None, path
+        assert git(source / path, "rev-parse", "HEAD") == revision, path
+    for path, revision in AOSP_PROJECTS.items():
+        project = manifest_text.find(f"./project[@path='{path}']")
+        assert project is not None and project.get("name") == f"platform/{path}", path
+        assert project.get("revision") is None and project.get("remote") is None, path
+        assert projects.find(f"./project[@path='{path}']") is None, path
         assert git(source / path, "rev-parse", "HEAD") == revision, path
 
 
@@ -171,13 +185,52 @@ def verify_source(root):
     base("core/java/android/util/IconDrawableFactory.java", "mPm.loadUnbadgedItemIcon(itemInfo, appInfo)")
     require(CUSTOM, "config/version.mk", "CUSTOM_PLATFORM_VERSION := 17.2", "net.pixelos.version=$(CUSTOM_VERSION_PROP)")
     require(CUSTOM, "config/pixel.mk", "WITH_GMS := true", "vendor/pixel/launcher/products/launcher.mk")
-    require(LAUNCHER, "common/Android.bp", 'name: "NexusLauncherRelease"', '"Launcher3QuickStep"')
+    require(LAUNCHER, "products/launcher.mk", "ifeq ($(WITH_GMS),true)",
+            "$(call inherit-product, vendor/pixel/launcher/common/common-vendor.mk)")
+    require(LAUNCHER, "common/common-vendor.mk",
+            "NexusLauncherRelease ifeq ($(TARGET_IS_TABLET),true) PRODUCT_PACKAGES += \\ NexusLauncherReleaseTablet")
+    require(LAUNCHER, "common/Android.bp", 'name: "NexusLauncherRelease"',
+            'name: "NexusLauncherReleaseTablet"', '"Launcher3QuickStep"')
     assert "SystemUIGoogle.apk" not in git(root / GMS, "ls-tree", "-r", "--name-only", "HEAD")
     print("PASS: source call/SMS/Settings hooks, product and actual Launcher selection")
 
+    launcher = "src/com/android/launcher3"
+    require(AOSP_LAUNCHER, f"{launcher}/allapps/ActivityAllAppsContainerView.java",
+            "private final int mType;", "public static final int MAIN = 0;",
+            "void setup(@NonNull View rv, @Nullable Predicate<ItemInfo> matcher) { mAppsList.updateItemFilter(matcher);",
+            "mAH.get(AdapterHolder.MAIN).setup(mainRecyclerView, mPersonalMatcher);")
+    require(AOSP_LAUNCHER, f"{launcher}/allapps/AlphabeticalAppsList.java",
+            "appSteam = appSteam.filter(mItemFilter);")
+    require(AOSP_LAUNCHER, f"{launcher}/LauncherAppState.kt",
+            "val model: LauncherModel,", "@JvmStatic fun getInstance(context: Context) = INSTANCE[context]")
+    require(AOSP_LAUNCHER, f"{launcher}/LauncherModel.kt",
+            "fun newModelCallbacks() = ModelLauncherCallbacks(this::enqueueModelUpdateTask)")
+    require(AOSP_LAUNCHER, f"{launcher}/model/ModelLauncherCallbacks.kt",
+            "override fun onPackageChanged(packageName: String, user: UserHandle) { taskExecutor.accept(PackageUpdatedTask(OP_UPDATE, user, packageName))")
+    require(AOSP_LAUNCHER, f"{launcher}/SecondaryDropTarget.java",
+            ".putExtra(Intent.EXTRA_USER, info.user); context.startActivity(i);")
+    require(AOSP_LAUNCHER, f"{launcher}/BubbleTextView.java",
+            "info.newIcon(getContext(), getIconCreationFlagsForInfo(info))")
+    require(AOSP_LAUNCHER, f"{launcher}/model/data/ItemInfoWithIcon.java",
+            "newIcon(Context context, @DrawableCreationFlags int creationFlags)",
+            "bitmap.newIcon(context, creationFlags, iconShape)")
+    require(ICONLOADER, f"iconloaderlib/{launcher}/icons/BitmapInfo.kt",
+            "private fun getBadgeDrawable(context: Context, creationFlag: Int)",
+            "getBadgeDrawable(context, creationFlags)", "flags.hasMask(FLAG_CLONE) -> BadgeType.CLONE")
+    print("PASS: AOSP Launcher3 drawer, per-user model and uninstall, and native clone badge source")
+
+    base(f"{SERVER}/am/ContentProviderHelper.java",
+         "else if (isAuthorityRedirectedForCloneProfileCached(name)) { if (isMediaSharedWithParent) { userId = umInternal.getProfileParentId(userId);")
+    media = "src/com/android/providers/media"
+    require(MEDIA, f"{media}/LocalCallingIdentity.java", "int binderUid = Binder.getCallingUid();",
+            "new LocalCallingIdentity(context, Binder.getCallingPid(), binderUid, user, callingPackage, callingAttributionTag)",
+            "return checkPermissionReadImages( context, pid, uid, getPackageName(), attributionTag, targetSdkIsAtLeastT, forDataDelivery);")
+    require(MEDIA, f"{media}/util/PermissionUtils.java", "? READ_MEDIA_IMAGES : READ_EXTERNAL_STORAGE;",
+            "checkAppOpAllowingLegacy(context, OPSTR_READ_MEDIA_IMAGES, pid, uid, packageName, attributionTag,")
+    print("PASS: parent MediaProvider routing retains the caller UID for native photo authorization")
     base(f"{SERVER}/StorageManagerService.java", "mUserSharesMediaWith.put(userId, parentUserId);",
          "mUserSharesMediaWith.put(parentUserId, userId);")
-    require(MEDIA, "src/com/android/providers/media/util/UserCache.java", "userManager.isMediaSharedWithParent();")
+    require(MEDIA, f"{media}/util/UserCache.java", "userManager.isMediaSharedWithParent();")
     require(VOLD, "model/EmulatedVolume.cpp", "mSharedStorageMountPath = dstPath;", "UnmountTree(mSharedStorageMountPath)")
     print("LIMIT: native shared media is present; the reverse association and mount path are single-valued")
 
@@ -269,7 +322,8 @@ def main():
     source, manifest = args.source.resolve(), args.manifest.resolve()
     apk_path = source / LAUNCHER / PREBUILT
     phone, tablet = (apk_path / f"NexusLauncherRelease{suffix}.apk" for suffix in ("", "Tablet"))
-    missing = [p for p in [manifest / ".git", *(source / p / ".git" for p in PROJECTS), phone, tablet] if not p.exists()]
+    projects = (*PROJECTS, *AOSP_PROJECTS)
+    missing = [p for p in [manifest / ".git", *(source / p / ".git" for p in projects), phone, tablet] if not p.exists()]
     if missing:
         print("SKIP: PixelOS source or Launcher prebuilts missing", *missing, sep="\n")
         return 2
