@@ -73,7 +73,12 @@ final class AndroidWindowAdmission {
         require(WindowAdmission.override(s.mode,s.bounds.isEmpty(),s.topState));
         s.alwaysOnTop=false;s.parent=a.call(task,"getParent");
         s.forceTranslucent=preparedMask!=null?preparedMask.originalTranslucent():a.bool(task,"isForceTranslucent");s.restoreTranslucent=true;
-        Rect display=(Rect)a.call(a.call(task,"getDisplayContent"),"getBounds");s.logicalShort=Math.min(display.width(),display.height());
+        Object displayContent=a.call(task,"getDisplayContent");
+        Rect display=(Rect)a.call(displayContent,"getBounds");
+        int densityDpi=0;
+        try{Configuration dc=a.config(displayContent,false);if(dc!=null)densityDpi=dc.densityDpi;}
+        catch(ReflectiveOperationException ignored){}
+        s.logicalShort=Geometry.logicalShort(display.width(),display.height(),densityDpi);
         s.orientationActivity=top;
         return s;
     }

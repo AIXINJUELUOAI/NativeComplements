@@ -308,7 +308,7 @@ final class WindowEngine {
                 // Play the card -> mini mask motion now; the window conversion waits for the native
                 // recents transition underneath and adopts this cover at its current pose.
                 Session probe=new Session();probe.task=task;probe.frame="mini";probe.landscape=prepared.landscape;
-                probe.logicalShort=Math.min(bounds.width(),bounds.height());
+                probe.logicalShort=Geometry.logicalShort(bounds.width(),bounds.height(),a.config(display,false).densityDpi);
                 prepareGeometry(probe);
                 cover.resumeTo(visualBounds(probe.placement),coverRadius(probe,probe.placement));
                 driveSwipeCover(prepared);
@@ -1191,7 +1191,9 @@ final class WindowEngine {
             if(before!=null&&keepNativeForeground(before,before.task,pkg,
                 a.integer(request,"getUid")/100000,display))return null;
             boolean horizontal=initialLandscape(request,pkg,0);
-            Geometry.Placement p=Geometry.place(Math.min(bounds.width(),bounds.height()),horizontal,0,0,bounds.width(),bounds.height(),0);
+            int shareShort=Geometry.logicalShort(bounds.width(),bounds.height(),a.config(display,false).densityDpi);
+            boolean shareCapped=shareShort<Math.min(bounds.width(),bounds.height());
+            Geometry.Placement p=Geometry.place(shareShort,horizontal,0,0,bounds.width(),bounds.height(),0,shareCapped);
             ActivityOptions next=ShareWindow.launchOptions(options,new Rect(0,0,p.width(),p.height()));
             log.accept("SHARE_WINDOW_PREPARE package="+pkg+" landscape="+horizontal);
             return new ShareLaunch(request,next,uiLease,sourceTask,false);
@@ -2486,11 +2488,24 @@ final class WindowEngine {
         if(!horizontal&&avoidCutout)a.call(display,"getStableRect",new Class<?>[]{Rect.class},safe);
         int types=avoidCutout?android.view.WindowInsets.Type.displayCutout():0;
         if(!horizontal)types|=android.view.WindowInsets.Type.systemBars();
-        if(types==0)return safe;
         Object state=a.call(a.call(display,"getInsetsStateController"),"getRawInsetsState");
-        Insets insets=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,types,true);
-        safe.left=Math.max(safe.left,bounds.left+insets.left);safe.top=Math.max(safe.top,bounds.top+insets.top);
-        safe.right=Math.min(safe.right,bounds.right-insets.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-insets.bottom);
+        if(types!=0){
+            Insets insets=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,types,true);
+            safe.left=Math.max(safe.left,bounds.left+insets.left);safe.top=Math.max(safe.top,bounds.top+insets.top);
+            safe.right=Math.min(safe.right,bounds.right-insets.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-insets.bottom);
+        }
+        if(horizontal){
+            int visibleTypes=android.view.WindowInsets.Type.statusBars();
+            int densityDpi=0;
+            try{Configuration dc=a.config(display,false);if(dc!=null)densityDpi=dc.densityDpi;}
+            catch(ReflectiveOperationException ignored){}
+            if(Geometry.logicalShort(bounds.width(),bounds.height(),densityDpi)<Math.min(bounds.width(),bounds.height())){
+                visibleTypes|=android.view.WindowInsets.Type.navigationBars();
+            }
+            Insets visible=(Insets)a.call(state,"calculateInsets",new Class<?>[]{Rect.class,Rect.class,int.class,boolean.class},bounds,bounds,visibleTypes,false);
+            safe.left=Math.max(safe.left,bounds.left+visible.left);safe.top=Math.max(safe.top,bounds.top+visible.top);
+            safe.right=Math.min(safe.right,bounds.right-visible.right);safe.bottom=Math.min(safe.bottom,bounds.bottom-visible.bottom);
+        }
         return safe;
     }
     private void prepareGeometry(Session s) throws Exception {
@@ -2498,10 +2513,16 @@ final class WindowEngine {
             Rect displayBounds = (Rect) a.call(display, "getBounds");
             Rect safe = safeArea(display);
             Rect mini = safeArea(display,false);
-            float density=a.config(display,false).densityDpi/160f;
+            int densityDpi=a.config(display,false).densityDpi;
+            float density=densityDpi/160f;
             int margin=Math.round(density*(displayBounds.width()>displayBounds.height()?4:12));
+            int physicalShort=Math.min(displayBounds.width(),displayBounds.height());
+            // Large-screen canvases follow the display orientation; uncapped phone canvases never change here.
+            int fitted=Geometry.logicalShort(displayBounds.width(),displayBounds.height(),densityDpi);
+            if(s.logicalShort<physicalShort&&fitted<physicalShort)s.logicalShort=fitted;
+            boolean capped=s.logicalShort<physicalShort;
             Geometry.Placement p = Geometry.place(s.logicalShort, s.landscape,
-                safe.left, safe.top, safe.right, safe.bottom, margin);
+                safe.left, safe.top, safe.right, safe.bottom, margin, capped);
             s.defaultScale=p.scale();
             s.normalPlacement=Geometry.portraitNormalOffset(p,displayBounds.width(),displayBounds.height(),safe.top+margin,Math.round(48*density));
             s.miniPlacement=Geometry.miniTopRight(p,p.scale(),mini.left,mini.top,mini.right,mini.bottom,margin,s.miniLarge);
@@ -4664,6 +4685,12 @@ final class WindowEngine {
         syncBackgroundProtection();
         result.putExtra("normalOccupied",normalOccupied());
         result.putExtra("blockUpNavigation",blocksUpNavigation());
+        java.util.LinkedHashSet<Integer> owned=new java.util.LinkedHashSet<>();
+        for(Session item:sessions)if(item!=null&&!item.restoring&&item.taskId>0)owned.add(item.taskId);
+        if(pendingStart!=null&&pendingStart.target!=null&&!pendingStart.target.restoring&&pendingStart.target.taskId>0)
+            owned.add(pendingStart.target.taskId);
+        int[] ownedIds=new int[owned.size()];int idx=0;for(int id:owned)ownedIds[idx++]=id;
+        result.putExtra("ownedTaskIds",ownedIds);
         Session mini=pinned;
         if(mini!=null&&!mini.restoring){
             Intent frame=new Intent().putExtra("protocol",Wire.PROTOCOL).putExtra("state","active")

@@ -83,8 +83,16 @@ public final class AppList {
         if(!landscape)types|=android.view.WindowInsets.Type.systemBars();
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(types);
         int margin=Math.round((landscape?4:12)*c.getResources().getDisplayMetrics().density);
-        return Geometry.place(Math.min(display.width(),display.height()),false,
-            display.left+bars.left,display.top+bars.top,display.right-bars.right,display.bottom-bars.bottom,margin);
+        int physicalShort=Math.min(display.width(),display.height());
+        int logicalShort=Geometry.logicalShort(display.width(),display.height(),c.getResources().getDisplayMetrics().densityDpi);
+        if(landscape){
+            int visibleTypes=android.view.WindowInsets.Type.statusBars()
+                |(logicalShort<physicalShort?android.view.WindowInsets.Type.navigationBars():0);
+            bars=android.graphics.Insets.max(bars,metrics.getWindowInsets().getInsets(visibleTypes));
+        }
+        return Geometry.place(logicalShort,false,
+            display.left+bars.left,display.top+bars.top,display.right-bars.right,display.bottom-bars.bottom,margin,
+            logicalShort<physicalShort);
     }
     static void bottomInset(View view,int bottom) {
         Panel panel=(Panel)view;
