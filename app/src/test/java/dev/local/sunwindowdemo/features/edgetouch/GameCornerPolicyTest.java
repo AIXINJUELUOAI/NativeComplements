@@ -1,6 +1,6 @@
 package dev.local.sunwindowdemo.features.edgetouch;
 
-import dev.local.sunwindowdemo.features.gamemode.GameCornerGeometry;
+import dev.local.sunwindowdemo.feature.runtime.GameCornerGeometry;
 import org.junit.Test;
 import static org.junit.Assert.*;
 

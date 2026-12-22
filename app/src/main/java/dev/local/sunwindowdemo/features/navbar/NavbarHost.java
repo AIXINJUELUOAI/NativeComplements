@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.app.Instrumentation;
 import android.content.BroadcastReceiver;
@@ -22,7 +23,6 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
-import io.github.libxposed.api.*;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -40,7 +40,7 @@ final class NavbarHost {
     private final Method reposition, providerType, setInsetsSize;
     private Handler reader;
     private Application application;
-    private XposedModule module;
+    private Hooks module;
     private boolean enabled, bottomStyle, observing;
     private NavbarHandleHost handleHost;
     private NavbarShadeVisibility shadeVisibility;
@@ -66,8 +66,8 @@ final class NavbarHost {
         setInsetsSize = provider.getMethod("setInsetsSize", Insets.class);
     }
 
-    static NavbarHost install(XposedModule module, ClassLoader loader) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    static NavbarHost install(Hooks module, ClassLoader loader) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Class<?> bar = Class.forName("com.android.systemui.navigationbar.views.NavigationBar", false, loader);
             NavbarHost host = new NavbarHost(bar,
@@ -86,12 +86,12 @@ final class NavbarHost {
                 log(module, "IMMERSIVE_DEOPT method=" + caller.getName() + " result=" + result, null);
                 if (!result) throw new IllegalStateException("Navigation caller deoptimize failed: " + caller.getName());
             }
-            hooks.add(module.hook(layout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(layout).intercept(chain -> {
                 Object result = chain.proceed();
                 host.onLayout(chain.getThisObject(), (WindowManager.LayoutParams) result, (int) chain.getArg(0));
                 return result;
             }));
-            hooks.add(module.hook(draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(draw).intercept(chain -> {
                 Drawable drawable = (Drawable) chain.getThisObject();
                 if (!host.hideBackground(drawable)) return chain.proceed();
                 Canvas canvas = (Canvas) chain.getArg(0);
@@ -102,7 +102,7 @@ final class NavbarHost {
                     return chain.proceed();
                 } finally { canvas.restoreToCount(save); }
             }));
-            hooks.add(module.hook(applicationCreate).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(applicationCreate).intercept(chain -> {
                 Object result = chain.proceed();
                 host.connect((Application) chain.getArg(0));
                 return result;
@@ -113,7 +113,7 @@ final class NavbarHost {
             log(module, "IMMERSIVE_HOOK_READY hooks=" + hooks.size(), null);
             return host;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             log(module, "IMMERSIVE_INSTALL_FAILED rolledBack=" + hooks.size(), error);
             return null;
         }
@@ -212,7 +212,7 @@ final class NavbarHost {
         reader.post(reload);
     }
 
-    static void watchWakeAndUnlock(Application app, Handler main, Runnable redraw, XposedModule module) {
+    static void watchWakeAndUnlock(Application app, Handler main, Runnable redraw, Hooks module) {
         DisplayManager displays = app.getSystemService(DisplayManager.class);
         if (displays == null) return;
         try {
@@ -328,7 +328,7 @@ final class NavbarHost {
         if (retry) main.postDelayed(refresh, 5000);
     }
 
-    static void log(XposedModule module, String event, Throwable error) {
+    static void log(Hooks module, String event, Throwable error) {
         // Use the framework logger so startup failures survive logcat buffer rotation in LSP exports.
         if (module == null) return;
         try {

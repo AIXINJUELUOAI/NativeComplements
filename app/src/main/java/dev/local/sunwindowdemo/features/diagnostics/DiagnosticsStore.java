@@ -34,7 +34,9 @@ public final class DiagnosticsStore {
         Thread t = new Thread(r, "diagnostics-retention"); t.setDaemon(true); return t;
     });
     private static volatile Context application;
-    private static boolean loaded, starting, recording, stopping, testEvents, exporting;
+    private static boolean loaded, starting, stopping, testEvents, exporting;
+    private static volatile boolean recording;
+    static boolean recording(){return recording;}
     private static String pendingStopReason;
     private static String status = "idle", reason = "";
     private static long bytes, startedWall, startedElapsed, stoppedWall, elapsedMs;

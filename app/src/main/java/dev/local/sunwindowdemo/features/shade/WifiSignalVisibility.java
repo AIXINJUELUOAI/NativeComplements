@@ -1,10 +1,10 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -26,9 +26,9 @@ public final class WifiSignalVisibility {
 
     private WifiSignalVisibility() {}
 
-    public static void install(XposedInterface module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (available || Build.VERSION.SDK_INT != 37) return;
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             String statusbar = ShadeStore.SYSTEM_UI + ".statusbar.";
             var container = Class.forName(statusbar + "phone.StatusIconContainer", false, loader);
@@ -60,16 +60,13 @@ public final class WifiSignalVisibility {
             if (getSlot.getReturnType() != String.class || isIconVisible.getReturnType() != boolean.class
                     || isIconBlocked.getReturnType() != boolean.class || measure.getReturnType() != void.class
                     || layout.getReturnType() != void.class) throw new NoSuchMethodException("status icon ABI");
-            hooks.add(module.hook(measure).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            hooks.add(module.hook(measure)
                     .intercept(WifiSignalVisibility::applyIconPolicy));
-            hooks.add(module.hook(layout).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            hooks.add(module.hook(layout)
                     .intercept(WifiSignalVisibility::applyIconPolicy));
             available = true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            for (var hook : hooks) {
-                try { hook.unhook(); }
-                catch (RuntimeException ignored) {}
-            }
+            Hooks.rollback(hooks);
             note.accept("WIFI_SIGNAL_VISIBILITY_UNAVAILABLE " + error.getClass().getSimpleName());
         }
     }
@@ -78,9 +75,13 @@ public final class WifiSignalVisibility {
         return java.lang.reflect.Modifier.isStatic(method.getModifiers()) && method.getReturnType() == result;
     }
 
-    static void update(Context context, boolean value, boolean legacy) {
-        setEnabled(available && value && (legacy || (matchesSlot(context, WIFI)
-                && matchesSlot(context, MOBILE) && matchesSlot(context, STACKED_MOBILE))));
+    static boolean supports(Context context) {
+        return available && matchesSlot(context, WIFI) && matchesSlot(context, MOBILE)
+                && matchesSlot(context, STACKED_MOBILE);
+    }
+
+    static void update(Context context, boolean value) {
+        setEnabled(value && supports(context));
     }
 
     @SuppressWarnings("DiscouragedApi")
@@ -97,7 +98,7 @@ public final class WifiSignalVisibility {
     }
 
     @SuppressWarnings("unchecked")
-    private static Object applyIconPolicy(XposedInterface.Chain chain) throws Throwable {
+    private static Object applyIconPolicy(Hooks.Chain chain) throws Throwable {
         var container = (ViewGroup) chain.getThisObject();
         CONTAINERS.add(container);
         if (!enabled) return chain.proceed();

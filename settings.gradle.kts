@@ -5,3 +5,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NativeComplements"
 include(":app")
+include(":foundation", ":contracts")
+for (domain in listOf("feature", "window", "background", "audio")) {
+    include(":$domain-core", ":$domain-runtime")
+}

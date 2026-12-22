@@ -26,7 +26,7 @@ public class TaskCleanupGuardTest {
         var state=new TaskCleanupGuard.State(10042);
         state.observe(false,1000);
         state.observe(false,200_000);
-        assertEquals(1000,state.absentSince);
+        assertEquals(1000,state.grace.absentSince());
         assertFalse(state.protectedAt(301_000));
     }
 
@@ -34,7 +34,7 @@ public class TaskCleanupGuardTest {
         var state=new TaskCleanupGuard.State(10042);
         state.observe(false,1000);
         state.observe(true,2000);
-        assertEquals(-1,state.absentSince);
+        assertEquals(-1,state.grace.absentSince());
         assertTrue(state.protectedAt(10_000_000));
     }
 

@@ -1,15 +1,15 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /** Feeds the native Compose shade-mode flow; never rewrites its readonly StateFlow. */
@@ -22,8 +22,8 @@ final class ComposeShadeLayout {
     private static volatile int splitId, fullWidthId;
     private ComposeShadeLayout() {}
 
-    private record Targets(Constructor<?>[] initial, Method emit, Constructor<?>[] callbacks, Method configChanged,
-                           Field resources) {}
+    private record Targets(Constructor<?>[] initial, Method evaluation, Constructor<?>[] callbacks, Method configChanged,
+                            Field resources) {}
 
     private static Targets resolve(ClassLoader loader) throws Exception {
         // Without this native trigger a preference change cannot restore a cached
@@ -36,17 +36,21 @@ final class ComposeShadeLayout {
         Class<?> repository = Class.forName("com.android.systemui.shade.data.repository.ShadeConfigRepository", false, loader);
         Field resources = null;
         Class<?> initial = null;
-        Method emit = null;
-        // Keep the previously verified PixelOS field/R8 lambda path first; fall back to the real
-        // Kotlin getter/Flow instance when a build no longer exposes that emitter class.
+        Method evaluation = null;
+        // Hydrated implementations can keep the resource reads in a separate method or inline
+        // them into the configuration collector. Legacy Flow implementations use their own emitter.
         try {
             if (hasField(repository, "legacyUseSplitShade")) {
                 initial = Class.forName(
                         "com.android.systemui.shade.domain.interactor.ShadeModeInteractorImpl", false, loader);
-                emit = emitter(repository, "$special$$inlined$map$1$2", loader);
+                evaluation = emitter(repository, "$special$$inlined$map$1$2", loader);
             } else if (hasField(repository, "legacyUseSplitShade$delegate")) {
                 initial = repository;
-                emit = emitter(repository, "$onActivated$2$1$1", loader);
+                try {
+                    evaluation = resourceUpdate(repository);
+                } catch (NoSuchMethodException inlined) {
+                    evaluation = emitter(repository, "$onActivated$2$1$1", loader);
+                }
             } else {
                 throw new NoSuchMethodException("no legacyUseSplitShade field");
             }
@@ -62,7 +66,16 @@ final class ComposeShadeLayout {
             resources.setAccessible(true);
             initial = repository;
         }
-        return new Targets(initial.getDeclaredConstructors(), emit, callback.getDeclaredConstructors(), configChanged, resources);
+        return new Targets(initial.getDeclaredConstructors(), evaluation, callback.getDeclaredConstructors(), configChanged, resources);
+    }
+
+    static Method resourceUpdate(Class<?> repository) throws NoSuchMethodException {
+        var update = repository.getDeclaredMethod("updateFromResources");
+        if (update.getReturnType() != void.class || java.lang.reflect.Modifier.isStatic(update.getModifiers())) {
+            throw new IllegalStateException("shade resource update signature");
+        }
+        update.setAccessible(true);
+        return update;
     }
 
     private static Method emitter(Class<?> repository, String suffix, ClassLoader loader) throws Exception {
@@ -77,23 +90,24 @@ final class ComposeShadeLayout {
         catch (NoSuchFieldException absent) { return false; }
     }
 
-    static void install(XposedModule module, ClassLoader loader, List<XposedInterface.HookHandle> hooks,
-                        Predicate<Resources> force) throws Exception {
+    static void install(Hooks module, ClassLoader loader, List<Hooks.HookHandle> hooks,
+                        BooleanSupplier enabled, Predicate<Resources> force) throws Exception {
         Targets targets = resolve(loader);
         hooks.add(module.hook(Resources.class.getDeclaredMethod("getBoolean", int.class))
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                .intercept(chain -> {
                     Object original = chain.proceed();
+                    if (!enabled.getAsBoolean()) return original;
                     return readBoolean(original, (Resources) chain.getThisObject(), (Integer) chain.getArg(0), force);
                 }));
-        if (targets.emit() != null) hooks.add(module.hook(targets.emit())
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        if (targets.evaluation() != null) hooks.add(module.hook(targets.evaluation())
+                .intercept(chain -> {
             Boolean before = readingShadeConfig.get();
             readingShadeConfig.set(true);
             try { return chain.proceed(); }
             finally { restoreScope(before); }
         }));
         for (Constructor<?> constructor : targets.initial()) {
-            hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(constructor).intercept(chain -> {
                 Boolean before = readingShadeConfig.get();
                 readingShadeConfig.set(true);
                 try {
@@ -109,15 +123,15 @@ final class ComposeShadeLayout {
             if (!module.deoptimize(constructor)) throw new IllegalStateException("compose shade initial state deoptimize");
         }
         for (Constructor<?> constructor : targets.callbacks()) {
-            hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(constructor).intercept(chain -> {
                 Object result = chain.proceed();
                 synchronized (callbacks) { callbacks.add(new WeakReference<>(chain.getThisObject())); }
                 return result;
             }));
             if (!module.deoptimize(constructor)) throw new IllegalStateException("compose shade callback deoptimize");
         }
-        if (targets.emit() != null && !module.deoptimize(targets.emit()))
-            throw new IllegalStateException("compose shade emitter deoptimize");
+        if (targets.evaluation() != null && !module.deoptimize(targets.evaluation()))
+            throw new IllegalStateException("compose shade evaluation deoptimize");
         if (targets.resources() != null) {
             Class<?> repository = targets.resources().getDeclaringClass();
             for (Method method : repository.getDeclaredMethods())

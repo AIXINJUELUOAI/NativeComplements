@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.BroadcastOptions;
 import android.app.KeyguardManager;
 import android.content.Context;
@@ -8,8 +9,6 @@ import android.os.Looper;
 import android.view.Display;
 import android.view.WindowInsets;
 import dev.local.sunwindowdemo.core.LauncherTargets;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.function.Supplier;
@@ -21,8 +20,8 @@ final class NavbarTransientBars {
 
     private NavbarTransientBars() {}
 
-    static void install(XposedModule module, ClassLoader loader, Supplier<Context> systemUi) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    static void install(Hooks module, ClassLoader loader, Supplier<Context> systemUi) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Class<?> delegate = Class.forName("com.android.systemui.navigationbar.TaskbarDelegate", false, loader);
             var transientShowing = delegate.getDeclaredField("mTaskbarTransientShowing");
@@ -35,7 +34,7 @@ final class NavbarTransientBars {
             Method hide = delegate.getDeclaredMethod("abortTransient", int.class, int.class);
             for (Method event : new Method[]{show, hide}) {
                 if (event.getReturnType() != void.class) throw new NoSuchMethodException(event.getName());
-                hooks.add(module.hook(event).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                hooks.add(module.hook(event).intercept(chain -> {
                     Object result = chain.proceed();
                     if (Looper.myLooper() != Looper.getMainLooper() || (int) chain.getArg(0) != Display.DEFAULT_DISPLAY
                             || ((int) chain.getArg(1) & WindowInsets.Type.navigationBars()) == 0)
@@ -56,7 +55,7 @@ final class NavbarTransientBars {
             }
             NavbarHost.log(module, "IMMERSIVE_TRANSIENT_BARS_READY", null);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_TRANSIENT_BARS_UNAVAILABLE", failure);
         }
     }

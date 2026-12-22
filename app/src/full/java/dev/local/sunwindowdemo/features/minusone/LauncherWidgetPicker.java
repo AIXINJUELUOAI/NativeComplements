@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.minusone;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetProviderInfo;
@@ -11,7 +12,6 @@ import android.os.Looper;
 import android.util.Log;
 import android.widget.Toast;
 import java.util.function.Consumer;
-import io.github.libxposed.api.XposedInterface;
 
 final class LauncherWidgetPicker {
     private static final String TAG = "PixelOSWidgetPicker";
@@ -19,7 +19,7 @@ final class LauncherWidgetPicker {
 
     private LauncherWidgetPicker() {}
 
-    static void install(XposedInterface framework, ClassLoader loader, Context context, Consumer<String> note) {
+    static void install(Hooks framework, ClassLoader loader, Context context, Consumer<String> note) {
         try {
             hookSelection(framework, loader);
             watchRequests(context);
@@ -28,7 +28,7 @@ final class LauncherWidgetPicker {
         }
     }
 
-    private static void hookSelection(XposedInterface framework, ClassLoader loader) throws ReflectiveOperationException {
+    private static void hookSelection(Hooks framework, ClassLoader loader) throws ReflectiveOperationException {
         String picker = "com.android.launcher3.widgetpicker.";
         var listeners = Class.forName(
                 picker + "WidgetPickerComposeWrapperImpl$Companion$buildEventListeners$1", false, loader);
@@ -41,7 +41,7 @@ final class LauncherWidgetPicker {
         addWidget.setAccessible(true);
         providerInfo.setAccessible(true);
         listenerActivity.setAccessible(true);
-        framework.hook(listeners.getDeclaredMethod("onWidgetInteraction", interaction)).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        framework.hook(listeners.getDeclaredMethod("onWidgetInteraction", interaction)).intercept(chain -> {
             var activity = (Activity) listenerActivity.get(chain.getThisObject());
             if (!activity.getIntent().getBooleanExtra(WidgetPickerHandoff.FOR_FEED, false)
                     || !SUITE.equals(activity.getCallingPackage())) return chain.proceed();

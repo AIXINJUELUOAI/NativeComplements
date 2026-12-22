@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.darkaod;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.AlarmManager;
 import android.content.Context;
 import android.database.ContentObserver;
@@ -17,23 +18,21 @@ import android.os.SystemClock;
 import android.view.Display;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 
 /** A scoped ALS reason for the native proximity-pause path, never a display-power owner. */
 public final class DarkAodHost {
-    private final XposedModule module;
+    private final Hooks module;
     private final DarkAodAccess access;
     private final Handler main = new Handler(Looper.getMainLooper());
     private Session session;
 
-    private DarkAodHost(XposedModule module, DarkAodAccess access) {
+    private DarkAodHost(Hooks module, DarkAodAccess access) {
         this.module = module;
         this.access = access;
     }
 
-    public static void install(XposedModule module, ClassLoader loader) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+    public static void install(Hooks module, ClassLoader loader) {
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             DarkAodAccess access = new DarkAodAccess(loader);
             DarkAodHost host = new DarkAodHost(module, access);
@@ -43,19 +42,19 @@ public final class DarkAodHost {
                         && !module.deoptimize(method))
                     throw new IllegalStateException("Doze caller deoptimization failed");
             }
-            hooks.add(module.hook(access.create).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(access.create).intercept(chain -> {
                 Object result = chain.proceed();
                 try { host.connect((Context) chain.getThisObject()); }
                 catch (ReflectiveOperationException | RuntimeException error) { host.failure(); }
                 return result;
             }));
-            hooks.add(module.hook(access.destroy).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(access.destroy).intercept(chain -> {
                 try {
                     if (host.session != null && host.session.context == chain.getThisObject()) host.session.close();
                 } catch (RuntimeException error) { host.failure(); }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(access.transition).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(access.transition).intercept(chain -> {
                 Session s = host.session;
                 Object requested = chain.getArg(0), target = requested;
                 boolean claimed = false;
@@ -84,7 +83,7 @@ public final class DarkAodHost {
                 try {
                     if (!module.deoptimize(access.proximityEvent))
                         throw new IllegalStateException("Proximity caller deoptimization failed");
-                    hooks.add(module.hook(access.proximityChanged).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    hooks.add(module.hook(access.proximityChanged).intercept(chain -> {
                         Object result = chain.proceed();
                         Session s = host.session;
                         if (s != null && s.prox == chain.getThisObject()) s.mainEvaluate();
@@ -96,7 +95,7 @@ public final class DarkAodHost {
             }
             host.log("HOOK_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) { }
+            Hooks.rollback(hooks);
             // No exception messages or sensor values: host/device data is not diagnostic output.
             module.log(android.util.Log.WARN, "NativeDarkAod", "INSTALL_FAILED_NATIVE");
         }
@@ -111,7 +110,11 @@ public final class DarkAodHost {
         if (machine == null) return;
         Session next = new Session(service, machine, access.proximity(machine));
         session = next;
-        next.start();
+        try { next.start(); }
+        catch (RuntimeException | LinkageError failure) {
+            next.close();
+            log("CONFIG_WORKER_UNAVAILABLE");
+        }
     }
 
     private void failure() {
@@ -133,26 +136,22 @@ public final class DarkAodHost {
     }
 
     static boolean wantsPause(boolean dark, String current, String requested, Boolean near) {
-        return dark && "DOZE_AOD".equals(requested)
-                && (("DOZE_AOD".equals(current) || "DOZE_PULSE_DONE".equals(current)) && Boolean.FALSE.equals(near)
-                    || "DOZE_AOD_PAUSING".equals(current) || "DOZE_AOD_PAUSED".equals(current));
+        return DarkAodRuntime.pause(dark, current, requested, near, false);
     }
 
     static boolean wantsPause(boolean dark, String current, String requested, Boolean near, boolean owned) {
-        return wantsPause(dark, current, requested, near)
-                || owned && dark && "DOZE_PULSE_DONE".equals(current) && "DOZE_AOD".equals(requested);
+        return DarkAodRuntime.pause(dark, current, requested, near, owned);
     }
 
     static boolean wantsRestore(boolean owned, boolean dark, String state, Boolean near) {
-        return owned && !dark && Boolean.FALSE.equals(near)
-                && ("DOZE_AOD_PAUSING".equals(state) || "DOZE_AOD_PAUSED".equals(state));
+        return DarkAodRuntime.restore(owned, dark, state, near);
     }
 
     private final class Session implements SensorEventListener {
         final Context context;
         final Object machine, prox;
         final int processUser = Process.myUid() / 100000;
-        final DarkAodPolicy policy = new DarkAodPolicy();
+        final DarkAodRuntime policy = new DarkAodRuntime(this::schedule, SystemClock::elapsedRealtime, this::mainEvaluate);
         final SensorManager sensors;
         final AlarmManager alarms;
         final HandlerThread thread = new HandlerThread("NativeDarkAodConfig");
@@ -161,19 +160,10 @@ public final class DarkAodHost {
             try { evaluate(); }
             catch (ReflectiveOperationException | RuntimeException error) { failure(); }
         };
-        final AlarmManager.OnAlarmListener alarm = () -> {
-            if (!this.alive) return;
-            scheduled = -1;
-            try {
-                policy.tick(SystemClock.elapsedRealtime());
-                mainEvaluate();
-            } catch (RuntimeException error) { failure(); }
-        };
         Handler reader;
         ContentObserver observer;
         volatile boolean alive = true;
         boolean enabled, owned, listening, failed;
-        long scheduled = -1;
         float darkLux, brightLux;
 
         Session(Context context, Object machine, Object prox) {
@@ -190,7 +180,7 @@ public final class DarkAodHost {
             observer = new ContentObserver(reader) {
                 @Override public void onChange(boolean selfChange) { reader.removeCallbacks(reload); reader.post(reload); }
             };
-            reader.post(reload);
+            if (!reader.post(reload)) throw new IllegalStateException("Doze reader stopped");
         }
 
         final Runnable reload = this::readSettings;
@@ -209,8 +199,7 @@ public final class DarkAodHost {
                 if (data == null) throw new IllegalStateException("Missing config");
                 dark = data.getFloat("dark_lux", 0f);
                 bright = data.getFloat("bright_lux", 5f);
-                next = data.getBoolean("enabled", false) && Float.isFinite(dark) && Float.isFinite(bright)
-                        && dark >= 0f && dark <= 5f && bright >= Math.max(5f, dark + 3f);
+                next = data.getBoolean("enabled", false) && DarkAodRuntime.valid(dark, bright);
             } catch (RuntimeException error) {
                 log("CONFIG_UNAVAILABLE_NATIVE");
                 if (this.alive) reader.postDelayed(this.reload, 5000);
@@ -261,7 +250,7 @@ public final class DarkAodHost {
             // Keep the committed reason and ALS through native pulse/auth, without requesting a state there.
             if (enabled && !failed && (steady || pulse) && allowed) startLight();
             else stopLight();
-            schedule();
+            policy.schedule();
             if (!steady || !access.idle(machine) || !allowed || !Boolean.FALSE.equals(access.near(prox))) return;
             if (enabled && !failed && policy.isDark() && current == access.aod) {
                 access.request.invoke(machine, access.pausing);
@@ -294,32 +283,33 @@ public final class DarkAodHost {
 
         void stopLight() {
             if (listening) {
-                sensors.unregisterListener(this);
-                log("STOP");
+                listening = false;
+                try { sensors.unregisterListener(this); log("STOP"); }
+                catch (RuntimeException | LinkageError failure) { log("SENSOR_UNREGISTER_UNAVAILABLE"); }
             }
-            listening = false;
             policy.reset();
-            cancelAlarm();
         }
 
-        void schedule() {
-            long deadline = policy.deadline();
-            if (deadline == scheduled) return;
-            cancelAlarm();
-            if (deadline < 0 || !alive) return;
+        dev.local.sunwindowdemo.foundation.Operation schedule(long deadline, Runnable due) {
+            class Alarm implements AlarmManager.OnAlarmListener {
+                boolean delivered;
+                @Override public void onAlarm() {
+                    delivered = true;
+                    if (alive) try { due.run(); } catch (RuntimeException error) { failure(); }
+                }
+            }
+            Alarm alarm = new Alarm();
             alarms.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, deadline, "NativeDarkAod", alarm, main);
-            scheduled = deadline;
-        }
-
-        void cancelAlarm() {
-            if (scheduled >= 0 && alarms != null) alarms.cancel(alarm);
-            scheduled = -1;
+            return () -> {
+                if (!alarm.delivered) try { alarms.cancel(alarm); }
+                catch (RuntimeException unavailable) { log("ALARM_CANCEL_UNAVAILABLE"); }
+            };
         }
 
         @Override public void onSensorChanged(SensorEvent event) {
             if (!alive || !listening) return;
             if (event.values.length == 0 || !Float.isFinite(event.values[0]) || event.values[0] < 0f) policy.reset();
-            else policy.sample(event.values[0], SystemClock.elapsedRealtime());
+            else policy.sample(event.values[0]);
             mainEvaluate();
         }
         @Override public void onAccuracyChanged(Sensor sensor, int accuracy) { }
@@ -333,12 +323,12 @@ public final class DarkAodHost {
             if (reader != null) {
                 reader.removeCallbacksAndMessages(null);
                 // Serialize with an in-flight provider read/observer registration before quitting.
-                reader.post(() -> {
+                if (!reader.post(() -> {
                     if (observing) try { context.getContentResolver().unregisterContentObserver(observer); }
-                    catch (RuntimeException ignored) { }
+                    catch (RuntimeException | LinkageError ignored) { }
                     thread.quitSafely();
-                });
-            }
+                })) thread.quit();
+            } else if (thread.isAlive()) thread.quit();
             if (session == this) session = null;
         }
     }

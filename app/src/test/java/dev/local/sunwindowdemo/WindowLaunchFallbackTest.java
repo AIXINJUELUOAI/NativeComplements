@@ -1,5 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import android.content.ComponentName;
+import android.content.Intent;
+import android.os.Binder;
+import android.os.SystemClock;
 import android.view.SurfaceControl;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -81,13 +85,18 @@ public class WindowLaunchFallbackTest {
     public static final class Display { public int mDisplayId; }
     public static final class ForegroundTask {
         public int mTaskId=42,mUserId;
+        public ComponentName realActivity=new ComponentName("example.target","example.target.Main");
         public SurfaceControl mSurfaceControl=Shadow.newInstanceOf(SurfaceControl.class);
         public final Animator mSurfaceAnimator=new Animator();
         public final TransitionController mTransitionController=new TransitionController();
-        int backRequests;
+        final Display display=new Display();
+        int backRequests, frontRequests;
         public boolean isAttached(){return true;}
         public Object topRunningActivity(){return this;}
-        public Display getDisplayContent(){return new Display();}
+        public Display getDisplayContent(){return display;}
+        public int getUid(){return 10123;}
+        public int getWindowingMode(){return 1;}
+        public void moveToFront(String reason){frontRequests++;}
         public boolean isRootTask(){return true;}
         public boolean isLeafTask(){return true;}
         public Object getParent(){return this;}
@@ -95,13 +104,73 @@ public class WindowLaunchFallbackTest {
         public boolean moveTaskToBack(ForegroundTask task){backRequests++;throw new AssertionError("Visible fallback is not a close");}
     }
     public static final class Root {
-        final ForegroundTask task;
+        ForegroundTask task;
+        Object focus;
         Root(ForegroundTask task){this.task=task;}
         public ForegroundTask lookup(int id,int mode){assertEquals(task.mTaskId,id);assertEquals(0,mode);return task;}
+        public Display getDefaultDisplay(){return task.display;}
+        public Object focused(){return focus;}
+        public void ensureActivitiesVisible(){}
+        public void resumeFocusedTasksTopActivities(){}
     }
     private static final class AtLayout extends RuntimeException { }
     public static final class Atm {
         public void deferWindowLayout(){throw new AtLayout();}
+    }
+    public static final class Policy {
+        public int mCurrentUserId;
+        boolean locked;
+        public boolean isKeyguardLocked(){return locked;}
+        public boolean okToAnimate(boolean ignoreScreen){return true;}
+    }
+    public static final class Wms {
+        public final Policy mPolicy=new Policy();
+        public final List<?> overlayHidingWindows=List.of();
+    }
+
+    @Test public void dispatchedNotificationOnlyRestoresItsExactTaskUnderItsCurrentLease()throws Throwable{
+        FrameworkAccess a=access();
+        set(a,"lookup",Root.class.getDeclaredMethod("lookup",int.class,int.class));
+        set(a,"overlayHidingWindows",Wms.class.getDeclaredField("overlayHidingWindows"));
+        set(a,"focused",Root.class.getDeclaredMethod("focused"));
+        ForegroundTask original=new ForegroundTask();
+        Root root=new Root(original);
+        var wms=new Wms();
+        WindowEngine engine=new WindowEngine(a,message->{});
+        set(engine,"root",root);set(engine,"wms",wms);set(engine,"lock",new Object());
+        set(engine,"openGeneration",8L);set(engine,"uiReady",true);
+        var lease=new Binder();set(engine,"uiLease",lease);
+        var destination=Class.forName(WindowEngine.class.getName()+"$LaunchedTask");
+        var constructor=destination.getDeclaredConstructor(Object.class,int.class,int.class,String.class,long.class,Object.class);
+        constructor.setAccessible(true);
+        Object previousFocus=new Object();
+        root.focus=previousFocus;
+        Object launched=constructor.newInstance(original,42,0,"example.target",8L,previousFocus);
+        var extras=new android.os.Bundle();extras.putBinder("lease",lease);
+        Intent request=new Intent().putExtras(extras).putExtra("notificationLaunch",true)
+            .putExtra("notificationCanReorder",true).putExtra("openReply",true).putExtra("generation",8L)
+            .putExtra("began",SystemClock.elapsedRealtime());
+        var params=new Class<?>[]{Intent.class,destination};
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        request.putExtra("launchDispatched",true);
+        wms.mPolicy.locked=true;
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        wms.mPolicy.locked=false;
+        set(engine,"uiLease",new Binder());
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        set(engine,"uiLease",lease);
+        root.task=new ForegroundTask();
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        assertEquals(0,root.task.frontRequests);
+        root.task=original;
+        root.focus=new Object();
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        root.focus=previousFocus;
+        assertEquals(true,invoke(engine,"restoreNotification",params,request,launched));
+        assertEquals(1,original.frontRequests);
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(12));
+        assertEquals(false,invoke(engine,"restoreNotification",params,request,launched));
+        assertEquals(1,original.frontRequests);
     }
     @Test public void liveTaskWithMissingSurfaceWaitsForVisibleRestoration()throws Throwable{
         FrameworkAccess a=access();set(a,"lookup",Root.class.getDeclaredMethod("lookup",int.class,int.class));

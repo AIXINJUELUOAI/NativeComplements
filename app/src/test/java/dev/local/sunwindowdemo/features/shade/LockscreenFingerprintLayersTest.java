@@ -38,6 +38,8 @@ public class LockscreenFingerprintLayersTest {
         entry=new FrameLayout(context);entry.setId(101);entry.setClipChildren(true);
         parent.addView(entry,new FrameLayout.LayoutParams(100,100));
         foreground=new ImageView(context);foreground.setId(102);foreground.setImageAlpha(192);
+        foreground.setImageDrawable(new GradientDrawable());
+        foreground.setImageState(new int[]{android.R.attr.state_middle}, false);
         background=new ImageView(context);background.setId(103);background.setImageAlpha(128);
         touch=new View(context);
         entry.addView(background,new FrameLayout.LayoutParams(-1,-1));
@@ -59,12 +61,17 @@ public class LockscreenFingerprintLayersTest {
                 if(bm.getName().equals("setExceptionMode"))return bp;
                 if(bm.getName().equals("intercept")){
                     if(method.equals("setDisplayListProperties"))properties=(XposedInterface.Hooker)ba[0];
-                    else parentClipping=(XposedInterface.Hooker)ba[0];return null;
+                    else parentClipping=(XposedInterface.Hooker)ba[0];
+                    return new XposedInterface.HookHandle(){
+                        public java.lang.reflect.Executable getExecutable(){return (java.lang.reflect.Executable)a[0];}
+                        public void unhook(){}
+                    };
                 }
                 throw new AssertionError(bm);
             });
         });
-        ReflectionHelpers.callInstanceMethod(layers,"installSizeHook",from(XposedInterface.class,module));
+        ReflectionHelpers.callInstanceMethod(layers,"installSizeHook",from(dev.local.sunwindowdemo.hook.bridge.Hooks.class,
+                new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module)));
         assertNotNull(properties);ReflectionHelpers.setField(layers,"available",true);
         ReflectionHelpers.callInstanceMethod(layers,"trackEntry",from(android.view.ViewGroup.class,entry));
     }
@@ -127,8 +134,18 @@ public class LockscreenFingerprintLayersTest {
         assertEquals(200,background.getWidth());assertEquals(160,foreground.getWidth());assertEquals(160,touch.getWidth());
         configure(125,true,false);assertEquals(160,background.getWidth());assertTrue(entry.getClipChildren());
         assertEquals(0,background.getImageAlpha());assertEquals(192,foreground.getImageAlpha());
+        assertEquals(0f, entry.getZ(), 0f);
         configure(100,false,false);assertEquals(160,background.getWidth());assertEquals(128,background.getImageAlpha());
         configure(125,false,true);assertEquals(160,background.getWidth());assertTrue(entry.getClipChildren());
+    }
+    @Test public void normalLockIconStaysVisibleAndRegainsItsNativeSize() {
+        configure(150,false,false);
+        assertEquals(150,background.getWidth());
+        foreground.setImageState(new int[]{android.R.attr.state_first}, false);
+        configure(150,false,true);
+        assertEquals(entry.getWidth(),background.getWidth());
+        assertEquals(192,foreground.getImageAlpha());
+        assertEquals(128,background.getImageAlpha());
     }
     @Test public void notificationAuthenticationUsesSameBackgroundSizeWithoutChangingForegroundOrTouch() {
         ReflectionHelpers.setField(layers,"alternateEntryId",104);

@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.*;
@@ -8,8 +9,8 @@ import android.os.*;
 import android.view.*;
 import android.widget.EditText;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.*;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
+import dev.local.sunwindowdemo.features.desktop.DoubleTapGesture;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -20,9 +21,10 @@ import java.util.function.Consumer;
 
 /** Observes native dispatch without consuming input. Only unoccupied keyguard touches may sleep. */
 final class LockscreenDoubleTap {
-    private static final WeakHashMap<View, DesktopDoubleTap.Taps> gestures = new WeakHashMap<>();
+    private static final WeakHashMap<View, DoubleTapGesture> gestures = new WeakHashMap<>();
     private static final List<Rect> fingerprintAreas = new ArrayList<>();
     private static boolean enabled, connected, fingerprintKnown;
+    private static volatile boolean installed;
     private static PowerManager power;
     private static KeyguardManager keyguard;
     private static Method sleep;
@@ -32,7 +34,7 @@ final class LockscreenDoubleTap {
     private static int tracedTaps, tracedFailures;
     private static String touchTarget = "none", blockedBy = "none";
 
-    static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         try {
             Class<?> root = Class.forName("com.android.systemui.shade.NotificationShadeWindowView", false, loader);
             Class<?> controller = Class.forName("com.android.systemui.shade.NotificationShadeWindowViewController", false, loader);
@@ -46,15 +48,16 @@ final class LockscreenDoubleTap {
             notificationAt = notificationStack.getMethod("getChildAtRawPosition", float.class, float.class);
             sleep = PowerManager.class.getDeclaredMethod("goToSleep", long.class, int.class, int.class);
             sleep.setAccessible(true);
-            module.hook(dispatch).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(dispatch).intercept(chain -> {
                 View view = root.isInstance(chain.getThisObject()) ? (View)chain.getThisObject() : null;
                 MotionEvent event = (MotionEvent)chain.getArg(0);
                 boolean blankBefore = false;
                 boolean nativeBlank = false;
                 blockedBy = "none";
                 try {
-                    blankBefore = view != null && ready(view, access) && blank(view, event.getRawX(), event.getRawY(), true);
-                    nativeBlank = view != null && nativeBlankTarget(view);
+                    blankBefore = view != null && DesktopDoubleTap.finger(event) && ready(view, access)
+                            && blank(view, event.getRawX(), event.getRawY(), true);
+                    nativeBlank = blankBefore && nativeBlankTarget(view);
                 } catch (ReflectiveOperationException | RuntimeException failure) {
                     if (tracedFailures++ < 3) note.accept("LOCKSCREEN_PREFLIGHT_FAILED " + failure);
                 }
@@ -71,12 +74,9 @@ final class LockscreenDoubleTap {
                                 + " blocked=" + blockedBy + " fingerprint=" + fingerprintKnown
                                 + " focus=" + view.hasWindowFocus());
                     }
-                    DesktopDoubleTap.Taps taps = gestures.computeIfAbsent(view, unused -> new DesktopDoubleTap.Taps());
+                    var taps = gestures.computeIfAbsent(view, unused -> new DoubleTapGesture());
                     ViewConfiguration config = ViewConfiguration.get(view.getContext());
-                    if (taps.event(event.getActionMasked(), event.getEventTime(), event.getRawX(), event.getRawY(),
-                            event.getPointerCount(), allowed, config.getScaledTouchSlop(),
-                            config.getScaledDoubleTapSlop(), ViewConfiguration.getDoubleTapTimeout(),
-                            ViewConfiguration.getLongPressTimeout()) && ready(view, access)) {
+                    if (DesktopDoubleTap.track(taps, event, config, allowed) && ready(view, access)) {
                         sleep.invoke(power, SystemClock.uptimeMillis(), 4, 0);
                         note.accept("LOCKSCREEN_DOUBLE_TAP_SLEEP");
                     }
@@ -86,6 +86,7 @@ final class LockscreenDoubleTap {
                 }
                 return result;
             });
+            installed = true;
             note.accept("LOCKSCREEN_DOUBLE_TAP_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
             note.accept("LOCKSCREEN_DOUBLE_TAP_UNAVAILABLE " + failure.getClass().getSimpleName());
@@ -93,7 +94,7 @@ final class LockscreenDoubleTap {
     }
 
     static void connect(Application app, Consumer<String> note) {
-        if (connected) return;
+        if (connected || !installed) return;
         power = app.getSystemService(PowerManager.class);
         keyguard = app.getSystemService(KeyguardManager.class);
         fingerprintKnown = readFingerprintAreas(app);
@@ -116,7 +117,7 @@ final class LockscreenDoubleTap {
                 int request = ++revision;
                 worker.post(() -> {
                     HostSnapshot.Result read = snapshot.read(() -> app.getContentResolver().call(
-                            android.net.Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
+                            ShadeProtocol.SETTINGS, "read", null, null));
                     if (read.report()) note.accept("LOCKSCREEN_SLEEP_SETTINGS " + read.summary());
                     main.post(() -> {
                         if (request != revision) return;
@@ -129,10 +130,10 @@ final class LockscreenDoubleTap {
         app.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
                 try {
-                    if (getSentFromUid() == app.getPackageManager().getApplicationInfo(Wire.PKG, 0).uid) reload.run();
+                    if (getSentFromUid() == app.getPackageManager().getApplicationInfo(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(), 0).uid) reload.run();
                 } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
             }
-        }, new IntentFilter(ShadeStore.CHANGED), null, main, Context.RECEIVER_EXPORTED);
+        }, new IntentFilter(ShadeProtocol.CHANGED), null, main, Context.RECEIVER_EXPORTED);
         IntentFilter state = new IntentFilter(Intent.ACTION_SCREEN_OFF);
         state.addAction(Intent.ACTION_USER_PRESENT);
         app.registerReceiver(new BroadcastReceiver() {

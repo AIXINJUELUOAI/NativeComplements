@@ -113,7 +113,7 @@ public class PanelInteractionTest {
             apps.add(app);chosen.add(ShortcutTarget.app(context,app));
         }
         chosen.add(ShortcutTarget.fromKey(context,"quick:wifi",apps));
-        View menu=AppList.create(context,apps,chosen,t->{},(targets,done)->done.accept(true),QuickActionCatalog.entries(context),id->{});
+        View menu=AppList.create(context,apps,chosen,t->{},(targets,done)->done.accept(true),ShortcutTarget.entries(context),id->{});
         Object panel=field(menu,"apps");View strip=(View)field(panel,"selectedScroll");layoutMenu(menu);
         int expanded=strip.getHeight();assertTrue(expanded>0);
         invoke(panel,"setSelectedCollapsed",new Class<?>[]{boolean.class},true);
@@ -148,7 +148,7 @@ public class PanelInteractionTest {
         assertEquals(expanded,strip.getHeight());
     }
     @Test public void rejectedClipboardClearsOnlyClipboardCodeNotSms()throws Exception{
-        SuggestionHost host=new SuggestionHost(context);
+        SuggestionHost host=new SuggestionHost(context,SystemUiLaunchers::suggestion,Wire::inputDigits);
         android.os.Bundle settings=new android.os.Bundle();settings.putBoolean("enabled",true);settings.putBoolean("otp",true);
         org.robolectric.util.ReflectionHelpers.setField(host,"settings",settings);
         android.content.ClipboardManager clipboard=context.getSystemService(android.content.ClipboardManager.class);

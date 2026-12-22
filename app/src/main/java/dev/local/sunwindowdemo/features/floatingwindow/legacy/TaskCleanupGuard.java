@@ -1,11 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.window.runtime.CleanupGrace;
 import android.content.Context;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.SystemClock;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.function.Consumer;
@@ -13,18 +13,15 @@ import java.util.function.Function;
 
 /** Delays in-process maintenance requests for applications acquired by this window engine. */
 final class TaskCleanupGuard {
-    static final long GRACE_MS = 5 * 60_000L;
+    static final long GRACE_MS = CleanupGrace.GRACE_MS;
     record Key(String pkg, int user) {}
     static final class State {
         final int uid;
-        long absentSince = -1;
+        final CleanupGrace grace = new CleanupGrace();
         Request pending;
         State(int uid) { this.uid = uid; }
-        void observe(boolean present, long now) {
-            if (present) absentSince = -1;
-            else if (absentSince < 0) absentSince = now;
-        }
-        boolean protectedAt(long now) { return absentSince < 0 || now < absentSince || now - absentSince < GRACE_MS; }
+        void observe(boolean present, long now) { grace.observe(present, now); }
+        boolean protectedAt(long now) { return grace.protectedAt(now); }
     }
     record Request(Object owner, Object[] args, Method method) {}
     private final Map<Key, State> states = new HashMap<>();
@@ -38,24 +35,30 @@ final class TaskCleanupGuard {
 
     TaskCleanupGuard(Consumer<String> log) { this.log = log; }
 
-    boolean install(XposedModule module, ClassLoader loader) {
+    boolean install(Hooks module, ClassLoader loader, java.util.List<Hooks.HookHandle> handles) {
+        var added = new ArrayList<Hooks.HookHandle>(1);
         try {
             Class<?> service = Class.forName("com.android.server.am.ActivityManagerService", false, loader);
             Method stop = service.getDeclaredMethod("forceStopPackage", String.class, int.class);
-            if (stop.getReturnType() != void.class) throw new NoSuchMethodException("forceStopPackage");
+            if (stop.getReturnType() != void.class || java.lang.reflect.Modifier.isStatic(stop.getModifiers()))
+                throw new NoSuchMethodException("forceStopPackage");
             stop.setAccessible(true);
-            module.hook(stop).setPriority(XposedInterface.PRIORITY_HIGHEST)
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            added.add(module.hook(stop).setPriority(Integer.MAX_VALUE)
+                .intercept(chain -> {
                     Key key = new Key((String) chain.getArg(0), (Integer) chain.getArg(1));
-                    boolean automatic = automatic(Binder.getCallingUid(), Binder.getCallingPid(),
-                        android.os.Process.myPid(), Thread.currentThread().getStackTrace());
+                    int uid = Binder.getCallingUid(), pid = Binder.getCallingPid(), self = android.os.Process.myPid();
+                    boolean automatic = uid == 1000 && pid == self
+                        && automatic(uid, pid, self, Thread.currentThread().getStackTrace());
                     Request incoming = new Request(chain.getThisObject(), new Object[]{key.pkg, key.user}, stop);
                     if (delay(key, incoming, automatic, SystemClock.elapsedRealtime(), replay.get())) return null;
                     return chain.proceed();
-                });
+                }));
+            handles.addAll(added);
             log.accept("CLEANUP_GUARD_READY graceMs=" + GRACE_MS);
             return true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            handles.removeAll(added);
+            Hooks.rollback(added);
             log.accept("CLEANUP_GUARD_UNAVAILABLE " + FrameworkAccess.reason(failure));
             return false;
         }
@@ -125,8 +128,7 @@ final class TaskCleanupGuard {
 
     private void scheduleLocked() {
         if (handler != null && !queued && !states.isEmpty()) {
-            queued = true;
-            handler.postDelayed(check, 1000);
+            queued = handler.postDelayed(check, 1000);
         }
     }
 

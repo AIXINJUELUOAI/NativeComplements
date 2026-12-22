@@ -121,7 +121,7 @@ public class PersistenceFailureTest {
                 .putStringSet("apps",java.util.Set.of("example.foreground")).commit();
             Shadows.shadowOf(app.getSystemService(PowerManager.class)).setIsInteractive(true);
             Shadows.shadowOf(app.getSystemService(android.app.KeyguardManager.class)).setKeyguardLocked(false);
-            BarrageHost host=new BarrageHost(context);
+            BarrageHost host=ProductFeatures.barrage(context,null);
             try{
                 drain(host);host.environment("example.foreground",true,false);host.environment("example.foreground",true,false);
                 NotificationListenerService listener=Robolectric.buildService(Listener.class).create().get();
@@ -146,7 +146,7 @@ public class PersistenceFailureTest {
                     return null;
                 }
             },context);
-            SuggestionHost host=new SuggestionHost(context);
+            SuggestionHost host=new SuggestionHost(context,SystemUiLaunchers::suggestion,Wire::inputDigits);
             // Isolate settings reload from unrelated display/camera initialization.
             Handler main=ReflectionHelpers.getField(host,"main");main.removeCallbacksAndMessages(null);
             PowerManager.WakeLock lock=context.getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK,"test:awake");

@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.local.sunwindowdemo.features.iconlayers.IconAppScreen
 import dev.local.sunwindowdemo.features.iconlayers.IconLayerStore
@@ -33,11 +35,11 @@ import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchScreen
 import dev.local.sunwindowdemo.features.floatingwindow.ui.*
 import dev.local.sunwindowdemo.features.barrage.BarrageHistoryScreen
 import dev.local.sunwindowdemo.features.barrage.BarrageScreen
-import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
-import dev.local.sunwindowdemo.features.background.BackgroundAppActions
-import dev.local.sunwindowdemo.features.background.BackgroundAppScreen
+import dev.local.sunwindowdemo.features.barrage.BarrageRow
 import dev.local.sunwindowdemo.features.background.BackgroundWakeLockScreen
-import dev.local.sunwindowdemo.features.background.BackgroundList
+import dev.local.sunwindowdemo.features.background.StartupScreen
+import dev.local.sunwindowdemo.features.background.StartupUserMenu
+import dev.local.sunwindowdemo.features.background.rememberStartupPageState
 import dev.local.sunwindowdemo.features.gamemode.GameModeScreen
 import dev.local.sunwindowdemo.features.gamemode.GameQuickScreen
 import dev.local.sunwindowdemo.features.gamemode.GameCornerScreen
@@ -47,6 +49,7 @@ import dev.local.sunwindowdemo.features.iconlayers.IconLayerScreen
 import dev.local.sunwindowdemo.features.iconlayers.IconBatchDialog
 import dev.local.sunwindowdemo.features.motion.MotionScreen
 import dev.local.sunwindowdemo.features.motion.MotionStore
+import dev.local.sunwindowdemo.features.multiapp.MultiAppScreen
 import dev.local.sunwindowdemo.features.suggestions.SuggestionScreen
 import dev.local.sunwindowdemo.features.suggestions.SuggestionAppsScreen
 import dev.local.sunwindowdemo.features.shade.ShadeScreen
@@ -65,8 +68,6 @@ fun ModuleApp(
     back: () -> Unit,
     appPackage: String? = null,
     openIconApp: (String) -> Unit = {},
-    openBackgroundApp: (String) -> Unit = {},
-    openBackgroundAdvanced: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var iconBatch by rememberSaveable { mutableStateOf(false) }
@@ -84,30 +85,40 @@ fun ModuleApp(
     var query by rememberSaveable(page) { mutableStateOf("") }
     var searching by rememberSaveable(page) { mutableStateOf(false) }
     var appsTab by rememberSaveable { mutableStateOf(true) }
-    val processSearch = page == Page.BackgroundAdvanced
     val searchable = windowExclusions || when (page) {
-        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.Background,
-        Page.BackgroundWakeLocks, Page.BackgroundAdvanced -> true
+        Page.GameMode, Page.Motion, Page.IconLayers, Page.Blocked, Page.BackgroundWakeLocks, Page.MultiApp -> true
         Page.GameQuick -> appsTab
         else -> false
     }
     fun closeSearch() { searching = false; query = "" }
     val searchOpen = searchable && searching
+    val startup = if (page == Page.Startup && !windowExclusions) rememberStartupPageState() else null
+    val title = if (windowExclusions) "不以小窗打开的应用" else when (page) {
+        Page.IconLayers -> if (selectingIcons) "已选择 ${selectedIcons.size} 个应用" else page.title
+        Page.IconApp -> iconApp?.label ?: "图标设置"
+        Page.Startup -> "自启动管理"
+        else -> page.title
+    }
     BackHandler(searchOpen && !showIconBatch) { closeSearch() }
     // Standard Activity navigation leaves predictive Back and its animation with Android.
     SettingsPage(
-        title = if (windowExclusions) "不以小窗打开的应用" else when (page) {
-            Page.IconLayers -> if (selectingIcons) "已选择 ${selectedIcons.size} 个应用" else page.title
-            Page.IconApp -> iconApp?.label ?: "图标设置"
-            Page.BackgroundApp -> controller.apps.firstOrNull { it.packageName == appPackage }?.label ?: page.title
-            else -> page.title
+        title = title,
+        onBack = when {
+            searchOpen -> ::closeSearch
+            windowExclusions -> ({ windowExclusions = false })
+            page == Page.Home -> null
+            selectingIcons -> ::cancelIconBatch
+            else -> back
         },
-        onBack = if (searchOpen) ::closeSearch else if (windowExclusions) ({ windowExclusions = false }) else if (page == Page.Home) null else if (selectingIcons) ({ cancelIconBatch() }) else back,
         expandedTitle = !selectingIcons && !searchOpen,
-        titleContent = if (searchOpen) ({
-            if (processSearch) AppQueryField(query, placeholder = "搜索进程") { query = it }
-            else AppQueryField(query) { query = it }
-        }) else null,
+        expandedTitleOffset = if (startup != null) (-5).dp else 0.dp,
+        titleContent = when {
+            searchOpen -> ({ AppQueryField(query) { query = it } })
+            startup != null -> ({
+                Text(title, Modifier.testTag("page-title-$title"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            })
+            else -> null
+        },
         actions = {
             if (page == Page.About) HostRestartActions()
             if (windowExclusions) Box {
@@ -122,10 +133,10 @@ fun ModuleApp(
                 }
             }
             if (searchable && !searchOpen) IconButton(onClick = { searching = true }) {
-                Icon(Icons.Default.Search, contentDescription = if (processSearch) "搜索进程" else "搜索应用")
+                Icon(Icons.Default.Search, contentDescription = "搜索应用")
             }
+            if (startup != null) StartupUserMenu(startup, title)
             if (!searchOpen) {
-            if (page == Page.BackgroundAdvanced && appPackage != null) BackgroundAppActions(appPackage)
             if (page == Page.Motion) MotionActions()
             if (page == Page.SystemControls) HostRestartActions(systemUiOnly = true)
             if (selectingIcons) {
@@ -146,11 +157,12 @@ fun ModuleApp(
             Page.EdgeTouch -> EdgeTouchScreen(bottomInset)
             Page.Shade -> ShadeScreen(bottomInset, desktopExtras = {
                 dev.local.sunwindowdemo.features.minusone.MinusOneToggle()
-            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() })
+            }, displayExtras = { dev.local.sunwindowdemo.features.manualhbm.HbmTileSettings() },
+                navigationOptions = { dev.local.sunwindowdemo.features.navbar.NavbarOptions() })
             Page.SystemControls -> ShadeScreen(bottomInset, section = ShadeSection.Controls)
             Page.Motion -> MotionScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.GameMode -> GameModeScreen(controller.apps, controller.catalogLoaded, bottomInset,
-                onQuick = { navigate(Page.GameQuick) }, onBarrage = { navigate(Page.Barrage) }, onCorner = { navigate(Page.GameCorner) },
+                onQuick = { navigate(Page.GameQuick) }, barrageRow = { BarrageRow { navigate(Page.Barrage) } }, onCorner = { navigate(Page.GameCorner) },
                 onHandle = { navigate(Page.GameHandle) })
             Page.GameHandle -> GameHandlePositionScreen(bottomInset)
             Page.GameCorner -> GameCornerScreen(bottomInset)
@@ -166,7 +178,8 @@ fun ModuleApp(
                 })
             Page.IconApp -> IconAppScreen(iconApp, bottomInset)
             Page.Blocked -> AppPickerScreen(controller, bottomInset = bottomInset)
-            Page.Background -> BackgroundList(controller.apps, controller.catalogLoaded, bottomInset, openBackgroundApp)
+            Page.Startup -> if (startup != null) StartupScreen(controller.apps, controller.catalogLoaded, bottomInset, startup)
+            Page.MultiApp -> MultiAppScreen(controller.apps, controller.catalogLoaded, bottomInset)
             Page.BackgroundWakeLocks -> BackgroundWakeLockScreen(controller.apps, controller.catalogLoaded, bottomInset)
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp + bottomInset)) {
                 when (page) {
@@ -178,7 +191,8 @@ fun ModuleApp(
                         onIcons = { navigate(Page.IconLayers) }, onGameMode = { navigate(Page.GameMode) },
                         onShade = { navigate(Page.Shade) },
                         onSystemControls = { navigate(Page.SystemControls) },
-                        onBackground = { navigate(Page.Background) },
+                        onStartup = { navigate(Page.Startup) },
+                        onMultiApp = { navigate(Page.MultiApp) },
                     )
 
                     Page.Harassment -> {
@@ -192,14 +206,12 @@ fun ModuleApp(
                             SettingRow("短信记录", onClick = { navigate(Page.SmsRecords) })
                         }
                     }
-                    Page.BackgroundApp -> BackgroundAppScreen(appPackage, openBackgroundAdvanced)
-                    Page.BackgroundAdvanced -> BackgroundAdvancedScreen(appPackage)
                     Page.Window -> {
                         WindowScreen(controller.preferences, navigate, controller::toggleControl,
                             enablePrompt = controller.enablePrompt, enableChecking = controller.enableChecking,
                             dismissEnablePrompt = controller::dismissEnablePrompt, confirmEnablePrompt = controller::confirmEnablePrompt)
                     }
-                    Page.Suggestions -> SuggestionScreen(controller, onSupportedApps = { navigate(Page.SuggestionApps) })
+                    Page.Suggestions -> SuggestionScreen(controller.apps, controller.catalogLoaded) { navigate(Page.SuggestionApps) }
                     Page.SuggestionApps -> SuggestionAppsScreen()
                     Page.Gestures -> GestureScreen(controller.preferences, controller::boolean, controller::number)
                     Page.Behavior -> BehaviorScreen(controller.preferences, controller::boolean, controller::number)

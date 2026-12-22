@@ -144,6 +144,36 @@ public class WindowFullscreenReturnTest {
         target.mode=5;assertTrue(ShareWindow.inheritSourceMode(access,engine,launch,true,root.display,target.area,source,target));target.mode=1;
         assertFalse(ShareWindow.inheritSourceMode(access,engine,launch,true,root.display,target.area,source,target));unchanged();
     }
+    static class Qpr2Options {
+        boolean bubble, organizer;
+        public boolean getLaunchedFromBubble() { return bubble; }
+        public boolean getRemoveWithTaskOranizer() { return organizer; }
+    }
+    static final class PartialLegacyOptions extends Qpr2Options { boolean mLaunchNextToBubble; }
+    static final class Qpr2Task { boolean mRemoveWithTaskOrganizer; }
+
+    @Test public void qpr2OrdinaryOptionsAndTasksKeepNativeBubbleAndOrganizerProtection() throws Exception {
+        WindowBubbleAccess.preflightOptions(Qpr2Options.class);
+        var options = new Qpr2Options();
+        assertFalse(WindowBubbleAccess.requested(options));
+        options.bubble = true;
+        assertTrue(WindowBubbleAccess.requested(options));
+        options.bubble = false;
+        options.organizer = true;
+        assertTrue(WindowBubbleAccess.requested(options));
+        assertThrows(IllegalStateException.class, () -> WindowBubbleAccess.preflightOptions(PartialLegacyOptions.class));
+        assertThrows(IllegalStateException.class, () -> WindowBubbleAccess.preflightOptions(Object.class));
+
+        var task = new Qpr2Task();
+        assertFalse(WindowBubbleAccess.task(access, task, source));
+        task.mRemoveWithTaskOrganizer = true;
+        assertTrue(WindowBubbleAccess.task(access, task, source));
+        task.mRemoveWithTaskOrganizer = false;
+        source.bubble = true;
+        assertTrue(WindowBubbleAccess.task(access, task, source));
+        assertTrue(WindowBubbleAccess.task(access, task, null));
+    }
+
     @Test public void callerLeaseAndNativeTargetIdentityAreExact()throws Exception{
         assertFalse(engine.keepNativeFullscreen(request,source,target,null,-1));
         assertFalse(engine.keepNativeFullscreen(request,source,target,null,10274));

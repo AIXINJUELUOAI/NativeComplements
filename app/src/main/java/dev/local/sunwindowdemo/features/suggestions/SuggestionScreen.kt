@@ -28,7 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.local.sunwindowdemo.R
-import dev.local.sunwindowdemo.WindowController
+import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.core.ui.*
 
 private enum class SuggestionSheet { Bluetooth, HeadsetVolume, Otp, Button }
@@ -54,7 +54,7 @@ private fun SuggestionIcon(@DrawableRes icon: Int, tone: Color) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SuggestionScreen(controller: WindowController, onSupportedApps: () -> Unit) {
+fun SuggestionScreen(apps: List<LaunchableApp>, loaded: Boolean, onSupportedApps: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var config by remember { mutableStateOf(SuggestionStore.read(context)) }
@@ -75,7 +75,7 @@ fun SuggestionScreen(controller: WindowController, onSupportedApps: () -> Unit) 
     fun toggle(key: String, value: Boolean) = SuggestionStore.setBoolean(context, key, value)
     var sheet by remember { mutableStateOf<SuggestionSheet?>(null) }
     val selected = config.getString("bluetooth_app", "")
-    val selectedLabel = controller.apps.firstOrNull { it.packageName == selected }?.label
+    val selectedLabel = apps.firstOrNull { it.packageName == selected }?.label
     val bluetoothSubtitle = when {
         selected.isBlank() -> null
         selectedLabel != null -> "已选择 $selectedLabel"
@@ -134,11 +134,11 @@ fun SuggestionScreen(controller: WindowController, onSupportedApps: () -> Unit) 
                 when (active) {
                     SuggestionSheet.Bluetooth -> {
                         Text("蓝牙连接后打开", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-                        if (!controller.catalogLoaded) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
-                        else if (controller.apps.isEmpty()) Text("暂无可显示的应用", Modifier.padding(vertical = 16.dp),
+                        if (!loaded) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
+                        else if (apps.isEmpty()) Text("暂无可显示的应用", Modifier.padding(vertical = 16.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                            items(controller.apps, key = { it.packageName }) { app ->
+                            items(apps, key = { it.packageName }) { app ->
                                 Row(Modifier.fillMaxWidth().clickable {
                                     SuggestionStore.setApp(context, app.packageName); sheet = null
                                 }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {

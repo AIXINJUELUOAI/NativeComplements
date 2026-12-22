@@ -33,22 +33,43 @@ public final class IconAssets {
 
     /** Call once from host initialization, outside WM locks. All I/O happens on the dedicated worker. */
     public static synchronized void connect(Context context) {
-        if(host!=null)return;host=context;
-        HandlerThread thread=new HandlerThread("NcIconAssets");thread.start();worker=new Handler(thread.getLooper());
-        BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){reload();}};
-        context.registerReceiver(receiver,new IntentFilter(IconLayerStore.REFRESH),IconLayerStore.CONTROL,null,Context.RECEIVER_EXPORTED);
-        IntentFilter lifecycle=new IntentFilter(Intent.ACTION_BOOT_COMPLETED);lifecycle.addAction(Intent.ACTION_USER_UNLOCKED);
-        context.registerReceiver(new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){reload();}},lifecycle,Context.RECEIVER_NOT_EXPORTED);
-        IntentFilter packages=new IntentFilter();packages.addAction(Intent.ACTION_PACKAGE_ADDED);packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
-        packages.addAction(Intent.ACTION_PACKAGE_REPLACED);packages.addAction(Intent.ACTION_PACKAGE_CHANGED);packages.addDataScheme("package");
-        context.registerReceiver(new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){reload();}},packages,Context.RECEIVER_NOT_EXPORTED);
-        context.registerReceiver(new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){reload();}},
-                new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED),Context.RECEIVER_NOT_EXPORTED);
-        context.registerComponentCallbacks(new ComponentCallbacks(){
-            @Override public void onConfigurationChanged(android.content.res.Configuration config){reload();}
-            @Override public void onLowMemory(){}
-        });
-        reload();
+        if(host!=null)return;
+        HandlerThread thread=new HandlerThread("NcIconAssets");
+        thread.start();
+        var registered=new ArrayList<BroadcastReceiver>(4);
+        ComponentCallbacks callbacks=null;
+        try{
+            Handler queue=new Handler(thread.getLooper());
+            IntentFilter lifecycle=new IntentFilter(Intent.ACTION_BOOT_COMPLETED);
+            lifecycle.addAction(Intent.ACTION_USER_UNLOCKED);
+            IntentFilter packages=new IntentFilter();
+            packages.addAction(Intent.ACTION_PACKAGE_ADDED);packages.addAction(Intent.ACTION_PACKAGE_REMOVED);
+            packages.addAction(Intent.ACTION_PACKAGE_REPLACED);packages.addAction(Intent.ACTION_PACKAGE_CHANGED);packages.addDataScheme("package");
+            var refresh=new IntentFilter(IconLayerStore.REFRESH);
+            for(var filter:List.of(refresh,lifecycle,packages,new IntentFilter(Intent.ACTION_WALLPAPER_CHANGED))){
+                var receiver=new BroadcastReceiver(){
+                    @Override public void onReceive(Context c,Intent i){if(worker==queue)reload();}
+                };
+                if(filter==refresh)context.registerReceiver(receiver,filter,IconLayerStore.CONTROL,null,Context.RECEIVER_EXPORTED);
+                else context.registerReceiver(receiver,filter,Context.RECEIVER_NOT_EXPORTED);
+                registered.add(receiver);
+            }
+            callbacks=new ComponentCallbacks(){
+                @Override public void onConfigurationChanged(android.content.res.Configuration config){if(worker==queue)reload();}
+                @Override public void onLowMemory(){}
+            };
+            context.registerComponentCallbacks(callbacks);
+            host=context;
+            worker=queue;
+            reload();
+        }catch(RuntimeException | LinkageError failure){
+            worker=null;host=null;
+            if(callbacks!=null)try{context.unregisterComponentCallbacks(callbacks);}catch(RuntimeException | LinkageError ignored){}
+            for(int i=registered.size()-1;i>=0;i--)try{context.unregisterReceiver(registered.get(i));}
+            catch(RuntimeException | LinkageError ignored){}
+            thread.quit();
+            throw failure;
+        }
     }
     public static synchronized void onReload(Runnable listener){listeners.add(listener);}
     public static synchronized void removeOnReload(Runnable listener){listeners.remove(listener);}
@@ -64,7 +85,14 @@ public final class IconAssets {
             catch(Exception failure){android.util.Log.w("NcIconAssets","launch generation failed: "+pkg,failure);}
         });
     }
-    private static void reload(){int request=epoch.incrementAndGet();worker.post(()->reload(request,0));}
+    private static final Object RELOAD=new Object();
+    private static synchronized void reload(){schedule(epoch.incrementAndGet(),0,0);}
+    private static synchronized void schedule(int request,int attempt,long delay){
+        if(request!=epoch.get()||worker==null)return;
+        // Cancel only pending reads/retries. App launch generation uses this same queue.
+        worker.removeCallbacksAndMessages(RELOAD);
+        worker.postDelayed(()->reload(request,attempt),RELOAD,delay);
+    }
     private static void reload(int request,int attempt){
         if(request!=epoch.get())return;
         try{
@@ -81,14 +109,14 @@ public final class IconAssets {
             if((read.live()||!ready)&&load(host,config,()->request!=epoch.get())){
                 android.util.Log.i("NcIconAssets","loaded host="+host.getPackageName()+" entries="+snapshot.entries.size()+" failures="+snapshot.failures);
                 List<Runnable> callbacks;synchronized(IconAssets.class){callbacks=List.copyOf(listeners);}
-                for(Runnable callback:callbacks)try{callback.run();}catch(RuntimeException ignored){}
+                for(Runnable callback:callbacks)try{callback.run();}catch(RuntimeException | LinkageError ignored){}
             }
-            if(!read.live()&&request==epoch.get())worker.postDelayed(()->reload(request,0),settings.retryDelay(3000));
+            if(!read.live())schedule(request,0,settings.retryDelay(3000));
         }catch(Exception failure){
             android.util.Log.w("NcIconAssets","reload failed attempt="+attempt,failure);
             // Boot providers and LauncherApps can become usable after the first request.
             // Keep the last snapshot; bounded retries are superseded by a newer refresh.
-            if(request==epoch.get())worker.postDelayed(()->reload(request,Math.min(attempt+1,6)),Math.min(60_000,500L<<Math.min(attempt,7)));
+            schedule(request,Math.min(attempt+1,6),Math.min(60_000,500L<<Math.min(attempt,7)));
         }
     }
 

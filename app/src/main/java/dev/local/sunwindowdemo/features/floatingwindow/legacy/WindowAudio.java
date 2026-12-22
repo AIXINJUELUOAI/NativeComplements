@@ -5,12 +5,12 @@ import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
 import android.media.VolumeShaper;
 import android.os.Handler;
+import dev.local.sunwindowdemo.foundation.Operation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
-import io.github.libxposed.api.XposedInterface;
 
 /** Per-UID mute: separate native shaper for AudioTrack, composed native multiplier for AAudio.
  * App/stream volume, native duck/fade shapers and the user's volume setting stay intact.
@@ -23,14 +23,25 @@ final class WindowAudio {
     private final Handler handler;
     private final Consumer<String> log;
     private final Method uid,id,proxy,apply,type;
-    private final WindowAudioGain gain;
+    private final PlaybackPorts.Mute gain;
     private final VolumeShaper.Configuration mute,reference;
     private final VolumeShaper.Operation terminate;
     private final Set<Integer> muted=ConcurrentHashMap.newKeySet();
     private final Map<Integer,AudioPlaybackConfiguration> shaped=new HashMap<>();
-    private final Map<Integer,AudioPlaybackConfiguration> gained=new HashMap<>();
+    private final Map<Integer,PlaybackPorts.WindowPlayer> gained=new HashMap<>();
     private final Set<Integer> restorePending=ConcurrentHashMap.newKeySet();
     private boolean registered;
+    private Operation births;
+    private final java.util.concurrent.atomic.AtomicBoolean pendingBirth=new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable refreshPlayers=this::refreshPlayers;
+    private void refreshPlayers(){
+        pendingBirth.set(false);
+        if(!muted.isEmpty())try{updated(audio.getActivePlaybackConfigurations());}
+        catch(RuntimeException e){log.accept("WINDOW_AUDIO_SYNC_FAILED "+FrameworkAccess.reason(e));}
+    }
+    private void playerBorn(){
+        if(pendingBirth.compareAndSet(false,true)&&!handler.post(refreshPlayers))pendingBirth.set(false);
+    }
     private final Runnable retryRestore=this::retryRestore;
     private void retryRestore(){
         try{updated(audio.getActivePlaybackConfigurations());}
@@ -46,8 +57,8 @@ final class WindowAudio {
     // This helper executes only in hooked system_server, which may use these
     // archived API37 volume-shaper members; the app process never invokes them.
     @android.annotation.SuppressLint({"BlockedPrivateApi","SoonBlockedPrivateApi"})
-    private WindowAudio(Context context,Handler worker,Consumer<String> logger)throws Exception{
-        audio=context.getSystemService(AudioManager.class);handler=worker;log=logger;gain=WindowAudioGain.installed();
+    private WindowAudio(Context context,Handler worker,Consumer<String> logger,PlaybackPorts.Mute gain)throws Exception{
+        audio=context.getSystemService(AudioManager.class);handler=worker;log=logger;this.gain=gain;
         if(audio==null)throw new IllegalStateException("AudioManager missing");
         uid=AudioPlaybackConfiguration.class.getDeclaredMethod("getClientUid");
         id=AudioPlaybackConfiguration.class.getDeclaredMethod("getPlayerInterfaceId");
@@ -68,16 +79,9 @@ final class WindowAudio {
         Method end=operationBuilder.getDeclaredMethod("terminate"),build=operationBuilder.getDeclaredMethod("build");
         end.setAccessible(true);build.setAccessible(true);end.invoke(operation);
         terminate=(VolumeShaper.Operation)build.invoke(operation);
-        if(gain!=null)gain.onBorn=()->handler.post(()->{
-            if(!muted.isEmpty())try{updated(audio.getActivePlaybackConfigurations());}
-            catch(RuntimeException e){log.accept("WINDOW_AUDIO_SYNC_FAILED "+FrameworkAccess.reason(e));}
-        });
     }
-    static List<XposedInterface.HookHandle> install(XposedInterface module,ClassLoader loader,Consumer<String> log){
-        return WindowAudioGain.install(module,loader,log);
-    }
-    static WindowAudio create(Context context,Handler handler,Consumer<String> log){
-        try{WindowAudio result=new WindowAudio(context,handler,log);log.accept("WINDOW_AUDIO_READY native per-UID volume shaper");return result;}
+    static WindowAudio create(Context context,Handler handler,Consumer<String> log,PlaybackPorts.Mute gain){
+        try{WindowAudio result=new WindowAudio(context,handler,log,gain);log.accept("WINDOW_AUDIO_READY native per-UID volume shaper");return result;}
         catch(Exception|LinkageError e){log.accept("WINDOW_AUDIO_UNAVAILABLE "+FrameworkAccess.reason(e));return null;}
     }
     boolean isMuted(int clientUid){return muted.contains(clientUid)||restorePending.contains(clientUid);}
@@ -85,11 +89,13 @@ final class WindowAudio {
         if(clientUid<android.os.Process.FIRST_APPLICATION_UID)return false;
         List<AudioPlaybackConfiguration> configs=null;
         try{
-            configs=audio.getActivePlaybackConfigurations();
             if(value){
                 if(!registered){audio.registerAudioPlaybackCallback(callback,handler);registered=true;}
+                if(gain!=null&&births==null)births=gain.onWindowPlayer(this::playerBorn);
                 muted.add(clientUid);
             }else muted.remove(clientUid);
+            // Observe before taking the snapshot so no birth can fall between those steps.
+            configs=audio.getActivePlaybackConfigurations();
             Set<Integer> failed=sync(configs);
             if(!failed.isEmpty()){
                 muted.removeAll(failed);sync(configs);
@@ -123,37 +129,53 @@ final class WindowAudio {
             if(configs!=null)for(AudioPlaybackConfiguration config:configs){
                 int player=(Integer)id.invoke(config),client=(Integer)uid.invoke(config);live.put(player,config);
                 if(!muted.contains(client))continue;
-                boolean aaudio=(Integer)type.invoke(config)==13;
-                Map<Integer,AudioPlaybackConfiguration> applied=aaudio?gained:shaped;
-                if(applied.containsKey(player))continue;
                 try{
-                    if(aaudio){
-                        if(gain==null||!gain.known(config))throw new IllegalStateException("AAudio gain baseline unavailable");
-                        gain.mute(config,true);
-                    }else shape(config,true);
-                    applied.put(player,config);
+                    if((Integer)type.invoke(config)==13){
+                        var current=gain==null?null:gain.windowPlayer(config);
+                        if(current==null)throw new IllegalStateException("AAudio gain baseline unavailable");
+                        if(gained.get(player)==current)continue;
+                        current.mute(true);
+                        gained.put(player,current);
+                    }else{
+                        var previous=shaped.get(player);
+                        if(previous!=null&&(Integer)uid.invoke(previous)==client)continue;
+                        shape(config,true);
+                        shaped.put(player,config);
+                    }
                 }catch(Throwable e){failed.add(client);log.accept("WINDOW_AUDIO_PLAYER_FAILED player="+player+" "+FrameworkAccess.reason(e));}
             }
             restorePending.clear();
-            for(Map<Integer,AudioPlaybackConfiguration> applied:List.of(shaped,gained)){
-                for(Iterator<Map.Entry<Integer,AudioPlaybackConfiguration>> it=applied.entrySet().iterator();it.hasNext();){
-                    Map.Entry<Integer,AudioPlaybackConfiguration> entry=it.next();
-                    int client=(Integer)uid.invoke(entry.getValue());
-                    boolean present=configs==null||live.containsKey(entry.getKey());
-                    if(present&&muted.contains(client))continue;
-                    try{
-                        if(applied==gained){
-                            if(gain.known(entry.getValue()))gain.mute(entry.getValue(),false);
-                        }else shape(entry.getValue(),false);
-                        it.remove();
-                    }catch(Throwable e){
-                        if(!present)it.remove();
-                        else{restorePending.add(client);failed.add(client);}
-                        log.accept("WINDOW_AUDIO_RESTORE_FAILED player="+entry.getKey()+" "+FrameworkAccess.reason(e));
-                    }
+            for(var it=gained.entrySet().iterator();it.hasNext();){
+                var entry=it.next();
+                var held=entry.getValue();
+                var current=live.get(entry.getKey());
+                boolean present=configs==null||current!=null&&gain.windowPlayer(current)==held;
+                if(present&&muted.contains(held.uid()))continue;
+                try{held.mute(false);it.remove();}
+                catch(Throwable e){
+                    if(!present)it.remove();
+                    else{restorePending.add(held.uid());failed.add(held.uid());}
+                    log.accept("WINDOW_AUDIO_RESTORE_FAILED player="+entry.getKey()+" "+FrameworkAccess.reason(e));
+                }
+            }
+            for(var it=shaped.entrySet().iterator();it.hasNext();){
+                var entry=it.next();
+                int client=(Integer)uid.invoke(entry.getValue());
+                var current=live.get(entry.getKey());
+                boolean present=configs==null||current!=null&&(Integer)uid.invoke(current)==client&&(Integer)type.invoke(current)!=13;
+                if(present&&muted.contains(client))continue;
+                try{shape(entry.getValue(),false);it.remove();}
+                catch(Throwable e){
+                    if(!present)it.remove();
+                    else{restorePending.add(client);failed.add(client);}
+                    log.accept("WINDOW_AUDIO_RESTORE_FAILED player="+entry.getKey()+" "+FrameworkAccess.reason(e));
                 }
             }
         }catch(Exception e){failed.addAll(muted);log.accept("WINDOW_AUDIO_SYNC_FAILED "+FrameworkAccess.reason(e));}
+        if(muted.isEmpty()&&births!=null){
+            births.close();births=null;
+            handler.removeCallbacks(refreshPlayers);pendingBirth.set(false);
+        }
         if(muted.isEmpty()&&shaped.isEmpty()&&gained.isEmpty()&&registered){
             try{audio.unregisterAudioPlaybackCallback(callback);registered=false;}
             catch(RuntimeException e){log.accept("WINDOW_AUDIO_UNREGISTER_FAILED "+FrameworkAccess.reason(e));}

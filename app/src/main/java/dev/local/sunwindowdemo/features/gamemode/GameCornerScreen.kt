@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.gamemode
 
+import dev.local.sunwindowdemo.feature.runtime.GameCornerGeometry
+
 import android.content.SharedPreferences
 import android.view.WindowManager
 import androidx.compose.foundation.layout.*

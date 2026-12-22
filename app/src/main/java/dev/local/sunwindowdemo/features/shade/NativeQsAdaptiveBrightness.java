@@ -1,19 +1,18 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import static dev.local.sunwindowdemo.features.shade.QsTargets.TRACK_MODIFIER;
+import static dev.local.sunwindowdemo.features.shade.QsTargets.COMPOSER;
 import android.content.Context;
 import android.util.Log;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.function.Supplier;
 
 /** Places a compact button at the end of the native brightness slider's Box. */
 final class NativeQsAdaptiveBrightness {
-    private static final int TRACK_MODIFIER = 9;
-    private static final int COMPOSER = 14;
     private static final float BUTTON_GAP_DP = 8f;
     private static final int BUTTON_GROUP = 0x545c3186;
 
@@ -26,22 +25,19 @@ final class NativeQsAdaptiveBrightness {
 
     NativeQsAdaptiveBrightness(QsSliderPreferences preferences) { this.preferences = preferences; }
 
-    void install(XposedInterface module, ClassLoader loader, Class<?> composer, Class<?> modifier,
+    void install(Hooks module, ClassLoader loader, Class<?> composer, Class<?> modifier,
                  Object emptyModifier, Method container, Supplier<Object> panelModel) {
         if (container == null) return;
-        try {
+        try (var group = module.group()) {
             var function1 = loader.loadClass("kotlin.jvm.functions.Function1");
             var function2 = loader.loadClass("kotlin.jvm.functions.Function2");
             var brightness = loader.loadClass(ShadeStore.SYSTEM_UI + ".brightness.ui.compose.BrightnessSliderKt");
-            var slider = Arrays.stream(brightness.getDeclaredMethods()).filter(method -> {
-                var args = method.getParameterTypes();
-                return method.getName().equals("BrightnessSlider") && args.length == 18
-                        && args[TRACK_MODIFIER] == modifier && args[COMPOSER] == composer;
-            }).findFirst().orElseThrow(NoSuchMethodException::new);
+            var slider = QsTargets.brightnessSlider(brightness, modifier, composer);
+            if (slider.getParameterCount() != 18) return; // LOS supplies its own icon and native click callback.
             var scope = loader.loadClass("androidx.compose.foundation.layout.BoxScopeInstance");
             var box = scope.getField("INSTANCE").get(null);
             var alignment = loader.loadClass("androidx.compose.ui.Alignment");
-            var end = loader.loadClass("androidx.compose.ui.Alignment$Companion").getField("CenterEnd").get(null);
+            var end = QsTargets.alignment(alignment, "CenterEnd");
             var size = loader.loadClass("androidx.compose.foundation.layout.SizeKt")
                     .getMethod("size-3ABfNKs", modifier, float.class);
             var align = scope.getMethod("align", modifier, alignment);
@@ -65,13 +61,15 @@ final class NativeQsAdaptiveBrightness {
             var begin = composer.getMethod("startReplaceGroup", int.class);
             var endGroup = composer.getMethod("endReplaceGroup");
 
-            module.hook(container).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
-                if (chain.getArg(0) != panelModel.get()) return chain.proceed();
+            group.hook(container).intercept(chain -> {
+                var model = panelModel.get();
+                if (model == null || chain.getArg(0) != model) return chain.proceed();
+                var previous = inPanel.get();
                 inPanel.set(true);
                 try { return chain.proceed(); }
-                finally { inPanel.remove(); }
+                finally { if (previous == null) inPanel.remove(); else inPanel.set(previous); }
             });
-            module.hook(slider).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            group.hook(slider).intercept(chain -> {
                 if (!Boolean.TRUE.equals(inPanel.get())) return chain.proceed();
                 var incoming = chain.getArg(TRACK_MODIFIER);
                 var original = trackModifiers.getOrDefault(incoming, incoming);
@@ -95,7 +93,8 @@ final class NativeQsAdaptiveBrightness {
                 } finally { endGroup.invoke(currentComposer); }
                 return result;
             });
-            module.deoptimize(container);
+            if (!module.deoptimize(container)) throw new IllegalStateException("Brightness layout inlined");
+            group.commit();
             available = true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             Log.i("PixelOSControlCenter", "Adaptive brightness shortcut unavailable", error);

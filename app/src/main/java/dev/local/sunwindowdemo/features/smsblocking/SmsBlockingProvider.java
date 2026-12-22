@@ -29,7 +29,7 @@ public final class SmsBlockingProvider extends ContentProvider {
                         new String[]{android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
                     if(cursor==null)return out;
                     while(cursor.moveToNext()){
-                        String number=dev.local.sunwindowdemo.features.callblocking.CallBlockingRules
+                        String number=dev.local.sunwindowdemo.feature.runtime.PhoneNumbers
                                 .normalizeNumber(cursor.getString(0));
                         if(!number.isEmpty())numbers.add(number);
                         // ponytail: keep Binder snapshots bounded; oversized books disable only stranger blocking.

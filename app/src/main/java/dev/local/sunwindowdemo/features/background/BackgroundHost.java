@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.background;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -10,12 +11,14 @@ import android.database.ContentObserver;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Process;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import dev.local.sunwindowdemo.core.HostSnapshot;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
 import dev.local.sunwindowdemo.features.background.BackgroundStore.WakeLockRule;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
+import dev.local.sunwindowdemo.features.background.StartupControl.Path;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
@@ -23,244 +26,399 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-import static dev.local.sunwindowdemo.features.background.BackgroundPolicy.*;
+import dev.local.sunwindowdemo.background.runtime.ProtectionPool;
+import dev.local.sunwindowdemo.contracts.BackgroundProtection;
 
 /** Owns immutable host snapshots. Package, audio and configuration queries stay off AM/WM locks. */
 public final class BackgroundHost {
-    private record Snapshot(Settings settings, Map<Integer, String> apps,
-                            Map<Integer, WakeLockRule> wakeLocks) {}
-    private static final Settings DISABLED = new Settings(false, false, Map.of());
-    private static final Snapshot EMPTY = new Snapshot(DISABLED, Map.of(), Map.of());
+    private record Snapshot(Map<Integer, String> apps, Map<Integer, WakeLockRule> wakeLocks) {}
+    private static final Snapshot EMPTY = new Snapshot(Map.of(), Map.of());
     private static volatile BackgroundHost live;
     private volatile Snapshot state = EMPTY;
+    final BackgroundStartup startup;
+    private Consumer<Set<Integer>> refreshJobs = uids -> {};
+    private Consumer<Set<Integer>> refreshAlarms = uids -> {};
+    private Consumer<Set<Integer>> refreshProcesses = uids -> {};
+    private Consumer<Set<Integer>> refreshNetwork = uids -> {};
+    private Consumer<Set<Integer>> refreshServiceTimeouts = uids -> {};
+    private final Set<Integer> changedStartupUids = new HashSet<>();
+    private boolean startupRefreshPending; // guarded by changedStartupUids
+    private Set<StartupControl.Identity> protectedApps = Set.of(); // worker only
     private volatile Set<Integer> visibleWindows = Set.of();
+    private final ProtectionPool claims = new ProtectionPool(this::publishWindows,
+            this::parking, this::protectedUid);
     private volatile Set<Integer> playback = Set.of();
     private volatile Set<Integer> gps = Set.of();
     private final Map<Integer, Integer> uidStates = new ConcurrentHashMap<>();
-    private final Map<Object, Integer> nativeVisible = new ConcurrentHashMap<>();
-    private record WorkChange(long wakeLock, long playbackReview) {}
-    private final Map<Integer, WorkChange> foregroundChanges = new ConcurrentHashMap<>();
-    private final Map<String, Set<String>> reportedProcesses = new ConcurrentHashMap<>();
+    private record VisibleProcess(int uid, int pid) {}
+    private final Map<Object, VisibleProcess> nativeVisible = new ConcurrentHashMap<>();
+    private final Map<Integer, VisibleProcess> nativeVisiblePids = new ConcurrentHashMap<>();
+    private final Map<Integer, Integer> nativeVisibleCount = new ConcurrentHashMap<>();
+    private final Map<Integer, Long> foregroundChanges = new ConcurrentHashMap<>();
     private final Consumer<String> log;
     final Handler worker;
     private volatile Object manager;
-    private Method recompute;
-    private Context context;
+    private volatile Context context;
     private HostSnapshot config;
-    private volatile boolean configLive;
+    private Bundle loadedConfig;
+    private final Map<Integer, String> installedApps = new HashMap<>();
+    private IBinder providerSession;
+    private IBinder.DeathRecipient providerDeath;
+    private boolean configLive; // worker only; callbacks use StartupControl's published policy
     private BackgroundFreezerAccess freezerAccess;
     private volatile BackgroundWakeLockAccess wakeLockAccess;
-    private volatile BackgroundPlaybackAccess playbackAccess;
     private volatile boolean uidStateReady;
     private volatile boolean visibilityReady;
     private volatile boolean playbackReady;
     private volatile boolean gpsReady;
-    private final Runnable recalculate = this::recalculate;
+    private final Runnable refreshStartup = this::refreshStartup;
     private final Runnable reload = this::reload;
-    private final ArrayDeque<Bundle> launchQueue = new ArrayDeque<>();
+    private record LaunchEvent(StartupControl.User owner, StartupControl.User target, Bundle row) {}
+    private final ArrayDeque<LaunchEvent> launchQueue = new ArrayDeque<>();
     private static final int MAX_PENDING_LAUNCHES = 256;
+    private static final int PHASE_THIRD_PARTY_APPS_CAN_START = 600;
+    private static final String EXTRA_USER_HANDLE = "android.intent.extra.user_handle";
     private boolean launchFlushScheduled; // guarded by launchQueue
-    private int launchFlushFailures; // worker only
 
-    private BackgroundHost(Consumer<String> log) {
+    private BackgroundHost(Consumer<String> log, StartupControl startupControl) {
         this.log = log;
+        startup = new BackgroundStartup(this, startupControl);
         HandlerThread thread = new HandlerThread("NativeComplements-Background", android.os.Process.THREAD_PRIORITY_BACKGROUND);
         thread.start();
-        worker = new Handler(thread.getLooper());
+        try { worker = new Handler(thread.getLooper()); }
+        catch (RuntimeException | LinkageError failure) { thread.quit(); throw failure; }
     }
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
-        BackgroundHost host = new BackgroundHost(log);
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> log, StartupControl startupControl) {
+        BackgroundHost host = new BackgroundHost(log, startupControl);
+        // Every policy needs the AM context. Do not install observers or publish a host
+        // when the only connection point is absent.
+        if (!host.installConnection(module, loader)) {
+            host.worker.getLooper().quit();
+            return;
+        }
         live = host;
         host.installUidState(module, loader);
         host.installVisibleActivities(module, loader);
+        if (android.os.Build.VERSION.SDK_INT == 37) {
+            try { ThanoxAccess.observePublication(module, loader, host.startup); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_THANOX", failure); }
+            host.installPath(Path.STOP_OBSERVATION, "STARTUP_STOPS", () -> StartupStopAccess.install(module, loader, host));
+            host.installPath(Path.RECENTS, "STARTUP_RECENTS", () -> StartupLifecycleAccess.install(module, loader, host));
+            host.installPath(Path.SERVICE_RESTART, "STARTUP_SERVICE_RESTART", () -> StartupServiceRestartAccess.install(module, loader, host));
+            host.installPath(Path.JOB_ADMISSION, "STARTUP_JOB_ADMISSION", () -> StartupScheduleAccess.installJobAdmission(module, loader, host));
+            host.installPath(Path.JOB_PROTECTION, "STARTUP_JOB_PROTECTION", () -> host.refreshJobs = StartupScheduleAccess.installJobs(module, loader, host));
+            host.installPath(Path.ALARM_ADMISSION, "STARTUP_ALARM_ADMISSION", () -> StartupScheduleAccess.installAlarmAdmission(module, loader, host));
+            host.installPath(Path.ALARM_PROTECTION, "STARTUP_ALARM_PROTECTION", () -> host.refreshAlarms = StartupScheduleAccess.installAlarms(module, loader, host));
+            host.installPath(Path.SERVICE_POLICY, "STARTUP_SERVICE_POLICY", () -> StartupRestrictionAccess.install(module, loader, host));
+            host.installPath(Path.SERVICE_TIMEOUT, "STARTUP_SERVICE_TIMEOUT", () -> host.refreshServiceTimeouts = StartupServiceTimeoutAccess.install(module, loader, host));
+            host.installPath(Path.NETWORK, "STARTUP_NETWORK", () -> host.refreshNetwork = StartupNetworkAccess.install(module, loader, host));
+            try { StartupInputMethod.install(module, loader, host); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("STARTUP_INPUT_METHOD", failure); }
+        }
         try { host.wakeLockAccess = BackgroundWakeLockAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("WAKE_LOCK", failure); }
-        try { BackgroundBootAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("AUTOSTART_BOOT", failure); }
-        try { BackgroundStartAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("AUTOSTART_PROCESS", failure); }
-        try { BackgroundBindAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("LAUNCH", failure); }
-        host.installConnection(module, loader);
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("WAKE_LOCK", failure); }
+        host.installPath(Path.BOOT, "AUTOSTART_BOOT", () -> BackgroundBootAccess.install(module, loader, host));
+        BackgroundStartAccess.install(module, loader, host);
+        host.installPath(Path.ACCOUNT, "LAUNCH_ACCOUNT", () -> StartupAccountAccess.install(module, loader, host));
+        host.installPath(Path.SERVICE_BIND, "LAUNCH", () -> BackgroundBindAccess.install(module, loader, host));
+        host.installPath(Path.COMPANION_BIND, "LAUNCH_COMPANION", () -> StartupCompanionAccess.install(module, loader, host));
         BackgroundProcessAccess.install(module, loader, host, log);
         try { BackgroundProviderAccess.install(module, loader, host); }
-        catch (ReflectiveOperationException | RuntimeException failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { host.unavailable("PROVIDER_RECOVERY", failure); }
         BackgroundGpsAccess.install(module, loader, host, log);
     }
 
-    public static void visibleWindows(int... owners) {
-        BackgroundHost host = live;
-        if (host == null) return;
-        Set<Integer> next = new HashSet<>();
-        for (int uid : owners) if (uid >= 10000 && uid < 100000) next.add(uid);
-        Set<Integer> previous = host.visibleWindows;
+    public static BackgroundProtection windowProtection() {
+        // Access keys are local to a single system_server. A failed backend may be replaced.
+        return new BackgroundProtection() {
+            private BackgroundHost owner;
+            private BackgroundProtection lease;
+            private volatile boolean closed;
+            @Override public Eligibility parking(int uid) {
+                BackgroundHost host = live;
+                return closed || host == null ? Eligibility.UNKNOWN : host.parking(uid);
+            }
+            @Override public boolean protectsFromCleanup(int uid) {
+                BackgroundHost host = live;
+                return !closed && host != null && host.protectedUid(uid);
+            }
+            @Override public synchronized void replace(Set<Integer> uids) {
+                if (closed) return;
+                BackgroundHost host = live;
+                if (owner != host) {
+                    if (lease != null) lease.close();
+                    owner = host;
+                    lease = host == null ? null : host.claims.acquire();
+                }
+                if (lease != null) lease.replace(uids);
+            }
+            @Override public synchronized void close() {
+                closed = true;
+                if (lease != null) lease.close();
+                owner = null;
+                lease = null;
+            }
+        };
+    }
+
+    private void publishWindows(Set<Integer> next) {
+        Set<Integer> previous = visibleWindows;
         if (previous.equals(next)) return;
-        host.visibleWindows = Set.copyOf(next);
-        for (int uid : previous) if (!host.visibleWindows.contains(uid)) host.recordForegroundChange(uid);
-        for (int uid : host.visibleWindows) if (!previous.contains(uid)) host.recordForegroundChange(uid);
-        if (host.enabled()) host.protectionChanged();
+        visibleWindows = next;
+        for (int uid : previous) if (!next.contains(uid)) {
+            recordForegroundChange(uid);
+        }
+        for (int uid : next) if (!previous.contains(uid)) {
+            String pkg = state.apps.get(uid);
+            if (pkg != null) startup.opened(uid, pkg);
+            recordForegroundChange(uid);
+        }
     }
 
-    public static boolean canParkHiddenWindow(int uid) {
-        BackgroundHost host = live;
-        return host != null && host.strictSignalsReady() && host.playbackReady && host.gpsReady
-            && host.enabled() && host.state.apps.containsKey(uid)
-            && !host.playback.contains(uid) && !host.gps.contains(uid);
+    private BackgroundProtection.Eligibility parking(int uid) {
+        if (!strictSignalsReady() || !playbackReady || !gpsReady) return BackgroundProtection.Eligibility.UNKNOWN;
+        Snapshot snapshot = state;
+        return snapshot.apps.containsKey(uid) && !playback.contains(uid) && !gps.contains(uid) && !startupRetains(uid)
+                ? BackgroundProtection.Eligibility.ALLOWED : BackgroundProtection.Eligibility.DENIED;
     }
 
-    public static boolean protectsFromCleanup(int uid) {
-        BackgroundHost host = live;
-        if (host == null) return false;
-        String pkg = host.state.apps.get(uid);
-        return host.foreground(uid) || host.gps.contains(uid) || host.playback.contains(uid)
-            || host.enabled() && pkg != null && host.state.settings.rule(pkg).keepActive();
+    private boolean protectedUid(int uid) {
+        return foreground(uid) || gps.contains(uid) || playback.contains(uid)
+                || startupRetains(uid);
     }
 
-    private void installConnection(XposedModule module, ClassLoader loader) {
+    private boolean startupRetains(int uid) {
+        return startup.control.protectUid(uid);
+    }
+
+    private boolean installConnection(Hooks module, ClassLoader loader) {
         try {
             Class<?> am = target(loader, "am.ActivityManagerService");
             Method ready = method(am, "systemReady", void.class, Runnable.class, type(loader, "com.android.server.utils.TimingsTraceAndSlog"));
             Field ctx = field(am, "mContext", Context.class);
-            recompute = method(am, "updateOomAdjLocked", void.class, int.class);
             hook(module, ready, chain -> {
                 Object service = chain.getThisObject();
                 Context system = (Context) ctx.get(service);
                 worker.post(() -> connect(service, system));
                 return chain.proceed();
             });
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("CONFIG", failure); }
+            if (android.os.Build.VERSION.SDK_INT == 37) {
+                try { installBootReadiness(module, loader, am, ctx); }
+                catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                    unavailable("CONFIG_BOOT_PHASE", failure);
+                }
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            unavailable("CONFIG", failure);
+            return false;
+        }
     }
 
-    private void installUidState(XposedModule module, ClassLoader loader) {
-        try {
+    private void installBootReadiness(Hooks module, ClassLoader loader, Class<?> am, Field ctx) throws ReflectiveOperationException {
+        var lifecycle = target(loader, "am.ActivityManagerService$Lifecycle");
+        var phase = method(lifecycle, "onBootPhase", void.class, int.class);
+        var owner = field(lifecycle, "mService", am);
+        hook(module, phase, chain -> {
+            Object result = chain.proceed();
+            if ((Integer) chain.getArg(0) == PHASE_THIRD_PARTY_APPS_CAN_START) {
+                Object service = owner.get(chain.getThisObject());
+                Context system = (Context) ctx.get(service);
+                worker.post(() -> {
+                    if (context == null) connect(service, system);
+                    else {
+                        startup.refreshDirectory(-1);
+                        if (!configLive) reload();
+                    }
+                });
+            }
+            return result;
+        });
+    }
+
+    private void installUidState(Hooks module, ClassLoader loader) {
+        try (var group = module.group()) {
             Class<?> mirror = target(loader, "wm.MirrorActiveUids");
             Method active = method(mirror, "onUidActive", void.class, int.class, int.class);
             Method change = method(mirror, "onUidProcStateChanged", void.class, int.class, int.class);
             Method inactive = method(mirror, "onUidInactive", void.class, int.class);
-            XposedInterface.Hooker observe = chain -> {
+            Hooks.Hooker observe = chain -> {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
-                if (uid >= 10000 && uid < 100000) {
+                if (Process.isApplicationUid(uid)) {
                     int current = (Integer) chain.getArg(1);
                     Integer previous = uidStates.put(uid, current);
-                    if ((previous != null && previous <= 2) != (current <= 2) && recordForegroundChange(uid)) {
-                        protectionChanged();
-                    }
+                    if ((previous != null && previous <= 2) != (current <= 2)) recordForegroundChange(uid);
                     if (previous == null) refreshWakeLocks(uid);
                 }
                 return result;
             };
-            hook(module, active, observe);
-            hook(module, change, observe);
-            hook(module, inactive, chain -> {
+            hook(group, active, observe);
+            hook(group, change, observe);
+            hook(group, inactive, chain -> {
                 Object result = chain.proceed();
                 int uid = (Integer) chain.getArg(0);
                 Integer previous = uidStates.remove(uid);
-                if (previous != null && previous <= 2 && recordForegroundChange(uid)) protectionChanged();
+                if (previous != null && previous <= 2) {
+                    recordForegroundChange(uid);
+                }
                 refreshWakeLocks(uid);
                 return result;
             });
+            group.commit();
             uidStateReady = true;
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("UID_STATE", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { unavailable("UID_STATE", failure); }
     }
 
-    private void installVisibleActivities(XposedModule module, ClassLoader loader) {
-        try {
+    private void installVisibleActivities(Hooks module, ClassLoader loader) {
+        try (var group = module.group()) {
             Class<?> tracker = target(loader, "wm.VisibleActivityProcessTracker");
             Class<?> process = target(loader, "wm.WindowProcessController");
             Method visible = method(tracker, "onAnyActivityVisible", void.class, process);
             Method invisible = method(tracker, "onAllActivitiesInvisible", void.class, process);
             Method removed = method(tracker, "removeProcess", target(loader, "wm.VisibleActivityProcessTracker$CpuTimeRecord"), process);
             Field uid = field(process, "mUid", int.class);
-            hook(module, visible, chain -> {
+            Method pid = method(process, "getPid", int.class);
+            hook(group, visible, chain -> {
                 Object result = chain.proceed();
                 Object windowProcess = chain.getArg(0);
                 int owner = uid.getInt(windowProcess);
-                if (owner >= 10000 && owner < 100000 && nativeVisible.put(windowProcess, owner) == null
-                        && recordForegroundChange(owner)) protectionChanged();
+                var visibleProcess = new VisibleProcess(owner, (Integer) pid.invoke(windowProcess));
+                var old = nativeVisible.put(windowProcess, visibleProcess);
+                if (old != null) nativeVisiblePids.remove(old.pid, old);
+                if (visibleProcess.pid > 1 && visibleProcess.pid != Process.myPid() && owner >= 0) {
+                    nativeVisiblePids.put(visibleProcess.pid, visibleProcess);
+                }
+                if (Process.isApplicationUid(owner) && old == null) {
+                    nativeVisibleCount.merge(owner, 1, Integer::sum);
+                    var app = startup.control.identity(owner);
+                    if (app != null) startup.opened(owner, app.pkg());
+                    recordForegroundChange(owner);
+                }
                 return result;
             });
-            XposedInterface.Hooker clear = chain -> {
+            Hooks.Hooker clear = chain -> {
                 Object result = chain.proceed();
-                Integer owner = nativeVisible.remove(chain.getArg(0));
-                if (owner != null && recordForegroundChange(owner)) protectionChanged();
+                var previous = nativeVisible.remove(chain.getArg(0));
+                if (previous != null) {
+                    nativeVisiblePids.remove(previous.pid, previous);
+                    nativeVisibleCount.computeIfPresent(previous.uid, (key, count) -> count == 1 ? null : count - 1);
+                    recordForegroundChange(previous.uid);
+                }
                 return result;
             };
-            hook(module, invisible, clear);
-            hook(module, removed, clear);
+            hook(group, invisible, clear);
+            hook(group, removed, clear);
+            group.commit();
             visibilityReady = true;
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("VISIBILITY", failure); }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) { unavailable("VISIBILITY", failure); }
     }
 
     private void connect(Object service, Context system) {
         if (context != null) return;
         ContentObserver observer = new ContentObserver(worker) {
-            @Override public void onChange(boolean selfChange) { reload(); }
+            @Override public void onChange(boolean selfChange) { requestReload(); }
+        };
+        BroadcastReceiver lifecycle = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String action = intent.getAction();
+                if (Intent.ACTION_USER_UNLOCKED.equals(action)) {
+                    if (intent.getIntExtra(EXTRA_USER_HANDLE, 0) == 0) requestReload();
+                    return;
+                }
+                if (intent.getData() == null) return;
+                int uid = intent.getIntExtra(Intent.EXTRA_UID, -1);
+                if (uid < 0 || uid >= 100000) return;
+                String pkg = intent.getData().getSchemeSpecificPart();
+                packageChanged(pkg, uid);
+            }
         };
         try {
-            config = HostSnapshot.open(system, "background_management");
+            config = HostSnapshot.open(system, "background_management", BackgroundStore.PROVIDER_SESSION);
             system.getContentResolver().registerContentObserver(BackgroundStore.URI, false, observer);
             IntentFilter filter = new IntentFilter(Intent.ACTION_PACKAGE_ADDED);
             filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
             filter.addAction(Intent.ACTION_PACKAGE_CHANGED);
+            filter.addAction(Intent.ACTION_PACKAGE_REPLACED);
             filter.addDataScheme("package");
-            system.registerReceiver(new BroadcastReceiver() {
-                @Override public void onReceive(Context context, Intent intent) { reload(); }
-            }, filter, null, worker, Context.RECEIVER_NOT_EXPORTED);
+            system.registerReceiver(lifecycle, filter, null, worker, Context.RECEIVER_NOT_EXPORTED);
         } catch (RuntimeException failure) {
             try { system.getContentResolver().unregisterContentObserver(observer); } catch (RuntimeException ignored) {}
+            try { system.unregisterReceiver(lifecycle); } catch (RuntimeException ignored) {}
             unavailable("CONNECT", failure);
-            worker.postDelayed(() -> connect(service, system), 5000);
             return;
         }
+        try {
+            var ready = new IntentFilter(Intent.ACTION_USER_UNLOCKED);
+            system.registerReceiver(lifecycle, ready, null, worker, Context.RECEIVER_NOT_EXPORTED);
+        } catch (RuntimeException failure) { unavailable("CONFIG_USER_EVENTS", failure); }
         manager = service;
         context = system;
-        // Seed the boot gate off the AM lock before the provider can be reached after reboot.
+        startup.connect(system, startup.control.capability(Path.STOP_OBSERVATION) == StartupControl.Capability.READY);
+        loadInventory();
+        // Existing wake-lock settings can use their snapshot. Startup needs live settings after arbitration.
         try {
             Bundle cached = config.cached();
-            if (cached != null && moduleInstalled()) publish(cached);
+            if (cached != null && moduleInstalled()) publish(cached, false);
         } catch (RuntimeException failure) { unavailable("AUTOSTART_BOOT_CACHE", failure); }
         reload();
         if (freezerAccess != null) freezerAccess.recoverLegacySignals(HostSnapshot.directory(system));
         BackgroundCpuQuotaRecovery.restore(this, system, HostSnapshot.directory(system));
         if (wakeLockAccess != null) wakeLockAccess.connect(system);
         try {
-            playbackAccess = new BackgroundPlaybackAccess(this);
-            playbackAccess.connect(system);
+            BackgroundPlaybackAccess.connect(system, this);
         } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("PLAYBACK", failure); }
+    }
+
+    void requestReload() {
+        worker.removeCallbacks(reload);
+        worker.post(reload);
     }
 
     private void reload() {
         worker.removeCallbacks(reload);
+        if (context == null) return;
         try {
             HostSnapshot.Result result = config.read(() -> {
-                Bundle extras = new Bundle();
-                return context.getContentResolver().call(BackgroundStore.URI, "read", null, extras);
+                Bundle value = context.getContentResolver().call(BackgroundStore.URI, "read", null, null);
+                if (value != null) watchProvider(value.getBinder(BackgroundStore.PROVIDER_SESSION));
+                return value;
             });
             if (result.report()) log.accept("BACKGROUND_CONFIG " + result.summary());
-            if (!result.live()) configLive = false;
-            if (!result.live() && !moduleInstalled()) {
-                publish(null);
-                return;
-            }
-            publish(result.config());
-            configLive = result.live();
-            if (!result.live()) worker.postDelayed(reload, config.retryDelay(3000));
+            publish(result.live() || moduleInstalled() ? result.config() : null, result.live());
+            requestLaunchFlush();
         } catch (RuntimeException failure) {
-            configLive = false;
-            state = EMPTY;
-            refreshWakeLocks();
-            foregroundChanges.clear();
-            refreshPlayback();
-            if (freezerAccess != null) freezerAccess.reconcile();
-            recomputeLater();
+            publish(null, false);
             unavailable("CONFIG_READ", failure);
-            worker.postDelayed(reload, 10000);
+        }
+    }
+
+    private void watchProvider(IBinder session) throws RemoteException {
+        if (session == null || session == providerSession) return;
+        unlinkProvider();
+        IBinder.DeathRecipient death = () -> worker.post(() -> {
+            if (providerSession != session) return;
+            unlinkProvider();
+            // Keep the live-session settings already observed. The next publication or config change
+            // supplies a new snapshot. Do not start the provider in response to its own death.
+        });
+        session.linkToDeath(death, 0);
+        providerSession = session;
+        providerDeath = death;
+    }
+
+    private void unlinkProvider() {
+        if (providerSession != null) {
+            try { providerSession.unlinkToDeath(providerDeath, 0); }
+            catch (java.util.NoSuchElementException ignored) { /* Already dead. */ }
+            providerSession = null;
+            providerDeath = null;
         }
     }
 
@@ -271,59 +429,152 @@ public final class BackgroundHost {
         } catch (PackageManager.NameNotFoundException removed) { return false; }
     }
 
-    private void publish(Bundle configuration) {
-        Settings settings = BackgroundStore.settings(configuration);
-        var wakeLockSettings = BackgroundStore.wakeLockSettings(configuration);
-        Map<Integer, String> apps = new HashMap<>();
+    private static final int INSTALLED_FLAGS = PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+
+    private void loadInventory() {
         Set<Integer> shared = new HashSet<>();
-        if (settings.enabled() || wakeLockSettings.enabled()) {
-            int flags = PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+        try {
+            installedApps.clear();
             Set<Integer> seen = new HashSet<>();
-            for (ApplicationInfo app : context.getPackageManager().getInstalledApplications(flags)) {
+            for (var info : context.getPackageManager().getInstalledPackages(INSTALLED_FLAGS)) {
+                ApplicationInfo app = info.applicationInfo;
+                if (app == null) continue;
                 if (!seen.add(app.uid)) shared.add(app.uid);
-                if (!BackgroundStore.eligible(app)) continue;
-                apps.put(app.uid, app.packageName);
+                addInstalled(info);
             }
-            shared.forEach(apps::remove);
+            shared.forEach(installedApps::remove);
+        } catch (RuntimeException failure) {
+            installedApps.clear();
+            unavailable("STARTUP_PACKAGES", failure);
         }
-        boolean wasEnabled = enabled();
+    }
+
+    private void addInstalled(android.content.pm.PackageInfo info) {
+        ApplicationInfo app = info.applicationInfo;
+        if (!BackgroundStore.eligible(app)) return;
+        installedApps.put(app.uid, app.packageName);
+    }
+
+    private void packageChanged(String pkg, int uid) {
+        installedApps.remove(uid);
+        try {
+            var pm = context.getPackageManager();
+            String[] owners = pm.getPackagesForUid(uid);
+            if (owners != null && owners.length == 1) {
+                var found = pm.getPackageInfo(owners[0], INSTALLED_FLAGS);
+                if (found.applicationInfo != null && found.applicationInfo.uid == uid) addInstalled(found);
+            }
+        } catch (PackageManager.NameNotFoundException ignored) { /* Removed during the callback. */ }
+        catch (RuntimeException failure) { unavailable("STARTUP_PACKAGE", failure); }
+        if (ModuleIdentity.CURRENT.packageName().equals(pkg)) {
+            if (!moduleInstalled()) {
+                unlinkProvider();
+                publish(null, false);
+            } else requestReload();
+        } else {
+            publish(loadedConfig, configLive);
+        }
+    }
+
+    private void publish(Bundle configuration, boolean live) {
+        loadedConfig = configuration;
+        configLive = live;
+        var wakeLockSettings = BackgroundStore.wakeLockSettings(configuration);
         Map<Integer, WakeLockRule> wakeLocks = new HashMap<>();
         if (wakeLockSettings.enabled()) {
-            apps.forEach((uid, pkg) -> {
+            installedApps.forEach((uid, pkg) -> {
                 WakeLockRule rule = wakeLockSettings.rule(pkg);
                 if (rule != null) wakeLocks.put(uid, rule);
             });
         }
         Snapshot previous = state;
-        state = configuration == null ? EMPTY : new Snapshot(settings, Map.copyOf(apps), Map.copyOf(wakeLocks));
-        apps.forEach((uid, pkg) -> {
-            if (previous.settings.enabled() != settings.enabled()
-                    || !pkg.equals(previous.apps.get(uid))
-                    || !previous.settings.rule(pkg).equals(settings.rule(pkg))) recordForegroundChange(uid);
+        state = configuration == null ? EMPTY : new Snapshot(Map.copyOf(installedApps), Map.copyOf(wakeLocks));
+        state.apps.forEach((uid, pkg) -> {
+            if (!pkg.equals(previous.apps.get(uid)) || !Objects.equals(previous.wakeLocks.get(uid), wakeLocks.get(uid))) {
+                recordForegroundChange(uid);
+            }
         });
         refreshWakeLocks();
-        foregroundChanges.keySet().retainAll(apps.keySet());
-        refreshPlayback();
-        reportedProcesses.keySet().retainAll(Set.copyOf(apps.values()));
-        if (freezerAccess != null && wasEnabled) freezerAccess.reconcile();
-        if (wasEnabled || settings.enabled()) protectionChanged();
+        foregroundChanges.keySet().retainAll(state.apps.keySet());
+    }
+
+    boolean settingsUid(int uid) { return startup.settingsUid(uid); }
+    boolean recentsCaller(int uid, int pid) { return pid > 1 && pid != Process.myPid() && startup.homeUid(uid); }
+
+    void startupProcessRefresh(Consumer<Set<Integer>> refresh) {
+        refreshProcesses = refresh;
+    }
+
+    void startupProtectionChanged() { startupProtectionChanged(-1); }
+
+    void startupProtectionChanged(int uid) {
+        synchronized (changedStartupUids) {
+            if (uid >= 0) changedStartupUids.add(uid);
+            if (startupRefreshPending) return;
+            startupRefreshPending = true;
+        }
+        worker.post(refreshStartup);
+    }
+
+    private void refreshStartup() {
+        Set<Integer> uids;
+        synchronized (changedStartupUids) {
+            uids = new HashSet<>(changedStartupUids);
+            changedStartupUids.clear();
+            startupRefreshPending = false;
+        }
+        var previous = protectedApps;
+        var current = startup.control.protectedApps();
+        protectedApps = current;
+        for (var app : previous) if (!current.contains(app)) uids.add(app.uid());
+        for (var app : current) if (!previous.contains(app)) uids.add(app.uid());
+        if (uids.isEmpty()) return;
+        var changed = Set.copyOf(uids);
+        refresh("PROCESS", refreshProcesses, changed);
+        refresh("SERVICE_TIMEOUT", refreshServiceTimeouts, changed);
+        refresh("NETWORK", refreshNetwork, changed);
+        refresh("JOB", refreshJobs, changed);
+        refresh("ALARM", refreshAlarms, changed);
+        var wake = wakeLockAccess;
+        if (wake != null) wake.startupChanged();
+    }
+
+    private void refresh(String feature, Consumer<Set<Integer>> port, Set<Integer> uids) {
+        try { port.accept(uids); }
+        catch (RuntimeException | LinkageError failure) { unavailable("STARTUP_" + feature + "_REFRESH", failure); }
+    }
+
+    boolean startupLive() { return startup.control.enabled(); }
+    StartupControl.Mode launch(Path path, ApplicationInfo target, String component, String process, StartupControl.Origin origin) {
+        return startup.control.launch(path, startup.target(target), component, process, origin);
+    }
+
+    boolean protects(int uid, String pkg) {
+        return startup.control.protect(startup.control.identity(uid, pkg), null, null);
+    }
+
+    boolean protects(int uid) { return startup.control.protectUid(uid); }
+
+    boolean protects(ApplicationInfo info, String component, String process) {
+        return startup.control.protect(startup.target(info), component, process);
+    }
+
+    boolean startupManaged(ApplicationInfo app) {
+        return startup.target(app) != null;
     }
 
     void playback(Set<Integer> uids) {
         if (playback.equals(uids)) return;
         Set<Integer> previous = playback;
         playback = Set.copyOf(uids);
-        // This is the review's output, not a new observation of playback or foreground state.
-        workChanged(previous, playback, false);
+        workChanged(previous, playback);
         refreshWakeLocks();
-        if (enabled()) protectionChanged();
     }
 
     void playbackReady(boolean ready) {
         if (playbackReady == ready) return;
         playbackReady = ready;
         refreshWakeLocks();
-        if (ready) refreshPlayback();
     }
 
     void gpsReady() { gpsReady = true; refreshWakeLocks(); }
@@ -332,76 +583,42 @@ public final class BackgroundHost {
         if (gps.equals(uids)) return;
         Set<Integer> previous = gps;
         gps = Set.copyOf(uids);
-        workChanged(previous, gps, true);
+        workChanged(previous, gps);
         refreshWakeLocks();
-        if (enabled()) protectionChanged();
     }
 
-    private void workChanged(Set<Integer> previous, Set<Integer> current, boolean reviewPlayback) {
-        for (int uid : previous) if (!current.contains(uid)) recordWorkChange(uid, reviewPlayback);
-        for (int uid : current) if (!previous.contains(uid)) recordWorkChange(uid, reviewPlayback);
+    private void workChanged(Set<Integer> previous, Set<Integer> current) {
+        for (int uid : previous) if (!current.contains(uid)) recordForegroundChange(uid);
+        for (int uid : current) if (!previous.contains(uid)) recordForegroundChange(uid);
     }
 
-    boolean canReviewPlayback(int uid) {
-        Snapshot current = state;
-        String pkg = current.apps.get(uid);
-        if (pkg == null || !playbackReady || !strictSignalsReady() || foreground(uid)) return false;
-        if (current.wakeLocks.containsKey(uid)) return true;
-        if (!current.settings.enabled()) return false;
-        AppRule rule = current.settings.rule(pkg);
-        return rule.playbackProtected()
-            && (rule.batch() == Action.FREEZE || rule.actions().containsValue(Action.FREEZE)
-                || (rule.batch() == null && rule.mode() != Mode.ALLOW));
-    }
-
-    private boolean recordForegroundChange(int uid) { return recordWorkChange(uid, true); }
-
-    private boolean recordWorkChange(int uid, boolean reviewPlayback) {
-        if (!state.apps.containsKey(uid)) return false;
-        foregroundChanges.compute(uid, (key, previous) -> {
-            long next = Math.max(SystemClock.uptimeMillis(), previous == null ? 1 : previous.wakeLock + 1);
-            long review = previous == null ? 0 : previous.playbackReview;
-            return new WorkChange(next, reviewPlayback ? next : review);
-        });
+    private void recordForegroundChange(int uid) {
+        if (!state.apps.containsKey(uid)) return;
+        foregroundChanges.compute(uid, (key, previous) ->
+                Math.max(SystemClock.uptimeMillis(), previous == null ? 1 : previous + 1));
         refreshWakeLocks(uid);
-        if (reviewPlayback) refreshPlayback();
-        return true;
-    }
-
-    private void refreshPlayback() {
-        BackgroundPlaybackAccess access = playbackAccess;
-        if (access != null) access.refreshLater();
     }
 
     long foregroundChange(int uid) {
-        WorkChange change = foregroundChanges.get(uid);
-        return change == null ? 0 : change.wakeLock;
-    }
-
-    long playbackReviewChange(int uid) {
-        WorkChange change = foregroundChanges.get(uid);
-        return change == null ? 0 : change.playbackReview;
+        return foregroundChanges.getOrDefault(uid, 0L);
     }
 
     boolean strictSignalsReady() { return uidStateReady && visibilityReady; }
 
     boolean foreground(int uid) {
-        return visibleWindows.contains(uid) || nativeVisible.containsValue(uid)
+        return visibleWindows.contains(uid) || nativeVisibleCount.containsKey(uid)
             || uidStates.getOrDefault(uid, Integer.MAX_VALUE) <= 2;
     }
 
-    boolean visibleWindow(int uid) { return visibleWindows.contains(uid); }
-
-    boolean working(int uid, AppRule rule) {
-        return gps.contains(uid) || (rule.playbackProtected() && playback.contains(uid));
+    boolean visibleCaller(int uid, int pid) {
+        var process = nativeVisiblePids.get(pid);
+        return process != null && process.uid == uid;
     }
 
     boolean canLimitWakeLock(int uid) {
         return strictSignalsReady() && playbackReady && gpsReady && !foreground(uid)
             && !gps.contains(uid) && !playback.contains(uid);
     }
-
-    boolean enabled() { return state.settings.enabled(); }
 
     boolean wakeLocksConfigured() { return !state.wakeLocks.isEmpty(); }
 
@@ -410,7 +627,9 @@ public final class BackgroundHost {
     WakeLockRule wakeLockRule(int uid, String pkg) {
         Snapshot current = state;
         WakeLockRule rule = current.wakeLocks.get(uid);
-        return rule != null && (pkg == null || pkg.equals(current.apps.get(uid)))
+        String owner = current.apps.get(uid);
+        return rule != null && (pkg == null || pkg.equals(owner))
+            && !startup.control.protectUid(uid)
             && uidStates.containsKey(uid) && canLimitWakeLock(uid) ? rule : null;
     }
 
@@ -429,100 +648,24 @@ public final class BackgroundHost {
 
     Context context() { return context; } // worker only
 
-    AppRule rule(ApplicationInfo info) {
-        Snapshot current = state;
-        return managed(current, info) ? current.settings.rule(info.packageName) : null;
+    boolean blocksBackgroundStart(Path path, int sourceUid, ApplicationInfo target, String component, String process) {
+        if (!strictSignalsReady() || foreground(sourceUid)) return false;
+        var origin = sourceUid == target.uid ? StartupControl.Origin.SELF_START : StartupControl.Origin.ASSOCIATED_WAKE;
+        return launch(path, target, component, process, origin) == StartupControl.Mode.DENY;
     }
 
-    boolean bootPolicyConfigured() { return state != EMPTY; }
+    @FunctionalInterface
+    interface StartupInstallation { void install() throws ReflectiveOperationException; }
 
-    boolean coldPolicyReady() { return configLive && enabled(); }
-
-    private final BackgroundAccountPolicy accountPolicy = new BackgroundAccountPolicy();
-
-    String accountDecision(int sourceUid, ApplicationInfo target, String route, boolean expectsUi) {
-        Snapshot current = state;
-        String source = current.apps.get(sourceUid);
-        if (expectsUi) return "ALLOWED_ACCOUNT_UI";
-        if (!configLive || !current.settings.managesAutostart() || !strictSignalsReady()
-                || !playbackReady || !gpsReady || source == null || !managed(current, target)) return "ALLOWED_NATIVE";
-        AppRule targetRule = current.settings.rule(target.packageName), sourceRule = current.settings.rule(source);
-        if (targetRule.autostart() || targetRule.keepActive() || targetRule.mode() == Mode.ALLOW
-                || sourceRule.keepActive() || sourceRule.mode() == Mode.ALLOW
-                || foreground(target.uid) || working(target.uid, targetRule)
-                || working(sourceUid, sourceRule)) return "ALLOWED_NATIVE";
-        long now = SystemClock.uptimeMillis(), targetChanged = foregroundChange(target.uid);
-        if (targetChanged > now || targetChanged != 0 && now - targetChanged < 10_000) return "ALLOWED_NATIVE";
-        boolean visible = foreground(sourceUid), self = sourceUid == target.uid;
-        if ("ACCOUNT_ADD".equals(route) && visible) return "ALLOWED_ACCOUNT_VISIBLE";
-        if (!BackgroundAccountPolicy.restrictable(route, expectsUi, visible, self)) return "ALLOWED_NATIVE";
-        // Cross-app feature probes do not launch UI. Honor the target's autostart exemption
-        // for both cold and already-running targets; account chooser/login routes stay native.
-        if (!self && "ACCOUNT_FEATURES".equals(route)) return "BLOCKED_OFF";
-        long changed = foregroundChange(sourceUid);
-        if (changed > now || changed != 0 && now - changed < 10_000) return "ALLOWED_NATIVE";
-        if ("ACCOUNT_ADD".equals(route)) return "BLOCKED_OFF";
-        return accountPolicy.exhausted(sourceUid, target.uid, route, Math.max(changed, targetChanged), now)
-            ? "BLOCKED_ACCOUNT_RATE" : "ALLOWED_NATIVE";
-    }
-
-    boolean systemAutostartReady() { return configLive && state.settings.managesAutostart(); }
-
-    boolean protectsColdTarget(int uid) { return !strictSignalsReady() || foreground(uid); }
-
-    AppRule bootAutostartRule(ApplicationInfo info) {
-        Snapshot current = state;
-        return current.settings.managesAutostart() && managed(current, info) ? current.settings.rule(info.packageName) : null;
-    }
-
-    private boolean backgroundAssociation(Snapshot current, ApplicationInfo source, ApplicationInfo target) {
-        // Keep recently visible callers and observed active work native, even if an OOM update says cached.
-        if (!configLive || !strictSignalsReady() || !managed(current, source) || !managed(current, target)
-                || source.uid == target.uid || foreground(source.uid) || foreground(target.uid)
-                || playback.contains(source.uid) || gps.contains(source.uid)
-                || playback.contains(target.uid) || gps.contains(target.uid)) return false;
-        AppRule sourceRule = current.settings.rule(source.packageName), targetRule = current.settings.rule(target.packageName);
-        if (sourceRule.keepActive() || targetRule.keepActive()
-                || sourceRule.mode() == Mode.ALLOW || targetRule.mode() == Mode.ALLOW) return false;
-        long changed = foregroundChange(source.uid);
-        return changed == 0 || SystemClock.uptimeMillis() - changed >= 10_000;
-    }
-
-    boolean blocksColdStart(ApplicationInfo source, ApplicationInfo target) {
-        return playbackReady && gpsReady && backgroundAssociation(state, source, target);
-    }
-
-    void observeProcess(String pkg, String process) {
-        Set<String> names = reportedProcesses.computeIfAbsent(pkg, key -> ConcurrentHashMap.newKeySet());
-        if (names.size() >= BackgroundStore.MAX_OBSERVED_PROCESSES || !names.add(process)) return;
-        worker.post(() -> {
-            Bundle report = new Bundle();
-            report.putString("name", process);
-            try { context.getContentResolver().call(BackgroundStore.URI, "process", pkg, report); }
-            catch (RuntimeException failure) { names.remove(process); }
-        });
-    }
-
-    private static boolean managed(Snapshot snapshot, ApplicationInfo info) {
-        return snapshot.settings.enabled() && BackgroundStore.eligible(info) && info.packageName.equals(snapshot.apps.get(info.uid));
-    }
-
-    void recomputeLater() {
-        // Repeated lifecycle callbacks must not postpone recovery indefinitely.
-        if (!worker.hasCallbacks(recalculate)) worker.postDelayed(recalculate, 350);
-    }
-
-    private void protectionChanged() {
-        worker.removeCallbacks(recalculate);
-        worker.postAtFrontOfQueue(recalculate);
-    }
-
-    private void recalculate() {
-        if (manager == null) return;
+    void installPath(Path path, String diagnostic, StartupInstallation installation) {
         try {
-            if (freezerAccess != null) freezerAccess.reconcile();
-            synchronized (manager) { recompute.invoke(manager, 0); }
-        } catch (ReflectiveOperationException | RuntimeException failure) { unavailable("RECALCULATE", failure); }
+            installation.install();
+            startup.control.capability(path, StartupControl.Capability.READY);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+            startup.control.capability(path, StartupControl.Capability.UNAVAILABLE);
+            unavailable(diagnostic, failure);
+        }
+        launchEvent("PATH " + path + " " + startup.control.capability(path));
     }
 
     void unavailable(String feature, Throwable failure) {
@@ -535,35 +678,68 @@ public final class BackgroundHost {
 
     void recordLaunch(String route, String result, int source, ApplicationInfo target,
             String component, String process, int pid) {
-        Bundle event = BackgroundLaunchLog.event(route, result, source, target.packageName,
-            target.uid, component, process, pid, System.currentTimeMillis());
+        recordLaunch(route, result, source, target.packageName, target.uid, component, process, pid);
+    }
+
+    void recordLaunch(String route, String result, int source, String target, int uid,
+             String component, String process, int pid) {
+        int targetUser = StartupUserAccess.userId(uid);
+        var user = startup.user(targetUser);
+        var owner = startup.configurationOwner(targetUser);
+        if (owner == null || user == null) return;
+        if (source != Process.SYSTEM_UID && source >= 0 && StartupUserAccess.userId(source) != targetUser
+                && !owner.equals(startup.configurationOwner(StartupUserAccess.userId(source)))) source = -1;
+        Bundle event = BackgroundLaunchLog.event(route, result, source, target,
+            uid, component, process, pid, System.currentTimeMillis());
         synchronized (launchQueue) {
             if (launchQueue.size() == MAX_PENDING_LAUNCHES) launchQueue.removeFirst();
-            launchQueue.addLast(event);
-            if (!launchFlushScheduled) {
-                launchFlushScheduled = true;
-                worker.postDelayed(this::flushLaunches, 1000);
-            }
+            launchQueue.addLast(new LaunchEvent(owner, user, event));
+            requestLaunchFlush();
+        }
+    }
+
+    void requestLaunchFlush() {
+        synchronized (launchQueue) {
+            if (context == null || launchQueue.isEmpty() || launchFlushScheduled) return;
+            launchFlushScheduled = true;
+            worker.post(this::flushLaunches);
         }
     }
 
     private void flushLaunches() {
-        var batch = new ArrayList<Bundle>(BackgroundLaunchLog.MAX_BATCH_EVENTS);
+        var pending = new HashMap<StartupControl.User, ArrayList<LaunchEvent>>();
         synchronized (launchQueue) {
-            while (!launchQueue.isEmpty() && batch.size() < BackgroundLaunchLog.MAX_BATCH_EVENTS) {
-                batch.add(launchQueue.removeFirst());
+            while (!launchQueue.isEmpty()) {
+                var event = launchQueue.removeFirst();
+                if (event.target.equals(startup.user(event.target.id()))
+                        && event.owner.equals(startup.configurationOwner(event.target.id()))) {
+                    pending.computeIfAbsent(event.owner, ignored -> new ArrayList<>()).add(event);
+                }
             }
         }
-        boolean saved = batch.isEmpty() || context != null && BackgroundLaunchLog.report(context, batch);
-        launchFlushFailures = saved ? 0 : launchFlushFailures + 1;
+        var retry = new ArrayList<LaunchEvent>();
+        for (var entry : pending.entrySet()) {
+            var owner = entry.getKey();
+            Context destination = startup.userContext(owner.id());
+            if (destination == null || !owner.equals(startup.user(owner.id()))) continue;
+            var events = entry.getValue();
+            for (int i = 0; i < events.size(); i += BackgroundLaunchLog.MAX_BATCH_EVENTS) {
+                int end = Math.min(events.size(), i + BackgroundLaunchLog.MAX_BATCH_EVENTS);
+                var batch = new ArrayList<Bundle>(end - i);
+                for (int j = i; j < end; j++) batch.add(events.get(j).row);
+                if (!BackgroundLaunchLog.report(destination, batch)) {
+                    retry.addAll(events.subList(i, events.size()));
+                    break;
+                }
+            }
+        }
         synchronized (launchQueue) {
             // Leave newer observations intact when the provider is temporarily unavailable.
-            if (!saved) for (int i = batch.size() - 1; i >= 0 && launchQueue.size() < MAX_PENDING_LAUNCHES; i--) {
-                launchQueue.addFirst(batch.get(i));
+            for (int i = retry.size() - 1; i >= 0 && launchQueue.size() < MAX_PENDING_LAUNCHES; i--) {
+                launchQueue.addFirst(retry.get(i));
             }
-            launchFlushScheduled = !launchQueue.isEmpty() && launchFlushFailures < 6;
-            if (launchFlushScheduled) worker.postDelayed(this::flushLaunches, saved ? 0 : 5000);
-            else launchFlushFailures = 0;
+            launchFlushScheduled = false;
+            if (retry.isEmpty()) requestLaunchFlush();
         }
     }
 
@@ -589,7 +765,7 @@ public final class BackgroundHost {
         return field;
     }
 
-    static XposedInterface.HookHandle hook(XposedModule module, Method method, XposedInterface.Hooker hooker) {
-        return module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(hooker);
+    static Hooks.HookHandle hook(Hooks module, Method method, Hooks.Hooker hooker) {
+        return module.hook(method).intercept(hooker);
     }
 }

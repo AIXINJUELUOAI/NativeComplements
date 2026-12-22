@@ -1,15 +1,17 @@
 package dev.local.sunwindowdemo.features.gamemode;
 
+import dev.local.sunwindowdemo.feature.runtime.GameCornerGeometry;
+
 import android.content.*;
 import android.os.Bundle;
-import dev.local.sunwindowdemo.Rules;
+import dev.local.sunwindowdemo.contracts.PackageNames;
 import java.util.*;
 
 /** Game-mode configuration. The selected games also drive barrage display. */
 public final class GameModeStore {
     public static final String AUTHORITY="dev.nativecomplements.module.gamemode";
     public static final String CHANGED="dev.nativecomplements.module.GAMEMODE_CHANGED";
-    public static final String CORNER_REGIONS="dev.nativecomplements.module.GAME_CORNER_REGIONS";
+    public static final String CORNER_REGIONS=dev.local.sunwindowdemo.core.InputProtocol.CORNER_REGIONS;
     public static final int APP_LIMIT=512;
     public static final int QUICK_LIMIT=12;
     public static final String SIDE_LEFT="left",SIDE_RIGHT="right";
@@ -66,7 +68,7 @@ public final class GameModeStore {
     public static void cornerRadius(Context c,float percent){prefs(c).edit().putFloat("corner_radius_percent",clampCornerRadius(c,percent)).apply();changed(c);}
     public static void brightness(Context c,boolean brightness){prefs(c).edit().putBoolean("brightness",brightness).apply();changed(c);}
     public static void select(Context c,String pkg,boolean selected){
-        if(!Rules.validPackage(pkg))throw new IllegalArgumentException("game package");
+        if(!PackageNames.valid(pkg))throw new IllegalArgumentException("game package");
         Set<String> apps=new HashSet<>(games(prefs(c)));
         if(selected)apps.add(pkg);else apps.remove(pkg);
         if(apps.size()>APP_LIMIT)throw new IllegalArgumentException("game app limit");
@@ -87,11 +89,11 @@ public final class GameModeStore {
     public static List<String> quickApps(SharedPreferences p){
         LinkedHashSet<String> out=new LinkedHashSet<>();
         String raw=p.getString("quick_apps","");
-        if(raw!=null)for(String pkg:raw.split(","))if(Rules.validPackage(pkg)&&out.size()<APP_LIMIT)out.add(pkg);
+        if(raw!=null)for(String pkg:raw.split(","))if(PackageNames.valid(pkg)&&out.size()<APP_LIMIT)out.add(pkg);
         return new ArrayList<>(out);
     }
     public static void quickApp(Context c,String pkg,boolean selected){
-        if(!Rules.validPackage(pkg))throw new IllegalArgumentException("quick app package");
+        if(!PackageNames.valid(pkg))throw new IllegalArgumentException("quick app package");
         List<String> next=quickApps(prefs(c));
         if(selected){if(!next.contains(pkg))next.add(pkg);}else next.remove(pkg);
         if(next.size()>APP_LIMIT)throw new IllegalArgumentException("quick app limit");
@@ -117,6 +119,5 @@ public final class GameModeStore {
     private static void changed(Context c){
         c.sendBroadcast(new Intent(CHANGED).setPackage("com.android.systemui"),null,
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
-        dev.local.sunwindowdemo.features.barrage.BarrageStore.gamesChanged(c);
     }
 }

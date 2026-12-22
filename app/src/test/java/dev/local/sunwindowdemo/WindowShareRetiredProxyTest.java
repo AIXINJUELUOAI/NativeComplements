@@ -65,7 +65,7 @@ public class WindowShareRetiredProxyTest {
         root=new WindowMiniLauncherTest.Root();proxy=new WindowMiniLauncherTest.Task(1130,root.display,events);target=new WindowMiniLauncherTest.Task(1116,root.display,events);
         root.tasks.put(proxy.mTaskId,proxy);root.tasks.put(target.mTaskId,target);
         String token=Wire.token();old=session(proxy,token);current=session(target,token);old.parked=true;
-        old.launchFlow=current.launchFlow=new LaunchCoverFlow(android.os.SystemClock.elapsedRealtime());
+        old.launchFlow=current.launchFlow=new WindowEngine.LaunchCover(android.os.SystemClock.elapsedRealtime());
         engine=new WindowEngine(access,logs::add);set(engine,"lock",new Object());set(engine,"handler",new Handler(Looper.getMainLooper()));
         set(engine,"root",root);set(engine,"sessions",List.of(old,current));set(engine,"active",current);
         set(engine,"journal",new AtomicFile(temporary.newFile("recovery.json")));

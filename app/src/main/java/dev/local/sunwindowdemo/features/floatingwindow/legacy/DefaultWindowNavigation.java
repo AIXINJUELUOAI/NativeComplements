@@ -1,12 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.graphics.PointF;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.view.InputDevice;
 import android.view.MotionEvent;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.WeakHashMap;
@@ -42,8 +41,8 @@ final class DefaultWindowNavigation {
             &&event.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER&&(Integer)display.invoke(event)==0;
     }
 
-    static void install(XposedModule module,ClassLoader loader,Method display,Consumer<String> log){
-        var hooks=new ArrayList<XposedInterface.HookHandle>();
+    static void install(Hooks module,ClassLoader loader,Method display,Consumer<String> log){
+        var hooks=new ArrayList<Hooks.HookHandle>();
         try{
             String qs="com.android.quickstep.",consumers=qs+"inputconsumers.";
             String controllers="com.android.launcher3.uioverrides.touchcontrollers.";
@@ -72,9 +71,9 @@ final class DefaultWindowNavigation {
             // Quickstep dispatches each consumer on its input thread. Keep identity per gesture, not a global input freeze.
             var pending=new WeakHashMap<Object,Long>();
             var desktopBlocked=new WeakHashMap<Object,Long>();
-            hooks.add(module.hook(defer).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->
+            hooks.add(module.hook(defer).intercept(chain->
                 pending.containsKey(chain.getThisObject())?true:chain.proceed()));
-            hooks.add(module.hook(input).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(input).intercept(chain->{
                 Object owner=chain.getThisObject();MotionEvent event=(MotionEvent)chain.getArg(0);
                 int action=event.getActionMasked();long downTime=event.getDownTime();
                 if(action==MotionEvent.ACTION_DOWN){
@@ -106,7 +105,7 @@ final class DefaultWindowNavigation {
                 return chain.proceed();
             }));
             // The unfocused desktop consumer only recognizes Home. Never feed it an orphan MOVE.
-            hooks.add(module.hook(desktopInput).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(desktopInput).intercept(chain->{
                 Object owner=chain.getThisObject();MotionEvent event=(MotionEvent)chain.getArg(0);
                 int action=event.getActionMasked();long downTime=event.getDownTime();
                 if(action==MotionEvent.ACTION_DOWN){
@@ -119,14 +118,14 @@ final class DefaultWindowNavigation {
             }));
             // Focused desktop: these controllers are separate from the horizontal quick-switch controller.
             for(Method method:new Method[]{overview,home})hooks.add(module.hook(method)
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                .intercept(chain->{
                     MotionEvent event=(MotionEvent)chain.getArg(0);
                     if((event.getEdgeFlags()&NAV_BAR_EDGE)!=0&&fingerDown(event,display)&&blocked())return false;
                     return chain.proceed();
                 }));
             log.accept("WINDOW_NAV_GUARD_READY");
         }catch(Exception|LinkageError unavailable){
-            for(var hook:hooks)try{hook.unhook();}catch(RuntimeException ignored){}
+            Hooks.rollback(hooks);
             log.accept("WINDOW_NAV_GUARD_UNAVAILABLE "+unavailable.getClass().getSimpleName());
         }
     }

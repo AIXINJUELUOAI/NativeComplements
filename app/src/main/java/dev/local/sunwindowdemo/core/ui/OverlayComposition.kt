@@ -19,7 +19,7 @@ internal class OverlayComposition(private val context: Context, private val fail
     private var compose: ComposeView?=null
     fun view(content: @Composable () -> Unit): ComposeView {
         saved.performAttach();saved.performRestore(null);registry.currentState=Lifecycle.State.CREATED
-        val resources=context.createPackageContext(Wire.PKG,0).createConfigurationContext(context.resources.configuration)
+        val resources=context.createPackageContext(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(),0).createConfigurationContext(context.resources.configuration)
         val themed=object: android.view.ContextThemeWrapper(resources,R.style.Theme_NativeComplements) {
             override fun getApplicationContext(): Context=this@OverlayComposition.context.applicationContext
         }

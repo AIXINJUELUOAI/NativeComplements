@@ -4,53 +4,39 @@ import android.graphics.Rect
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewConfiguration
-import kotlin.math.abs
+import dev.local.sunwindowdemo.features.gamemode.handleBox
+import dev.local.sunwindowdemo.feature.runtime.HandleSwipe
+import dev.local.sunwindowdemo.feature.runtime.HandleSwipe.Action
 
 /** Claims a single inward swipe from the extended area. The handle view owns its own input. */
 internal class GameHandleSwipe {
-    data class Area(val handle: Rect, val bounds: Rect, val right: Boolean, val slop: Float, val threshold: Float)
-
-    private data class Stream(val area: Area, val device: Int, val down: Long, val x: Float, val y: Float,
-        var observing: Boolean, var claimed: Boolean = false)
-
-    private var stream: Stream? = null
+    data class Area(val handle: Rect, val bounds: Rect, val right: Boolean, val slop: Float, val threshold: Float) {
+        val snapshot = HandleSwipe.Area(handle.handleBox(), bounds.handleBox(), right, slop, threshold)
+    }
+    private val swipe = HandleSwipe()
 
     @Synchronized fun event(event: MotionEvent, area: Area?): Int {
-        val action = event.actionMasked
-        val x = event.rawX
-        val y = event.rawY
-        if (action == MotionEvent.ACTION_DOWN) {
-            if (stream?.let { it.claimed && it.device != event.deviceId } == true) return PASS
-            stream = null
-            if (area == null || event.pointerCount != 1 || !event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) ||
-                event.getToolType(0) != MotionEvent.TOOL_TYPE_FINGER || !area.bounds.hits(x, y)) return PASS
-            stream = Stream(area, event.deviceId, event.downTime, x, y, !area.handle.hits(x, y))
-            return OBSERVE
+        val action = when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> Action.DOWN
+            MotionEvent.ACTION_MOVE -> Action.MOVE
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> Action.END
+            else -> Action.OTHER
         }
-        val current = stream ?: return PASS
-        if (current.device != event.deviceId || current.down != event.downTime) return PASS
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) stream = null
-        if (current.claimed) return CONSUME
-        if (current.observing) {
-            if (area !== current.area || event.pointerCount != 1 ||
-                event.eventTime - current.down >= ViewConfiguration.getLongPressTimeout()) current.observing = false
-            else if (action == MotionEvent.ACTION_MOVE) {
-                val dx = x - current.x
-                val dy = abs(y - current.y)
-                val inward = if (current.area.right) -dx else dx
-                if (dy > current.area.slop && dy >= abs(dx) || inward < -current.area.slop) current.observing = false
-                else if (inward >= current.area.threshold) {
-                    current.claimed = true
-                    return CLAIM
-                }
-            }
+        val single = event.pointerCount == 1
+        val finger = action == Action.DOWN && area != null && single &&
+            event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN) && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+        val longPress = action == Action.MOVE && area != null &&
+            event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
+        return when (swipe.event(action, area?.snapshot, event.deviceId, event.downTime, event.rawX, event.rawY,
+            single, finger, longPress)) {
+            HandleSwipe.Decision.PASS -> PASS
+            HandleSwipe.Decision.OBSERVE -> OBSERVE
+            HandleSwipe.Decision.CLAIM -> CLAIM
+            HandleSwipe.Decision.CONSUME -> CONSUME
         }
-        return OBSERVE
     }
 
-    @Synchronized fun claimFailed() { stream?.claimed = false; stream?.observing = false }
-
-    private fun Rect.hits(x: Float, y: Float) = x >= left && x < right && y >= top && y < bottom
+    @Synchronized fun claimFailed() { swipe.claimFailed() }
 
     companion object {
         const val PASS = 0

@@ -4,9 +4,12 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
-import android.content.pm.ServiceInfo
+import android.content.pm.ProviderInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
 import android.view.View
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,14 +19,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.local.sunwindowdemo.core.ui.ComplementsTheme
-import dev.local.sunwindowdemo.features.background.BackgroundAdvancedScreen
-import dev.local.sunwindowdemo.features.background.BackgroundPolicy
+import dev.local.sunwindowdemo.features.background.BackgroundProvider
 import dev.local.sunwindowdemo.features.background.BackgroundStore
+import dev.local.sunwindowdemo.features.background.StartupControl
+import dev.local.sunwindowdemo.features.background.StartupPageState
+import dev.local.sunwindowdemo.features.background.StartupUserMenu
 import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchScreen
 import dev.local.sunwindowdemo.features.edgetouch.EdgeTouchStore
 import dev.local.sunwindowdemo.features.floatingwindow.ui.GestureScreen
@@ -43,6 +47,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowBinder
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -62,123 +68,119 @@ class ManagementUiTest {
         compose.onNodeWithText("启用原厂防误触").assertIsDisplayed()
     }
 
-    @Test fun backgroundListDetailsAndAdvancedKeepSeparateControls() {
+    @Test fun startupListExcludesSystemAppsAndThanoxTurnsSavedSwitchOff() {
         val context = compose.activity
         val pkg = "test.background.example"
-        val worker = "$pkg:worker"
-        val retainedOnly = "$pkg:retained"
-        BackgroundStore.protectProcess(context, pkg, retainedOnly, pkg, true)
+        val resolve = context.contentResolver
+        val uri = BackgroundStore.URI
+        val provider = BackgroundProvider().apply {
+            attachInfo(context, ProviderInfo().apply { authority = uri.authority })
+            ShadowContentResolver.registerProviderInternal(uri.authority, this)
+        }
+        Settings.Global.putInt(resolve, Settings.Global.BOOT_COUNT, 42)
+        BackgroundStore.prefs(context).edit().clear().putBoolean("enabled", true).commit()
         Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
             packageName = pkg
+            firstInstallTime = 1
             applicationInfo = ApplicationInfo().apply {
                 packageName = pkg; uid = 12000; processName = pkg; nonLocalizedLabel = "后台测试应用"
             }
-            services = arrayOf(ServiceInfo().apply {
-                packageName = pkg; name = "$pkg.WorkerService"; processName = worker
-            })
         })
+        mapOf(
+            "系统测试应用" to ApplicationInfo.FLAG_SYSTEM,
+            "预装更新测试应用" to ApplicationInfo.FLAG_UPDATED_SYSTEM_APP,
+            "持久测试应用" to ApplicationInfo.FLAG_PERSISTENT,
+            "共享测试应用" to 0,
+        ).entries.forEachIndexed { index, (label, flags) ->
+            val excluded = "test.background.excluded$index"
+            Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
+                packageName = excluded
+                firstInstallTime = 1
+                if (flags == 0) sharedUserId = "test.background.shared"
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = excluded; uid = 12001 + index; this.flags = flags; nonLocalizedLabel = label
+                }
+            })
+        }
         val controller = WindowController(context)
-        var selected by mutableStateOf<String?>(null)
-        var page by mutableStateOf(Page.Background)
+        val label = "后台测试应用"
+        val row = compose.onNodeWithText(label)
+        fun report(status: String, inputMethod: String? = null) = compose.runOnIdle {
+            ShadowBinder.setCallingUid(Process.SYSTEM_UID)
+            val extras = inputMethod?.let { Bundle().apply { putString("input_method", it) } }
+            try { provider.call("report_startup_status", status, extras) }
+            finally { ShadowBinder.setCallingUid(context.applicationInfo.uid) }
+        }
+        ShadowBinder.setCallingUid(context.applicationInfo.uid)
         try {
             compose.setContent {
                 ComplementsTheme(dynamic = false) {
-                    ModuleApp(controller, page, { page = it }, { page = Page.Background }, appPackage = selected,
-                        openBackgroundApp = { selected = it; page = Page.BackgroundApp },
-                        openBackgroundAdvanced = { page = Page.BackgroundAdvanced })
+                    ModuleApp(controller, Page.Startup, {}, back = {})
                 }
             }
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("后台测试应用").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("后台运行").assertDoesNotExist()
-            compose.onNodeWithText("第三方应用").assertDoesNotExist()
-            compose.onNodeWithText("应用列表").assertDoesNotExist()
-            compose.onNodeWithContentDescription("后台管理选项").assertDoesNotExist()
-            compose.onNodeWithContentDescription("搜索应用").assertIsDisplayed()
-            compose.onNodeWithText("启用后台管理").assertIsOff().performClick().assertIsOn()
-            compose.onNodeWithText("启用自启动").assertIsOff().performClick().assertIsOn()
-            compose.runOnIdle {
-                val settings = BackgroundStore.settings(context)
-                assertTrue(settings.enabled())
-                assertTrue(settings.autostartEnabled())
+            compose.onNodeWithText("后台管理").assertDoesNotExist()
+            compose.onNodeWithTag("page-title-自启动管理").assertIsDisplayed()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("宿主状态待确认").assertExists()
+            listOf("后台运行", "高级设置", "关联启动", "启用自启动控制", "系统测试应用",
+                "预装更新测试应用", "持久测试应用", "共享测试应用").forEach { excluded ->
+                compose.onNodeWithText(excluded).assertDoesNotExist()
             }
-            compose.onNodeWithText("启用后台管理").performClick().assertIsOff()
-            compose.onNodeWithText("启用自启动").assertIsOn().performClick().assertIsOff()
-            compose.onNodeWithText("后台测试应用").performClick()
-            compose.runOnIdle { assertEquals(pkg, selected) }
-            compose.onNodeWithText("自启动").assertIsOff().performClick().assertIsOn()
-            compose.runOnIdle { assertTrue(BackgroundStore.settings(context).rule(pkg).autostart()) }
-            compose.onNodeWithText("后台运行").performClick()
-            compose.onNodeWithText("限制后台运行").performClick()
-            compose.onNodeWithText("保持运行").assertIsOff().performClick().assertIsOn()
-            compose.runOnIdle { assertTrue(BackgroundStore.settings(context).rule(pkg).keepActive()) }
-            compose.onNodeWithText("进程操作").assertDoesNotExist()
-            compose.onNodeWithText("高级设置").performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText("进程操作").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("后台运行").assertDoesNotExist()
-            compose.onNodeWithText("自启动").assertDoesNotExist()
-            compose.onNodeWithText("保持运行").assertDoesNotExist()
-            compose.onNodeWithText("降低主进程回收优先级").assertDoesNotExist()
-            compose.onNodeWithText("降低进程回收优先级").assertDoesNotExist()
-            compose.onNodeWithText(retainedOnly).assertExists()
-            compose.onNodeWithText(worker).assertExists()
-            compose.onNodeWithContentDescription("搜索进程").performClick()
-            compose.onNode(hasSetTextAction()).performTextInput(" WoRkEr ")
-            compose.onNodeWithText(pkg).assertDoesNotExist()
-            compose.onNodeWithText(retainedOnly).assertDoesNotExist()
-            compose.onNodeWithText(worker).assertExists()
-            compose.onNodeWithContentDescription("返回").performClick()
-            compose.onNodeWithText(pkg).assertExists()
-            compose.onNodeWithText("恢复默认").assertDoesNotExist()
-            compose.onNodeWithContentDescription("批量设置进程").performClick()
-            compose.onNodeWithText("全部冻结").assertExists()
-            compose.onNodeWithText("恢复默认").assertExists()
-            compose.onNodeWithText("全部放行").performClick()
-            val workerRow = compose.onNodeWithText(worker)
-            val retainProcess = compose.onNodeWithText("降低进程回收优先级")
-            workerRow.performScrollTo().performClick()
-            compose.onNodeWithText("跟随应用设置").assertIsSelected()
-            retainProcess.assertIsOff().performClick()
-            workerRow.performScrollTo().performClick()
-            retainProcess.assertIsOn()
-            compose.onNodeWithText("低内存时裁切").assertDoesNotExist()
-            compose.onNode(hasText("冻结") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
-            compose.runOnIdle {
-                val rule = BackgroundStore.settings(context).rule(pkg)
-                assertEquals(BackgroundPolicy.Action.FREEZE, BackgroundPolicy.action(rule, pkg, worker, pkg))
-                assertEquals(BackgroundPolicy.Action.ALLOW, rule.batch())
-                assertEquals(setOf(retainedOnly, worker), rule.retainedProcesses())
+            compose.onNode(hasSetTextAction()).assertIsDisplayed().performClick().performTextInput(" test.BACKGROUND ")
+            row.assertExists()
+            compose.onNode(hasSetTextAction()).performTextClearance()
+            compose.onNodeWithTag("page-title-自启动管理").assertIsDisplayed()
+            report("AVAILABLE", pkg)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("当前输入法 · 允许自启动").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription("批量设置进程").performClick()
-            compose.onNodeWithText("恢复默认").performClick()
-            compose.runOnIdle {
-                val rule = BackgroundStore.settings(context).rule(pkg)
-                assertEquals(BackgroundPolicy.Mode.DENY, rule.mode())
-                assertTrue(rule.autostart())
-                assertNull(rule.batch())
-                assertTrue(rule.actions().isEmpty())
-                assertEquals(setOf(retainedOnly, worker), rule.retainedProcesses())
+            compose.onNodeWithText("允许 1 个应用自启动").assertExists()
+            row.assertIsEnabled().assertIsOff()
+            report("AVAILABLE")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("禁止 1 个应用自启动").fetchSemanticsNodes().isNotEmpty()
             }
+            row.assertIsEnabled().assertIsOff().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("允许 1 个应用自启动").fetchSemanticsNodes().isNotEmpty()
+            }
+            row.assertIsOn()
+            report("THANOX")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Thanox 已激活").fetchSemanticsNodes().isNotEmpty()
+            }
+            row.assertIsOff().assertIsNotEnabled()
+            assertFalse(pkg in BackgroundStore.startupSettings(context).allowed())
+            report("AVAILABLE")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Thanox 已激活").fetchSemanticsNodes().isEmpty()
+            }
+            compose.onNodeWithText("宿主状态待确认").assertDoesNotExist()
+            row.assertIsOff().assertIsEnabled()
+            compose.onNodeWithText("禁止 1 个应用自启动").assertExists()
         } finally {
+            ShadowBinder.setCallingUid(Process.myUid())
             controller.close()
         }
     }
 
-    @Test fun backgroundDouyinPlaybackToggleCanRestoreProtection() {
-        val context = compose.activity
-        val pkg = "com.ss.android.ugc.aweme"
-        Shadows.shadowOf(context.packageManager).installPackage(PackageInfo().apply {
-            packageName = pkg
-            applicationInfo = ApplicationInfo().apply { packageName = pkg; uid = 12005 }
-        })
-        BackgroundStore.mode(context, pkg, BackgroundPolicy.Mode.DENY)
+    @Test fun startupUserMenuShowsActualNamesAndBecomesReadOnlyForOneUser() {
+        val available = StartupControl.Arbitration.AVAILABLE
+        val clone = BackgroundStore.ProfileView(10, 17, "测试分身", emptyList(), available, emptySet(), null)
+        var profiles by mutableStateOf(listOf(clone))
         compose.setContent {
             ComplementsTheme(dynamic = false) {
-                Column { BackgroundAdvancedScreen(pkg) }
+                val selected = remember { mutableLongStateOf(-1) }
+                val view = BackgroundStore.StartupView(available, emptySet(), null, "测试用户", profiles)
+                StartupUserMenu(StartupPageState(view, selected) {}, "自启动管理")
             }
         }
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("后台播放保护").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("后台播放保护").assertIsOff().performClick().assertIsOn()
-        compose.runOnIdle { assertTrue(BackgroundStore.settings(context).rule(pkg).playbackProtected()) }
+        compose.onNodeWithText("选择用户: 测试用户").assertHasClickAction().performClick()
+        compose.onNodeWithText("测试分身").assertIsDisplayed().performClick()
+        compose.onNodeWithText("选择用户: 测试分身").assertIsDisplayed()
+        compose.runOnIdle { profiles = emptyList() }
+        compose.onNodeWithContentDescription("切换用户").assertDoesNotExist()
+        compose.onNodeWithText("选择用户: 测试用户").assertHasNoClickAction()
     }
 
     private fun screenshot(name: String) {
@@ -289,7 +291,7 @@ class ManagementUiTest {
                 ComplementsTheme(dynamic = false) {
                     Surface(color = MaterialTheme.colorScheme.background) {
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            SuggestionScreen(controller, onSupportedApps = {})
+                            SuggestionScreen(controller.apps, controller.catalogLoaded, onSupportedApps = {})
                         }
                     }
                 }

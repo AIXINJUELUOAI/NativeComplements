@@ -114,7 +114,7 @@ public class NavbarModuleTest {
     @Test public void loggerKeepsOriginalFailureWithoutDependingOnLogcat() {
         NavbarModule module = module();
         IllegalStateException error = new IllegalStateException("deopt refused");
-        NavbarHost.log(module, "IMMERSIVE_CONFIG_UNAVAILABLE", error);
+        NavbarHost.log(new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module), "IMMERSIVE_CONFIG_UNAVAILABLE", error);
         assertEquals(List.of("IMMERSIVE_CONFIG_UNAVAILABLE"), events);
         assertSame(error, failures.get(0));
     }

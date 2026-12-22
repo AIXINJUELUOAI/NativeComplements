@@ -1,33 +1,33 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageItemInfo;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.util.ArrayList;
 import java.util.List;
 
 /** Settings main process only; native factories still own all shadow, sizing and badge work. */
-public final class SettingsIconModule extends XposedModule {
+public final class SettingsIconModule extends HookModule {
     private boolean eligible, installed;
     private volatile Context context;
     private final ThreadLocal<SettingsIconAccess.FactoryCall> calls = new ThreadLocal<>();
 
-    @Override public void onModuleLoaded(ModuleLoadedParam param) {
+    @Override public void onModuleLoaded(ProcessInfo param) {
         eligible = SettingsIconAccess.eligible(param.isSystemServer(), param.getProcessName(), IconLayerStore.SETTINGS);
     }
 
-    @Override public synchronized void onPackageLoaded(PackageLoadedParam param) {
+    @Override public synchronized void onPackageLoaded(LoadedPackage param) {
         if (!eligible || installed || !IconLayerStore.SETTINGS.equals(param.getPackageName())) return;
         installed = true;
-        List<XposedInterface.HookHandle> handles = new ArrayList<>();
+        List<Hooks.HookHandle> handles = new ArrayList<>();
         try {
             SettingsIconAccess access = new SettingsIconAccess(param.getDefaultClassLoader());
             int processUser = android.os.Process.myUid() / 100000;
             SettingsIconAccess.NativeCache nativeCache = nativeCache(param.getDefaultClassLoader());
             // This hook records the explicit user, but ALWAYS executes the native factory body.
-            handles.add(hook(access.factoryIcon).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            handles.add(nativeHooks.hook(access.factoryIcon).intercept(chain -> {
                 if (IconAssets.loadingOriginal()) return chain.proceed();
                 PackageItemInfo item = (PackageItemInfo) chain.getArg(0);
                 ApplicationInfo app = (ApplicationInfo) chain.getArg(1);
@@ -42,7 +42,7 @@ public final class SettingsIconModule extends XposedModule {
                 try { return chain.proceed(); }
                 finally { if (previous == null) calls.remove(); else calls.set(previous); }
             }));
-            handles.add(hook(access.loadIcon).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            handles.add(nativeHooks.hook(access.loadIcon).intercept(chain -> {
                 if (IconAssets.loadingOriginal()) return chain.proceed();
                 android.graphics.drawable.Drawable replacement = null;
                 try {
@@ -57,7 +57,7 @@ public final class SettingsIconModule extends XposedModule {
                 }
                 return replacement != null ? replacement : chain.proceed();
             }));
-            handles.add(hook(access.attach).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            handles.add(nativeHooks.hook(access.attach).intercept(chain -> {
                 Object result = chain.proceed();
                 Context app = (Context) chain.getThisObject();
                 if (context == null && IconLayerStore.SETTINGS.equals(app.getPackageName()) && access.user(app) == processUser) {
@@ -72,7 +72,7 @@ public final class SettingsIconModule extends XposedModule {
             }));
             note("READY");
         } catch (ReflectiveOperationException | RuntimeException failure) {
-            for (XposedInterface.HookHandle handle : handles) try { handle.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(handles);
             note("UNAVAILABLE " + failure.getClass().getSimpleName());
         }
     }
@@ -86,5 +86,5 @@ public final class SettingsIconModule extends XposedModule {
         }
     }
 
-    private void note(String message) { try { log(4, "NcSettingsIcons", message); } catch (Throwable ignored) {} }
+    private void note(String message) { try { nativeHooks.log(4, "NcSettingsIcons", message); } catch (Throwable ignored) {} }
 }

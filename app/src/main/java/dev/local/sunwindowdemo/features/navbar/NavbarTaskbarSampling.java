@@ -1,8 +1,8 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.graphics.Rect;
 import android.view.View;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -33,7 +33,7 @@ final class NavbarTaskbarSampling {
             throw new NoSuchMethodException("Taskbar luma sampling");
     }
 
-    static NavbarTaskbarSampling resolve(XposedModule module, ClassLoader loader) {
+    static NavbarTaskbarSampling resolve(Hooks module, ClassLoader loader) {
         try {
             return new NavbarTaskbarSampling(loader);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {

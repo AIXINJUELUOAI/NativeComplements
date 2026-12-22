@@ -6,22 +6,24 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
+import dev.local.sunwindowdemo.core.IconAppearance;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 
 /** Device-protected settings, independent of the floating-window switch. */
 public final class ShadeStore {
-    public static final String AUTHORITY = "dev.nativecomplements.module.shade";
-    public static final String CHANGED = "dev.nativecomplements.module.SHADE_CHANGED";
-    public static final String SYSTEM_UI = "com.android.systemui";
-    public static final Uri CALL_REFRESH_URI = Uri.parse("content://" + AUTHORITY + "/floating-call-refresh");
-    public static final String CALL_REFRESH_READ = "floatingCallRefresh";
-    public static final Uri BLUETOOTH_URI = Uri.parse("content://" + AUTHORITY + "/bluetooth");
-    public static final String BLUETOOTH_CENTER = "bluetooth_center";
-    public static final String BLUETOOTH_POPUP = "bluetooth_headset_popup";
+    public static final String AUTHORITY = ShadeProtocol.AUTHORITY;
+    public static final String CHANGED = ShadeProtocol.CHANGED;
+    public static final String SYSTEM_UI = ShadeProtocol.SYSTEM_UI;
+    public static final Uri CALL_REFRESH_URI = ShadeProtocol.CALL_REFRESH_URI;
+    public static final String CALL_REFRESH_READ = ShadeProtocol.CALL_REFRESH_READ;
+    public static final Uri BLUETOOTH_URI = ShadeProtocol.BLUETOOTH_URI;
+    public static final String BLUETOOTH_CENTER = ShadeProtocol.BLUETOOTH_CENTER;
+    public static final String BLUETOOTH_POPUP = ShadeProtocol.BLUETOOTH_POPUP;
     private static final String CALL_REFRESH_KEY = "floating_call_refresh";
     private ShadeStore() {}
 
     public static SharedPreferences preferences(Context context) {
-        return context.createDeviceProtectedStorageContext().getSharedPreferences("landscape_shade", Context.MODE_PRIVATE);
+        return context.createDeviceProtectedStorageContext().getSharedPreferences(IconAppearance.SHADE_PREFS, Context.MODE_PRIVATE);
     }
 
     public static Bundle read(Context context) {
@@ -62,12 +64,12 @@ public final class ShadeStore {
 
     public static void setAppVolumePercentage(Context context, boolean enabled) {
         preferences(context).edit().putBoolean("app_volume_percentage", enabled).apply();
-        context.getContentResolver().notifyChange(Uri.parse("content://" + AUTHORITY + "/app_volume"), null);
+        context.getContentResolver().notifyChange(ShadeProtocol.APP_VOLUME, null);
     }
 
     public static void setAppVolume(Context context, boolean enabled) {
         preferences(context).edit().putBoolean("app_volume", enabled).apply();
-        context.getContentResolver().notifyChange(android.net.Uri.parse("content://" + AUTHORITY + "/app_volume"), null);
+        context.getContentResolver().notifyChange(ShadeProtocol.APP_VOLUME, null);
     }
 
     public static boolean lockscreenDoubleTapSleep(Context context) {
@@ -144,11 +146,11 @@ public final class ShadeStore {
     }
 
     /** Cover Monet keeps its existing preference; menu/sector Monet remains retired. */
-    public static boolean coverMonet(Context context) { return preferences(context).getBoolean("cover_monet", false); }
+    public static boolean coverMonet(Context context) { return IconAppearance.coverMonet(context); }
     public static boolean windowMonet(Context context) { return false; }
     public static void setCoverMonet(Context context, boolean enabled) {
-        preferences(context).edit().putBoolean("cover_monet", enabled).apply();
-        dev.local.sunwindowdemo.features.iconlayers.IconLayerStore.refresh(context);
+        preferences(context).edit().putBoolean(IconAppearance.COVER_MONET, enabled).apply();
+        IconAppearance.refresh(context, false);
     }
     public static void setWindowMonet(Context context, boolean enabled) {}
 

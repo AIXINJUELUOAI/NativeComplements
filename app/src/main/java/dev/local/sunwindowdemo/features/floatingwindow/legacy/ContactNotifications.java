@@ -1,9 +1,9 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.notification.StatusBarNotification;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -33,26 +33,26 @@ final class ContactNotifications {
         listenerType.getDeclaredMethod("onEntryAdded",entryType);
         listenerType.getDeclaredMethod("onEntryUpdated",entryType);
     }
-    static void install(XposedInterface module,ClassLoader loader,Consumer<String> note){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> note){
         android.util.Log.i("NcContacts","pipeline version=9 stage=1");
         if(active!=null)return;
-        var handles=new ArrayList<XposedInterface.HookHandle>();ContactNotifications[] installing={null};
+        var handles=new ArrayList<Hooks.HookHandle>();ContactNotifications[] installing={null};
         try{
             String prefix="com.android.systemui.statusbar.notification.collection.";
             var type=loader.loadClass(prefix+"NotifPipeline");
             var adapter=new ContactNotifications(type,loader.loadClass(prefix+"notifcollection.NotifCollectionListener"),loader.loadClass(prefix+"NotificationEntry"));
             installing[0]=adapter;
-            for(var constructor:type.getDeclaredConstructors())handles.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            for(var constructor:type.getDeclaredConstructors())handles.add(module.hook(constructor).intercept(chain->{
                 var result=chain.proceed();Object nativePipeline=chain.getThisObject();
                 adapter.capture(nativePipeline,1);return result;
             }));
-            for(var method:List.of(adapter.all,adapter.add))handles.add(module.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            for(var method:List.of(adapter.all,adapter.add))handles.add(module.hook(method).intercept(chain->{
                 adapter.capture(chain.getThisObject(),method==adapter.all?2:3);return chain.proceed();
             }));
             active=adapter;android.util.Log.i("NcContacts","pipeline ready=1");try{note.accept("CONTACT_PIPELINE_READY");}catch(RuntimeException ignored){}
         }catch(ReflectiveOperationException|RuntimeException|LinkageError unavailable){
             if(installing[0]!=null)installing[0].enabled=false;
-            for(var handle:handles)if(handle!=null)try{handle.unhook();}catch(RuntimeException ignored){}
+            Hooks.rollback(handles);
             android.util.Log.i("NcContacts","pipeline ready=0");try{note.accept("CONTACT_PIPELINE_UNAVAILABLE "+unavailable.getClass().getSimpleName());}catch(RuntimeException ignored){}}
     }
     void capture(Object nativePipeline,int source){

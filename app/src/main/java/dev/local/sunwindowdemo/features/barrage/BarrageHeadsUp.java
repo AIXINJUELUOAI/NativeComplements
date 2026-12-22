@@ -1,7 +1,7 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.service.notification.StatusBarNotification;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -64,23 +64,21 @@ final class BarrageHeadsUp {
         Object replacement=t.decision().suppressed();
         return accept.test(sbn)?replacement:nativeDecision; // Never mutate a possibly shared native decision.
     }
-    static void install(XposedInterface module,ClassLoader loader,Consumer<String> log){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    static void install(Hooks module,ClassLoader loader,Consumer<String> log,Predicate<StatusBarNotification> accept){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             Targets targets=resolve(loader);
             for(Method caller:targets.callers())if(!module.deoptimize(caller))throw new IllegalStateException("heads-up caller deoptimize");
             for(Method decision:List.of(targets.logged(),targets.unlogged())){
-                hooks.add(module.hook(decision).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                hooks.add(module.hook(decision).intercept(chain->{
                     Object result=chain.proceed();
-                    try{return replace(targets,chain.getArg(0),result,sbn->{
-                        SystemUiHost host=SystemUiHost.live;
-                        return host!=null&&host.suppressBarrageHeadsUp(sbn);
-                    });}catch(Exception failure){log.accept("BARRAGE_HEADSUP_FAILED "+failure.getClass().getSimpleName());return result;}
+                    try{return replace(targets,chain.getArg(0),result,accept);}
+                    catch(Exception failure){log.accept("BARRAGE_HEADSUP_FAILED "+failure.getClass().getSimpleName());return result;}
                 }));
             }
             log.accept("BARRAGE_HEADSUP_READY");
         }catch(Throwable failure){
-            for(XposedInterface.HookHandle hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             log.accept("BARRAGE_HEADSUP_UNAVAILABLE "+failure.getClass().getSimpleName());
         }
     }

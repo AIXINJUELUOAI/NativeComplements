@@ -52,7 +52,7 @@ public class AppVolumeHostTest {
         var config=WindowAudioTest.config(id,uid);
         var field=config.getClass().getDeclaredField("mPlayerAttr");field.setAccessible(true);
         field.set(config,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).build());
-        WindowAudioTest.players(gain).put(id,new WindowAudioGain.Player(uid));
+        gain.observeBirth(config);
         var snapshot=new java.util.ArrayList<>(WindowAudioTest.PlaybackSnapshot.configs);
         snapshot.add(config);WindowAudioTest.PlaybackSnapshot.configs=snapshot;
         return WindowAudioTest.nativePlayer(config);
@@ -64,13 +64,32 @@ public class AppVolumeHostTest {
             assertFalse(AppVolumeHost.media(new AudioAttributes.Builder().setUsage(usage).build()));
     }
     @Test public void selectedUidAndNewPlayersInheritGainWithoutChangingOtherApp()throws Exception{
+        assertNull(gain.onAppBorn);
         var first=player(1,GAME);var other=player(2,OTHER);
         assertTrue(host.receive(SYSTEM_UI,command(40,false)));
+        assertNotNull(gain.onAppBorn);
         assertEquals(List.of(.4f),first.values);assertTrue(other.values.isEmpty());
         var next=player(3,GAME);gain.onAppBorn.run();Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(List.of(.4f),next.values);
         assertTrue(host.receive(SYSTEM_UI,command(100,true)));
+        assertNull(gain.onAppBorn);
         assertEquals(List.of(.4f,1f),first.values);assertEquals(List.of(.4f,1f),next.values);
+    }
+    @Test public void aStaleGameSnapshotCannotAttenuateAReplacementAlarm()throws Exception{
+        var first=player(1,GAME);
+        assertTrue(host.receive(SYSTEM_UI,command(40,false)));
+        var alarm=WindowAudioTest.config(1,GAME);
+        var field=alarm.getClass().getDeclaredField("mPlayerAttr");field.setAccessible(true);
+        field.set(alarm,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build());
+        var replacement=WindowAudioTest.nativePlayer(alarm);
+        gain.observeBirth(alarm);
+        // The system's snapshot still describes the game player, with the same UID and ID.
+        gain.onAppBorn.run();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(List.of(.4f),first.values);
+        assertTrue(replacement.values.isEmpty());
+        assertTrue(host.receive(SYSTEM_UI,command(100,true)));
+        assertTrue(replacement.values.isEmpty());
     }
     @Test public void forgedSenderWrongPackageSharedUidAndOutOfRangeGainAreRejected()throws Exception{
         var first=player(1,GAME);
@@ -95,7 +114,7 @@ public class AppVolumeHostTest {
         WindowAudioTest.players(gain).clear();
         assertFalse(host.receive(SYSTEM_UI,command(40,false)));
         assertTrue(first.values.isEmpty());
-        WindowAudioTest.players(gain).put(1,new WindowAudioGain.Player(GAME));
+        gain.observeBirth(WindowAudioTest.PlaybackSnapshot.configs.get(0));
         gain.onAppBorn.run();Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(List.of(.4f),first.values);
     }
@@ -112,5 +131,6 @@ public class AppVolumeHostTest {
         ((android.os.IBinder.DeathRecipient)field.get(host)).binderDied();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(List.of(.4f,1f,.3f,1f),first.values);
+        assertNull(gain.onAppBorn);
     }
 }

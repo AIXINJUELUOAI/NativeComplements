@@ -1,10 +1,9 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.widget.ImageView;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -16,11 +15,11 @@ public final class StatusIconScale {
     private static volatile int notifications=100,system=100;
     private static final List<WeakReference<ImageView>> views=new ArrayList<>();
     private StatusIconScale() {}
-    public static void install(XposedModule module,ClassLoader loader)throws ReflectiveOperationException {
+    public static void install(Hooks module,ClassLoader loader)throws ReflectiveOperationException {
         Class<?> type=Class.forName("com.android.systemui.statusbar.StatusBarIconView",false,loader);
         Field notification=field(type,"mNotification"),bundle=field(type,"mBundleEntry"),slot=field(type,"mSlot"),scale=field(type,"mIconScale");
         module.hook(type.getDeclaredMethod("onDraw",android.graphics.Canvas.class))
-            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            .intercept(chain->{
                 ImageView view=(ImageView)chain.getThisObject();
                 if(bundle.get(view)!=null)return chain.proceed();
                 boolean notice=notification.get(view)!=null;

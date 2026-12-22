@@ -138,7 +138,7 @@ out.mkdir(parents=True, exist_ok=True)
 source = ROOT / "app/src/main/java/dev/local/sunwindowdemo/features/shade"
 subprocess.run([str(jdk / ("javac" + exe)), "--release", "17", "-encoding", "UTF-8", "-d", str(out),
                 str(source / "StackedSignalDisplay.java"), str(source / "StackedSignalTargets.java"),
-                str(source / "SignalDisplayPolicy.java"),
+                str(ROOT / "feature-runtime/src/main/java/dev/local/sunwindowdemo/features/shade/SignalDisplayPolicy.java"),
                 str(ROOT / "tests/signal/StackedSignalDisplayChecks.java")], check=True)
 subprocess.run([str(jdk / ("java" + exe)), "-cp", str(out), "dev.local.sunwindowdemo.features.shade.StackedSignalDisplayChecks"], check=True)
 print("UNVERIFIED: live stacked path selection, Hook execution and Compose invalidation; device acceptance required")

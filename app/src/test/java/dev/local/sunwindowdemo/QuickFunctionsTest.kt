@@ -27,6 +27,8 @@ import dev.local.sunwindowdemo.core.ui.ComplementsTheme
 import dev.local.sunwindowdemo.core.ui.SettingsPage
 import dev.local.sunwindowdemo.features.barrage.BarrageProvider
 import dev.local.sunwindowdemo.features.barrage.BarrageScreen
+import dev.local.sunwindowdemo.features.barrage.BarrageRow
+import dev.local.sunwindowdemo.core.ui.indexRailVisible
 import dev.local.sunwindowdemo.features.barrage.BarrageStore
 import dev.local.sunwindowdemo.features.gamemode.GameModeStore
 import org.junit.Assert.*
@@ -236,7 +238,8 @@ class QuickFunctionsTest {
                 SettingsPage(title = if (managing) "快捷应用与功能" else "游戏模式") { bottom ->
                     androidx.compose.runtime.CompositionLocalProvider(dev.local.sunwindowdemo.core.ui.LocalAppQuery provides query) {
                         if (managing) dev.local.sunwindowdemo.features.gamemode.GameQuickScreen(apps, true, bottom)
-                        else dev.local.sunwindowdemo.features.gamemode.GameModeScreen(apps, true, bottom, onQuick = { managing = true })
+                        else dev.local.sunwindowdemo.features.gamemode.GameModeScreen(apps, true, bottom,
+                            onQuick = { managing = true }, barrageRow = { BarrageRow {} })
                     }
                 }
             }
@@ -244,11 +247,11 @@ class QuickFunctionsTest {
         screenshot("game-mode-settings")
         compose.onAllNodes(hasScrollToNodeAction()).assertCountEquals(1)
         compose.onNodeWithContentDescription("跳转到J").assertDoesNotExist()
-        assertFalse(dev.local.sunwindowdemo.features.gamemode.indexRailVisible(0, 1, scrolling = true, railDragging = false))
-        assertFalse(dev.local.sunwindowdemo.features.gamemode.indexRailVisible(1, 1, scrolling = false, railDragging = false))
-        assertTrue(dev.local.sunwindowdemo.features.gamemode.indexRailVisible(1, 1, scrolling = true, railDragging = false))
-        assertTrue(dev.local.sunwindowdemo.features.gamemode.indexRailVisible(0, 1, scrolling = false, railDragging = true))
-        assertFalse(dev.local.sunwindowdemo.features.gamemode.indexRailVisible(5, null, scrolling = true, railDragging = false))
+        assertFalse(indexRailVisible(0, 1, scrolling = true, railDragging = false))
+        assertFalse(indexRailVisible(1, 1, scrolling = false, railDragging = false))
+        assertTrue(indexRailVisible(1, 1, scrolling = true, railDragging = false))
+        assertTrue(indexRailVisible(0, 1, scrolling = false, railDragging = true))
+        assertFalse(indexRailVisible(5, null, scrolling = true, railDragging = false))
         compose.runOnIdle { query = "example.beta" }
         compose.onNodeWithContentDescription("乙应用").assertIsDisplayed()
         compose.onNodeWithContentDescription("甲应用").assertDoesNotExist()
@@ -310,7 +313,7 @@ class QuickFunctionsTest {
                 SettingsPage(title = if (details) "弹幕通知" else "游戏模式") { bottom ->
                     if (details) BarrageScreen(bottom)
                     else dev.local.sunwindowdemo.features.gamemode.GameModeScreen(emptyList(), true, bottom,
-                        onBarrage = { details = true })
+                        barrageRow = { BarrageRow { details = true } })
                 }
             }
         }

@@ -26,6 +26,21 @@ import androidx.compose.ui.graphics.Color
 import dev.local.sunwindowdemo.core.ui.*
 
 @Composable
+fun BarrageRow(onDetails: () -> Unit) {
+    val context = LocalContext.current
+    fun enabled() = BarrageStore.read(context).getBoolean("enabled")
+    var active by remember(context) { mutableStateOf(enabled()) }
+    DisposableEffect(context) {
+        val prefs = BarrageStore.prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> active = enabled() }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    SplitSwitchRow("弹幕通知", value = active, onToggle = { BarrageStore.enabled(context, it) },
+        onDetails = onDetails, leading = { Glyph("barrage") })
+}
+
+@Composable
 fun BarrageScreen(bottomInset: Dp=0.dp,onHistory:()->Unit={}) {
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp,4.dp,16.dp,32.dp+bottomInset),verticalArrangement=Arrangement.spacedBy(2.dp)) {
         item { BarrageSettings(onHistory) }

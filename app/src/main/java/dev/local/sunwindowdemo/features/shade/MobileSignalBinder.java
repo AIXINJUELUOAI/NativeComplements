@@ -1,13 +1,12 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.graphics.drawable.Drawable;
 import android.telephony.*;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import dev.local.sunwindowdemo.core.ReflectiveAccess;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Method;
 import java.util.*;
 import java.util.function.Consumer;
@@ -27,8 +26,8 @@ final class MobileSignalBinder {
         this.log = log;
     }
 
-    static void install(XposedModule module, ClassLoader loader, Class<?> signalDrawable,
-                        List<XposedInterface.HookHandle> installed, Consumer<String> log) throws Exception {
+    static void install(Hooks module, ClassLoader loader, Class<?> signalDrawable,
+                        List<Hooks.HookHandle> installed, Consumer<String> log) throws Exception {
         MobileSignalBinder host = new MobileSignalBinder(signalDrawable, log);
         Class<?> binder = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.binder.MobileIconBinder", false, loader);
         Class<?> model = Class.forName("com.android.systemui.statusbar.pipeline.mobile.ui.viewmodel.LocationBasedMobileViewModel", false, loader);
@@ -44,9 +43,9 @@ final class MobileSignalBinder {
         Method image = ImageView.class.getDeclaredMethod("setImageDrawable", Drawable.class);
         Method level = Drawable.class.getDeclaredMethod("setLevel", int.class);
         Method register = TelephonyManager.class.getMethod("registerTelephonyCallback", java.util.concurrent.Executor.class, TelephonyCallback.class);
-        List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+        List<Hooks.HookHandle> hooks = new ArrayList<>();
         try {
-            hooks.add(module.hook(bind).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(bind).intercept(chain -> {
                 try {
                     ViewGroup group = (ViewGroup) chain.getArg(0);
                     int sub = (Integer) subscriptionId.invoke(chain.getArg(1));
@@ -61,7 +60,7 @@ final class MobileSignalBinder {
                 } catch (Exception failure) { log.accept("SIGNAL_BINDER_BIND_FAILED " + StackedSignalTargets.describe(failure)); }
                 return chain.proceed();
             }));
-            hooks.add(module.hook(image).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(image).intercept(chain -> {
                 if (!(chain.getThisObject() instanceof ImageView view) || host.mobileId == 0 || view.getId() != host.mobileId)
                     return chain.proceed();
                 Integer sub = host.views.get(view);
@@ -78,7 +77,7 @@ final class MobileSignalBinder {
                 if (old != null && old != next) { host.drawables.remove(old); SignalDisplay.forget(old); }
                 return result;
             }));
-            hooks.add(module.hook(level).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(level).intercept(chain -> {
                 if (SignalDisplay.redrawing() || !signalDrawable.isInstance(chain.getThisObject())) return chain.proceed();
                 Drawable drawable = (Drawable) chain.getThisObject();
                 Integer sub = host.drawables.get(drawable);
@@ -87,7 +86,7 @@ final class MobileSignalBinder {
                 int adjusted = SignalDisplay.present(drawable, sub, nativeState);
                 return adjusted == nativeState ? chain.proceed() : chain.proceed(new Object[]{adjusted});
             }));
-            hooks.add(module.hook(register).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(register).intercept(chain -> {
                 Object callback = chain.getArg(1);
                 // Only this repository's callback instances are associated, not unrelated SystemUI clients.
                 if (callback != null && repositoryCallback(callback.getClass())) try {
@@ -99,7 +98,7 @@ final class MobileSignalBinder {
             if (!module.deoptimize(bind)) throw new IllegalStateException("mobile bind deoptimize");
             installed.addAll(hooks);
         } catch (Throwable failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(hooks);
             throw failure;
         }
     }
@@ -120,8 +119,8 @@ final class MobileSignalBinder {
         return type.getName().startsWith("com.android.systemui.statusbar.pipeline.mobile.data.repository.prod.MobileConnectionRepositoryImpl$");
     }
 
-    private synchronized void callback(XposedModule module, Object callback, int sub,
-                                       List<XposedInterface.HookHandle> installed) throws Exception {
+    private synchronized void callback(Hooks module, Object callback, int sub,
+                                       List<Hooks.HookHandle> installed) throws Exception {
         Class<?> type = callback.getClass();
         if (!callbackTypes.contains(type)) {
             Method strength = ReflectiveAccess.method(type, "onSignalStrengthsChanged", SignalStrength.class);
@@ -134,13 +133,13 @@ final class MobileSignalBinder {
                         || java.lang.reflect.Modifier.isStatic(method.getModifiers())))
                     throw new NoSuchMethodException(method.getName() + " callback ABI");
             }
-            List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+            List<Hooks.HookHandle> hooks = new ArrayList<>();
             try {
                 Method[] methods = {strength, service, ntn};
                 for (int i = 0; i < methods.length; i++) {
                     if (methods[i] == null) continue;
                     final int kind = i;
-                    hooks.add(module.hook(methods[i]).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                    hooks.add(module.hook(methods[i]).intercept(chain -> {
                         Object result = chain.proceed();
                         Integer subscription = subscriptions.get(chain.getThisObject());
                         if (subscription != null) SignalDisplay.observe(chain.getThisObject(), subscription, kind, chain.getArg(0));
@@ -150,7 +149,7 @@ final class MobileSignalBinder {
                 installed.addAll(hooks);
                 callbackTypes.add(type);
             } catch (Throwable failure) {
-                for (var hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
+                Hooks.rollback(hooks);
                 throw failure;
             }
         }

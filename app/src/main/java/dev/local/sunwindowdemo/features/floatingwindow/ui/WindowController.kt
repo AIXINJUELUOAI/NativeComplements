@@ -2,7 +2,7 @@ package dev.local.sunwindowdemo
 
 import android.app.Activity
 import android.content.*
-import android.graphics.drawable.Drawable
+import dev.local.sunwindowdemo.foundation.CoalescedRead
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -21,7 +21,6 @@ data class WindowRuntime(
     val hasJournal: Boolean = false, val report: String = "正在检查小窗后端…",
     val lastTouch: String = "尚无手势记录",
 )
-data class LaunchableApp(val packageName: String, val label: String, val icon: Drawable? = null)
 
 /** App-process-only bridge. Never referenced by the three libxposed entry points. */
 class WindowController(private val activity: Activity) {
@@ -32,8 +31,8 @@ class WindowController(private val activity: Activity) {
     var catalogLoaded by mutableStateOf(false); private set
     private val handler = Handler(Looper.getMainLooper())
     private var destroyed = false
-    private var catalogGeneration = 0
-    private val iconsReloaded = Runnable { handler.post { if (!destroyed) loadCatalog() } }
+    private val catalog = CoalescedRead(::loadCatalog)
+    private val iconsReloaded = Runnable { handler.post { catalog.request() } }
     private var recovery: Intent? = null
     var enablePrompt by mutableStateOf<String?>(null); private set
     var enableChecking by mutableStateOf(false); private set
@@ -72,16 +71,18 @@ class WindowController(private val activity: Activity) {
         Wire.clearLegacyNotification(context)
         dev.local.sunwindowdemo.core.WindowBackendEligibility.refreshAsync(context)
         IconAssets.onReload(iconsReloaded)
-        IconAssets.connect(context)
-        loadCatalog()
+        runCatching { IconAssets.connect(context) }.onFailure {
+            android.util.Log.w("NativeComplements", "ICON_ASSETS_UNAVAILABLE")
+        }
+        catalog.request()
     }
-    private fun loadCatalog() {
+    private fun loadCatalog(read: CoalescedRead.Ticket) {
         val context = activity.applicationContext
-        val generation = ++catalogGeneration
         Thread({
-            val loaded = runCatching { AppCatalog.load(context) }.getOrDefault(emptyList())
-            handler.post { if (!destroyed && generation == catalogGeneration) {
-                apps = loaded.map { LaunchableApp(it.pkg, it.label, it.icon) }; catalogLoaded = true
+            val loaded = runCatching { AppCatalog.load(context, read::current) }.getOrDefault(emptyList())
+                .map { LaunchableApp(it.pkg, it.label, it.icon) }
+            handler.post { if (read.finish()) {
+                apps = loaded; catalogLoaded = true
             } }
         }, "settings-app-catalog").start()
     }
@@ -209,6 +210,7 @@ class WindowController(private val activity: Activity) {
     private fun toast(message: String) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
     fun close() {
         destroyed = true
+        catalog.close()
         enabledWorker.shutdown()
         cancelEnable()
         IconAssets.removeOnReload(iconsReloaded)

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.nativecomplements.module"
         minSdk = 34
         targetSdk = 37
-        versionCode = 394
-        versionName = "0.13.25"
+        versionCode = 399
+        versionName = "0.13.30"
     }
     flavorDimensions += "product"
     productFlavors {
@@ -59,6 +59,10 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
+    implementation(project(":window-runtime"))
+    implementation(project(":background-runtime"))
+    implementation(project(":audio-runtime"))
+    implementation(project(":feature-runtime"))
     compileOnly(files("libs/libxposed-api-101.0.1.jar"))
     // Hidden framework classes used only in system_server (source: libs/hidden-stubs-src).
     compileOnly(files("libs/hidden-stubs.jar"))
@@ -76,3 +80,49 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+// Check Gradle's resolved graph, including transitive api leaks and variant-specific dependencies.
+val verifyFeatureBoundaries by tasks.registering {
+    group = "verification"
+    val expected = setOf(":window-runtime", ":audio-runtime", ":background-runtime", ":feature-runtime",
+        ":foundation", ":contracts")
+    val cores = expected.filter { it.endsWith("-runtime") }.map { it.replace("-runtime", "-core") }
+    for (variant in listOf("fullDebug", "fullRelease")) {
+        for (usage in listOf("Compile", "Runtime")) {
+            val name = "$variant${usage}Classpath"
+            val components = configurations.named(name).flatMap { it.incoming.resolutionResult.rootComponent }
+            doLast {
+                val found = mutableSetOf<String>()
+                fun visit(node: org.gradle.api.artifacts.result.ResolvedComponentResult) {
+                    val id = node.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier ?: return
+                    if (!found.add(id.projectPath)) return
+                    val dependencies = node.dependencies
+                        .filterIsInstance<org.gradle.api.artifacts.result.ResolvedDependencyResult>()
+                        .map { it.selected }
+                    val direct = dependencies.mapNotNull {
+                        (it.id as? org.gradle.api.artifacts.component.ProjectComponentIdentifier)?.projectPath
+                    }.toSet()
+                    val allowed = when (val path = id.projectPath) {
+                        ":app" -> expected.filter { it.endsWith("-runtime") }.toSet()
+                        ":foundation" -> emptySet()
+                        ":contracts" -> setOf(":foundation")
+                        in cores -> setOf(":contracts")
+                        else -> {
+                            check(path in expected && path.endsWith("-runtime")) { "$name: unexpected $path" }
+                            if (usage == "Compile") setOf(":contracts")
+                            else setOf(":contracts", path.replace("-runtime", "-core"))
+                        }
+                    }
+                    check(direct == allowed) { "$name: ${id.projectPath} expected $allowed, got $direct" }
+                    dependencies.forEach { visit(it) }
+                }
+                visit(components.get())
+                found.remove(":app")
+                val required = if (usage == "Compile") expected else expected + cores
+                check(found == required) { "$name: expected $required, got $found" }
+                logger.lifecycle("$name: ${found.sorted()}")
+            }
+        }
+    }
+}
+tasks.named("check") { dependsOn(verifyFeatureBoundaries) }

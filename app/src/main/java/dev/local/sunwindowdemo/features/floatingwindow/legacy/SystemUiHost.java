@@ -15,21 +15,21 @@ import android.view.*;
 
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
+import dev.local.sunwindowdemo.foundation.CoalescedRead;
 import java.util.ArrayList;
 import java.util.List;
 
-public final class SystemUiHost extends ContextWrapper implements ComponentCallbacks {
-    static final int OVERLAY_TYPE=2017;
-    // Called only inside hooked SystemUI (INTERNAL_SYSTEM_WINDOW), with exact API37 preflight.
-    @android.annotation.SuppressLint("BlockedPrivateApi")
-    static void trust(WindowManager.LayoutParams p){
-        try{WindowManager.LayoutParams.class.getDeclaredMethod("setTrustedOverlay").invoke(p);}
-        catch(Exception e){throw new IllegalStateException("trusted overlay preflight",e);}
-    }
+public final class SystemUiHost extends ContextWrapper implements ComponentCallbacks, dev.local.sunwindowdemo.contracts.RotationPresentation {
+    static final int OVERLAY_TYPE=SystemUiOverlay.TYPE;
+    static void trust(WindowManager.LayoutParams p){SystemUiOverlay.trust(p);}
     static volatile SystemUiHost live;
-    private boolean settingsReady;
+    private volatile boolean settingsReady;
     boolean ready(){return settingsReady&&!cleaned;}
     private final java.util.concurrent.ExecutorService settingsWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private WindowSettings settings;
+    private final CoalescedRead settingsReads=new CoalescedRead(this::readSettings);
+    private final CoalescedRead catalogReads=new CoalescedRead(this::readApps);
+    private final Runnable retrySettings=this::loadSettings;
     private SystemUiHost(Context c){super(c);}
     // The target framework defines TYPE_STATUS_BAR_SUB_PANEL (2017); the public SDK IntDef omits it.
     @android.annotation.SuppressLint("WrongConstant")
@@ -43,7 +43,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         live=host;
         try{host.initialize();}catch(Throwable failure){
             try{host.cleanup();}catch(Throwable cleanupFailure){failure.addSuppressed(cleanupFailure);}
-            finally{if(live==host)live=null;connected=false;}
+            finally{if(live==host)live=null;if(live==null)connected=false;}
             android.util.Log.e("NativeComplements","HOST_START_FAILED",failure);
         }
     }
@@ -53,25 +53,41 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         }}catch(Exception ignored){}
     }};
     private final BroadcastReceiver queryReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
+        if(cleaned)return;
         try{int uid=getSentFromUid();if(dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(SystemUiHost.this,uid)||uid==getApplicationInfo().uid)publish(true);}catch(Exception ignored){}
     }};
     private int settingsFailures;
-    private void loadSettings(){settingsWorker.execute(()->{
+    private void loadSettings(){
+        main.removeCallbacks(retrySettings);
+        settingsReads.request();
+    }
+    private void useSettings(SharedPreferences disk){
+        settings=new WindowSettings(disk);
+        Config.hostPreferences=settings;
+        config=new Config(this);
+    }
+    private boolean ownsSettings(){return !cleaned&&Config.hostPreferences==settings&&(live==null||live==this);}
+    private void readSettings(CoalescedRead.Ticket read){settingsWorker.execute(()->{
         try{android.os.Bundle b=getContentResolver().call(android.net.Uri.parse("content://"+ConfigProvider.AUTHORITY),"read",null,null);
             if(b==null)throw new IllegalStateException("empty settings");
-            ConfigProvider.copy(b,config.prefs);
-            if(settingsFailures>0)android.util.Log.i("NativeComplements","SETTINGS_READ_RECOVERED");
-            settingsFailures=0;
-            main.post(()->{settingsReady=true;reloadSettings();});
-        }catch(Exception e){
+            var snapshot=settings.save(b,()->read.current()&&ownsSettings());
+            main.post(()->{
+                if(!read.finish()||snapshot==null||!ownsSettings())return;
+                settings.publish(snapshot);
+                if(settingsFailures>0)android.util.Log.i("NativeComplements","SETTINGS_READ_RECOVERED");
+                settingsFailures=0;
+                settingsReady=true;reloadSettings();
+            });
+        }catch(Exception | LinkageError e){
             // The module process may be stopped (force-stop/stay-stopped, task cleaners). The host keeps the
             // last complete snapshot already copied into its own preferences, including the enabled switch.
-            boolean cached;
-            try{cached=!config.prefs.getAll().isEmpty();}catch(RuntimeException locked){cached=false;}
-            if(settingsFailures++==0)android.util.Log.w("NativeComplements","SETTINGS_READ_FAILED cached="+cached,e);
-            boolean usable=cached;long delay=Math.min(60_000L,3000L<<Math.min(settingsFailures-1,5));
-            main.post(()->{if(!cleaned&&!settingsReady&&usable){settingsReady=true;reloadSettings();}});
-            main.postDelayed(()->{if(!cleaned)loadSettings();},delay);
+            var cached=settingsReady?null:settings.cached();
+            main.post(()->{
+                if(!read.finish()||!ownsSettings())return;
+                if(settingsFailures++==0)android.util.Log.w("NativeComplements","SETTINGS_READ_FAILED cached="+(settingsReady||cached!=null)+" "+e.getClass().getSimpleName());
+                main.postDelayed(retrySettings,Math.min(60_000L,3000L<<Math.min(settingsFailures-1,5)));
+                if(!settingsReady&&cached!=null){settings.publish(cached);settingsReady=true;reloadSettings();}
+            });
         }
     });}
     /* STATUS carries foreground/IME/overlay state used by menu rules, barrage and suggestions,
@@ -92,7 +108,6 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         }
         refresh();Wire.send(this,"STATUS");
     }
-    private final Runnable reload=this::reloadSettings;
     private final android.os.Binder lease=new android.os.Binder();
     private int[] published,publishedHandles;
     private boolean screenshotVisible,systemFocus,immersive;
@@ -104,7 +119,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private void syncControlsOcclusion(){
         if(controls!=null&&miniControls!=null)miniControls.normalOcclusion(controls.contentOcclusion());
     }
-    void controlsChanged(){main.post(()->{syncControlsOcclusion();publish(false);});}
+    void controlsChanged(){if(!cleaned)main.post(()->{if(!cleaned){syncControlsOcclusion();publish(false);}});}
     private int publishedWidth,publishedHeight;
     private final CornerGesture cornerGesture=new CornerGesture();
     private volatile CornerGesture.Area cornerArea;
@@ -157,12 +172,13 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private final android.os.Binder dropChannel=new android.os.Binder(){
         @Override protected boolean onTransact(int code,android.os.Parcel data,android.os.Parcel reply,int flags) throws android.os.RemoteException {
             if(code<android.os.IBinder.FIRST_CALL_TRANSACTION||code>android.os.IBinder.FIRST_CALL_TRANSACTION+3)return super.onTransact(code,data,reply,flags);
+            if(cleaned)return false;
             try{if(android.os.Binder.getCallingUid()!=getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid)return false;}
             catch(Exception e){return false;}
             data.enforceInterface(BackBridge.CHANNEL);
             if(code==android.os.IBinder.FIRST_CALL_TRANSACTION+3){
                 boolean shown=data.readBoolean();data.enforceNoDataAvail();
-                main.post(()->{screenshotVisible=shown;updateOverlayPriority();if(shown){hideFan();removeHot();}else refresh();});return true;
+                main.post(()->{if(cleaned)return;screenshotVisible=shown;updateOverlayPriority();if(shown){hideFan();removeHot();}else refresh();});return true;
             }
             return false; // Retired gesture Binder operations never open or admit a task.
         }
@@ -173,7 +189,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private final android.os.Binder swipeChannel=new android.os.Binder(){
         @Override protected boolean onTransact(int code,android.os.Parcel data,android.os.Parcel reply,int flags) throws android.os.RemoteException {
             if(code!=android.os.IBinder.FIRST_CALL_TRANSACTION&&code!=DefaultWindowNavigation.QUERY)return super.onTransact(code,data,reply,flags);
-            if(reply==null||!dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(SystemUiHost.this,android.os.Binder.getCallingUid()))return false;
+            if(cleaned||reply==null||!dev.local.sunwindowdemo.core.LauncherTargets.isLauncherUid(SystemUiHost.this,android.os.Binder.getCallingUid()))return false;
             data.enforceInterface(SwipeMini.CHANNEL);
             if(code==DefaultWindowNavigation.QUERY){
                 data.enforceNoDataAvail();
@@ -212,6 +228,8 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         }catch(Exception error){return false;}
     }
     private final Handler main=new Handler(Looper.getMainLooper());
+    private final dev.local.sunwindowdemo.window.runtime.WindowCommands.Scope notifications=
+        new dev.local.sunwindowdemo.window.runtime.WindowCommands.Scope();
     private Config config;
     private WindowManager wm;
     private View left,right;
@@ -252,11 +270,11 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     void suggestionNotificationRemoved(android.service.notification.StatusBarNotification notification){main.post(()->{if(contacts!=null)contacts.removed(notification);if(extras!=null)extras.notificationRemoved(notification);});}
     boolean suppressBarrageHeadsUp(android.service.notification.StatusBarNotification notification){return extras!=null&&extras.suppressBarrageHeadsUp(notification);}
-    boolean rotationSuggestion(Runnable click,Runnable restore){return extras!=null&&extras.rotationSuggestion(click,restore);}
-    void publishRotationSettings(){if(extras!=null)extras.publishRotationSettings();}
+    @Override public boolean rotationSuggestion(Runnable click,Runnable restore){return extras!=null&&extras.rotationSuggestion(click,restore);}
+    @Override public void publishRotationSettings(){if(extras!=null)extras.publishRotationSettings();}
     boolean blocksEdgeTouch(float x,float y){return extras!=null&&extras.blocksEdgeTouch(x,y);}
-    int gameHandleInput(MotionEvent event,Runnable claim){
-        return extras==null?GameHandleSwipe.PASS:extras.gameHandleInput(event,claim);
+    HostExtras.Input gameHandleInput(MotionEvent event,Runnable claim){
+        return extras==null?HostExtras.Input.PASS:extras.gameHandleInput(event,claim);
     }
     private volatile boolean backendReady;
     private volatile String backendState="";
@@ -281,7 +299,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     boolean suggestionWindowReady(){return ready()&&config!=null&&config.enabled()&&backendReady;}
     private final BroadcastReceiver backendReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
-        if(getSentFromUid()!=1000||i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
+        if(cleaned||getSentFromUid()!=1000||i.getIntExtra("protocol",0)!=Wire.PROTOCOL)return;
         Wire.acceptBackend(i);receiveFrame(i);
     }};
     private void receiveFrame(Intent i){
@@ -333,30 +351,31 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private String foreground="";
     /** The unmanaged fullscreen app beneath any focused floating window; empty unless one is visible. */
     private String fullscreenApp="";
-    private boolean keyboard,cleaned;
+    private boolean keyboard;
+    private volatile boolean cleaned;
     private long lastOpen;
     static volatile String lastTouch="尚未收到角落触摸";
     private int touchLogs;
     private void touchLog(String message){lastTouch=message;if(touchLogs++<50)android.util.Log.i("CornerLauncher",message);}
-    private final SharedPreferences.OnSharedPreferenceChangeListener prefListener=(p,k)->{main.removeCallbacks(reload);main.post(reload);};
     private final BroadcastReceiver screenReceiver=new BroadcastReceiver(){
         public void onReceive(Context c,Intent i){
+            if(cleaned)return;
             if(Intent.ACTION_SCREEN_ON.equals(i.getAction())){resumePoll();return;}
             navigationBlockUntil=0;cancelOpenWait();hideFan();hidePanel();removeHot();if(controls!=null)hideControls();refresh();Wire.send(SystemUiHost.this,"STATUS");
             if(Intent.ACTION_SCREEN_OFF.equals(i.getAction())){main.removeCallbacks(poll);polling=false;}else resumePoll();
         }
     };
     private final BroadcastReceiver packageReceiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){
+        if(cleaned)return;
         if(contacts!=null&&Intent.ACTION_PACKAGE_REMOVED.equals(i.getAction())&&!i.getBooleanExtra(Intent.EXTRA_REPLACING,false)&&i.getData()!=null)
             contacts.packageRemoved(i.getData().getSchemeSpecificPart());
         dev.local.sunwindowdemo.core.LauncherTargets.invalidate();loadApps();
     }};
-    private int catalogGeneration;
     private final Runnable iconsReloaded=()->main.post(()->{if(!cleaned)loadApps();});
     private void initialize() {
         cleaned=false;connected=true;live=this;
-        Config.hostPreferences=getSharedPreferences(Config.HOST_PREFERENCES,Context.MODE_PRIVATE);
-        config=new Config(this);wm=getSystemService(WindowManager.class);
+        useSettings(getSharedPreferences(Config.HOST_PREFERENCES,Context.MODE_PRIVATE));
+        wm=getSystemService(WindowManager.class);
         controls=new WindowControls(this);miniControls=new WindowControls(this);try{contacts=new ContactSwitchBar(this);}catch(RuntimeException unavailable){android.util.Log.i("NativeComplements","CONTACT_SWITCH_UNAVAILABLE "+unavailable.getClass().getSimpleName());}
         extras=ProductFeatures.hostExtras(this);
         extras.startCompanions();
@@ -368,7 +387,6 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         Wire.listen(this::receiveFrame);
         registerReceiver(backendReceiver,new IntentFilter(Wire.RESULT),Wire.PERMISSION,main,Context.RECEIVER_EXPORTED);
         Wire.send(this,"STATUS");
-        config.prefs.registerOnSharedPreferenceChangeListener(prefListener);
         IntentFilter screen=new IntentFilter(Intent.ACTION_SCREEN_OFF);screen.addAction(Intent.ACTION_USER_PRESENT);screen.addAction(Intent.ACTION_SCREEN_ON);
         registerReceiver(screenReceiver,screen,Context.RECEIVER_NOT_EXPORTED);
         IntentFilter pkgs=new IntentFilter(Intent.ACTION_PACKAGE_ADDED);pkgs.addAction(Intent.ACTION_PACKAGE_REMOVED);pkgs.addAction(Intent.ACTION_PACKAGE_CHANGED);pkgs.addDataScheme("package");
@@ -377,16 +395,26 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         registerReceiver(queryReceiver,new IntentFilter(LauncherGuard.QUERY),null,main,Context.RECEIVER_EXPORTED);
         getApplicationContext().registerComponentCallbacks(this);
         dev.local.sunwindowdemo.features.iconlayers.IconAssets.onReload(iconsReloaded);
-        dev.local.sunwindowdemo.features.iconlayers.IconAssets.connect(getApplicationContext());
+        try{dev.local.sunwindowdemo.features.iconlayers.IconAssets.connect(getApplicationContext());}
+        catch(RuntimeException | LinkageError unavailable){android.util.Log.w("NativeComplements","ICON_ASSETS_UNAVAILABLE");}
         loadApps();loadSettings();resumePoll();
     }
-    private void loadApps() {
-        int generation=++catalogGeneration;
+    private void loadApps(){catalogReads.request();}
+    private void readApps(CoalescedRead.Ticket read) {
         new Thread(()->{
-            List<AppCatalog.App> apps=AppCatalog.load(this);
-            PaymentShortcuts.loadIcons(this);
+            List<AppCatalog.App> apps;
+            java.util.Map<String,android.graphics.drawable.Drawable.ConstantState> icons;
+            try{
+                apps=AppCatalog.load(this,read::current);
+                icons=read.current()?PaymentShortcuts.loadIcons(this):java.util.Map.of();
+            }catch(RuntimeException | LinkageError unavailable){
+                main.post(()->{if(read.finish())android.util.Log.w("NativeComplements","CATALOG_READ_FAILED");});
+                return;
+            }
             main.post(()->{
-                if(!connected||cleaned||generation!=catalogGeneration)return;all=apps;
+                if(!read.finish()||!connected)return;
+                PaymentShortcuts.publishIcons(icons);
+                all=apps;
                 if(menuContent!=null){
                     AppList.updateApps(menuContent,apps);
                     if(quick!=null)AppList.refreshQuick(menuContent,quick.entries());
@@ -409,7 +437,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         if(miniControls!=null)miniControls.systemOverlay(screenshotVisible||systemFocus);
     }
     private void updateCompanionEnvironment(){
-        if(extras==null)return;
+        if(cleaned||extras==null)return;
         if(!dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.standalone()){
             boolean awake=getSystemService(android.os.PowerManager.class).isInteractive();
             KeyguardManager keyguard=getSystemService(KeyguardManager.class);
@@ -478,7 +506,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         }catch(Exception unavailable){System.clearProperty(COMPANION_ENVIRONMENT);}
     }
     private boolean allowed() {
-        if(config==null||!settingsReady||!WindowHostPolicy.cornerConfigured(config.enabled(),backendReady,cleaned,screenshotVisible,systemFocus)
+        if(cleaned||config==null||!settingsReady||!WindowHostPolicy.cornerConfigured(config.enabled(),backendReady,cleaned,screenshotVisible,systemFocus)
             ||!getSystemService(android.os.PowerManager.class).isInteractive())return false;
         KeyguardManager kg=getSystemService(KeyguardManager.class);
         return !Rules.blocked(kg==null||kg.isKeyguardLocked(),
@@ -534,6 +562,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     private void remove(View v){try{if(wm!=null)wm.removeViewImmediate(v);}catch(RuntimeException ignored){}}
     private void removeHot(){cornerArea=null;cornerGesture.abandon();if(left!=null){remove(left);left=null;}if(right!=null){remove(right);right=null;}publish(false);}
     void publish(boolean force){
+        if(cleaned&&!force)return;
         int[] rects=new int[8];int count=0;
         boolean enabled=!dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.standalone()&&allowed()&&panel==null&&openWait==null;
         boolean dropEnabled=false;
@@ -545,14 +574,14 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         cornerArea=enabled&&count==8&&BackBridge.cornerReady
             ?new CornerGesture.Area(cornerBounds.width(),cornerBounds.height(),dp(config.heat()),dp(config.distance()),ViewConfiguration.getLongPressTimeout()):null;
 
-        int[] handles=controls==null?new int[0]:controls.protectedRects();
-        int[] miniHandles=miniControls==null?new int[0]:miniControls.protectedRects();
-        int[] contactRects=contacts==null?new int[0]:contacts.protectedRects();
+        int[] handles=cleaned||controls==null?new int[0]:controls.protectedRects();
+        int[] miniHandles=cleaned||miniControls==null?new int[0]:miniControls.protectedRects();
+        int[] contactRects=cleaned||contacts==null?new int[0]:contacts.protectedRects();
         int previous=miniHandles.length;miniHandles=java.util.Arrays.copyOf(miniHandles,previous+contactRects.length);System.arraycopy(contactRects,0,miniHandles,previous,contactRects.length);
         int primaryLength=handles.length;handles=java.util.Arrays.copyOf(handles,primaryLength+miniHandles.length);
         System.arraycopy(miniHandles,0,handles,primaryLength,miniHandles.length);
         rects=java.util.Arrays.copyOf(rects,count);
-        if(extras!=null){
+        if(!cleaned&&extras!=null){
             int[] protectedAreas=java.util.Arrays.copyOf(rects,count+handles.length);
             System.arraycopy(handles,0,protectedAreas,count,handles.length);
             if(!delegatedToStandalone)extras.protectedRects(protectedAreas);
@@ -560,18 +589,18 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             if(delegatedToStandalone)updateCompanionEnvironment();
         }
         enabled=(enabled&&count>0)||handles.length>0;
-        android.graphics.Rect bounds=wm==null?new android.graphics.Rect():wm.getCurrentWindowMetrics().getBounds();
-        int hidden=config!=null&&config.hideRecents()?activeTask:-1;
-        boolean swipe=config!=null&&config.enabled()&&config.swipeMini(),swipeHint=config==null||config.swipeMiniHint();
+        android.graphics.Rect bounds=cornerBounds;
+        int hidden=!cleaned&&config!=null&&config.hideRecents()?activeTask:-1;
+        boolean swipe=!cleaned&&config!=null&&config.enabled()&&config.swipeMini(),swipeHint=cleaned||config==null||config.swipeMiniHint();
         boolean blockUp=android.os.SystemClock.elapsedRealtime()<navigationBlockUntil;
         if(!force&&publishedBlockUp==blockUp&&publishedSwipe==swipe&&publishedSwipeHint==swipeHint&&publishedImmersive==immersive&&publishedHidden==hidden&&publishedDrop==dropEnabled&&publishedEnabled==enabled&&publishedWidth==bounds.width()&&publishedHeight==bounds.height()&&java.util.Arrays.equals(published,rects)&&java.util.Arrays.equals(publishedHandles,handles))return;
         publishedBlockUp=blockUp;publishedDrop=dropEnabled;publishedHidden=hidden;publishedImmersive=immersive;publishedSwipe=swipe;publishedSwipeHint=swipeHint;
-        publishedEnabled=enabled;publishedWidth=bounds.width();publishedHeight=bounds.height();published=rects.clone();publishedHandles=handles.clone();
+        publishedEnabled=enabled;publishedWidth=bounds.width();publishedHeight=bounds.height();published=rects;publishedHandles=handles;
         Intent state=new Intent(LauncherGuard.STATE).putExtra("enabled",enabled)
             .putExtra("width",bounds.width()).putExtra("height",bounds.height()).putExtra("rects",rects).putExtra("swipeMini",swipe).putExtra("swipeMiniHint",swipeHint);
         state.putExtra("handleRects",handles).putExtra("immersive",immersive).putExtra("hiddenTask",hidden).putExtra("dropEnabled",dropEnabled)
             .putExtra("blockUpNavigation",blockUp).putExtra("density",getResources().getDisplayMetrics().density);
-        android.os.Bundle extras=new android.os.Bundle();extras.putBinder("lease",lease);extras.putBinder("dropChannel",dropChannel);extras.putBinder("swipeChannel",swipeChannel);state.putExtras(extras);state.putExtras(extras);
+        android.os.Bundle extras=new android.os.Bundle();extras.putBinder("lease",lease);extras.putBinder("dropChannel",dropChannel);extras.putBinder("swipeChannel",swipeChannel);state.putExtras(extras);
         android.os.Bundle options=android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
         for(String launcher:dev.local.sunwindowdemo.core.LauncherTargets.targets(this))
             sendBroadcast(new Intent(state).setPackage(launcher),null,options);
@@ -586,18 +615,26 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         return selected;
     }
     private void saveTargets(List<ShortcutTarget> targets,java.util.function.Consumer<Boolean> done){
+        if(cleaned)return;
         ArrayList<String> keys=new ArrayList<>(),labels=new ArrayList<>();for(ShortcutTarget target:targets){keys.add(target.key());labels.add(target.label.length()>200?target.label.substring(0,200):target.label);}
         View savingPanel=panel;
         settingsWorker.execute(()->{
+            if(!ownsSettings())return;
             try{Config.validateTargets(keys,labels);
                 android.os.Bundle extras=new android.os.Bundle();extras.putStringArrayList("targets",keys);extras.putStringArrayList("labels",labels);
                 android.os.Bundle result=getContentResolver().call(android.net.Uri.parse("content://"+ConfigProvider.AUTHORITY),"targets",null,extras);
                 if(result==null||!result.getBoolean("saved"))throw new IllegalStateException("settings save");
+                if(!ownsSettings())return;
                 android.os.Bundle snapshot=getContentResolver().call(android.net.Uri.parse("content://"+ConfigProvider.AUTHORITY),"read",null,null);
                 if(snapshot==null)throw new IllegalStateException("settings read after save");
-                ConfigProvider.copy(snapshot,config.prefs);
-                main.post(()->{if(!cleaned&&panel==savingPanel)done.accept(true);});
-            }catch(Exception e){main.post(()->{if(!cleaned&&panel==savingPanel){done.accept(false);}});}
+                var updated=settings.save(snapshot,this::ownsSettings);
+                if(updated!=null)main.post(()->{
+                    if(!ownsSettings())return;
+                    settings.publish(updated);
+                    if(panel==savingPanel)done.accept(true);
+                    reloadSettings();
+                });
+            }catch(Exception | LinkageError e){main.post(()->{if(ownsSettings()&&panel==savingPanel)done.accept(false);});}
         });
     }
     private void showPanel() {
@@ -627,10 +664,20 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
         });
         outside.setAlpha(0);
         try{wm.addView(outside,p);outside.animate().alpha(1).setDuration(150).start();updateOverlayPriority();publish(false);}
-        catch(RuntimeException failure){panel=null;menuContent=null;Toast.makeText(this,"应用面板打开失败",Toast.LENGTH_SHORT).show();}
+        catch(RuntimeException failure){remove(outside);panel=null;menuContent=null;Toast.makeText(this,"应用面板打开失败",Toast.LENGTH_SHORT).show();}
     }
     private void backPanel(){if(menuContent==null||!AppList.back(menuContent))hidePanel();}
-    private void hidePanel(){if(panel!=null){InputMethodManager imm=getSystemService(InputMethodManager.class);if(imm!=null)imm.hideSoftInputFromWindow(panel.getWindowToken(),0);remove(panel);panel=null;menuContent=null;updateOverlayPriority();publish(false);}}
+    private void hidePanel(){
+        View previous=panel;
+        if(previous==null)return;
+        panel=null;menuContent=null;
+        try{
+            InputMethodManager imm=getSystemService(InputMethodManager.class);
+            if(imm!=null)imm.hideSoftInputFromWindow(previous.getWindowToken(),0);
+        }catch(RuntimeException ignored){}
+        finally{remove(previous);}
+        if(!cleaned){updateOverlayPriority();publish(false);}
+    }
     void quickAction(String id){if(quick!=null)quick.action(id);}
     private IntentFilter settingsFilter(){IntentFilter filter=new IntentFilter(ConfigProvider.CHANGED);return filter;}
     private void updateOpenWait(Intent frame){
@@ -674,7 +721,7 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
     }
     private void removeOpenWait(){
         if(openWait!=null){remove(openWait);openWait=null;}
-        openWaitIcon=null;updateOverlayPriority();
+        openWaitIcon=null;if(!cleaned)updateOverlayPriority();
     }
     private void hideOpenWait(){openWaitState.hide();removeOpenWait();}
     private void cancelOpenWait(){
@@ -701,32 +748,45 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             return null;
         }catch(RuntimeException unavailable){return null;}
     }
-    void openNotification(android.service.notification.StatusBarNotification notice,android.app.PendingIntent pending,Intent fill){
-        if(Looper.myLooper()!=main.getLooper()){main.post(()->openNotification(notice,pending,fill));return;}
-        cancelOpenWait();hideFan();hidePanel();
-        ResultReceiver reply=new ResultReceiver(main){
-            private boolean completed;
-            // Runs in SystemUI, whose actual permission is checked below. The
-            // module APK's manifest does not describe this host UID's grants.
-            @android.annotation.SuppressLint("MissingPermission")
-            protected void onReceiveResult(int result,Bundle data){
-            if(completed)return;completed=true;
-            if(result==1||data!=null&&data.getBoolean("superseded"))return;
-            try{
-                if(data!=null&&data.getBoolean("dispatched")){
-                    int task=data.getInt("taskId",-1);
-                    if(task>=0&&checkSelfPermission(android.Manifest.permission.REORDER_TASKS)==android.content.pm.PackageManager.PERMISSION_GRANTED){
-                        getSystemService(android.app.ActivityManager.class).moveTaskToFront(task,0);return;
-                    }
-                    throw new IllegalStateException("notification target unavailable after dispatch");
-                }
+    /** False means this request was never handed to the module and the native call may proceed. */
+    boolean openNotification(android.service.notification.StatusBarNotification notice,android.app.PendingIntent pending,Intent fill){
+        if(cleaned||live!=this)return false;
+        if(Looper.myLooper()!=main.getLooper()){
+            return main.post(()->{
+                if(!openNotification(notice,pending,fill))notificationFallback(
+                    dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED,pending,fill);
+            });
+        }
+        try{
+            if(!notificationWindowReady())return false;
+            cancelOpenWait();hideFan();hidePanel();
+        }catch(RuntimeException | LinkageError unavailable){return false;}
+        try{
+            notifications.open(SystemUiLaunchers.notification(this,main,pending,fill),notice.getPackageName(),
+                result->notificationFallback(result.status(),pending,fill));
+        }catch(RuntimeException | LinkageError uncertain){
+            // This boundary may already have submitted OPEN. Only a verified rejection may resend.
+            android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_HANDOFF_FAILED "+uncertain.getClass().getSimpleName());
+        }
+        return true;
+    }
+    private void notificationFallback(dev.local.sunwindowdemo.contracts.WindowLauncher.Status status,
+                                      android.app.PendingIntent pending,Intent fill){
+        if(status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED
+            &&status!=dev.local.sunwindowdemo.contracts.WindowLauncher.Status.FAILED_AFTER_DISPATCH)return;
+        try{
+            if(cleaned||live!=this||!getSystemService(android.os.PowerManager.class).isInteractive()
+                ||getSystemService(KeyguardManager.class).isKeyguardLocked())return;
+            if(status==dev.local.sunwindowdemo.contracts.WindowLauncher.Status.REJECTED){
                 android.app.ActivityOptions options=android.app.ActivityOptions.makeBasic();
                 options.setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS);
-                pending.send(SystemUiHost.this,0,fill,null,null,null,options.toBundle());
-            }catch(Exception error){android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_FAILED "+error.getClass().getSimpleName());Toast.makeText(SystemUiHost.this,"通知页面打开失败，请从应用内查看",Toast.LENGTH_LONG).show();}
-        }};
-        try{Wire.openNotification(this,notice.getPackageName(),pending,fill,reply);}
-        catch(RuntimeException error){reply.send(0,null);}
+                pending.send(this,0,fill,null,null,null,options.toBundle());
+                return;
+            }
+        }catch(Exception error){
+            android.util.Log.w("NativeComplements","NOTIFICATION_WINDOW_FAILED "+error.getClass().getSimpleName());
+        }
+        Toast.makeText(this,"通知页面打开失败，请从应用内查看",Toast.LENGTH_LONG).show();
     }
     private void floatCurrent(int attempt,boolean quiet){
         if(!ready()||!WindowHostPolicy.slotConfigured(config.enabled(),backendReady,dropAvailable())||getSystemService(KeyguardManager.class).isKeyguardLocked()){
@@ -760,7 +820,31 @@ public final class SystemUiHost extends ContextWrapper implements ComponentCallb
             Wire.openApp(this,target.pkg,wakeStep);
         },180);
     }
-    @Override public void onConfigurationChanged(Configuration c){cancelOpenWait();hideFan();hidePanel();removeHot();refresh();Wire.send(this,"STATUS");}
+    @Override public void onConfigurationChanged(Configuration c){if(cleaned)return;cancelOpenWait();hideFan();hidePanel();removeHot();refresh();Wire.send(this,"STATUS");}
     @Override public void onLowMemory(){}
-    private void cleanup(){if(cleaned)return;dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded);cancelOpenWait();if(extras!=null)extras.closeBarrage();if(quick!=null){quick.close();quick=null;}if(extras!=null)extras.close();settingsWorker.shutdownNow();try{getApplicationContext().unregisterComponentCallbacks(this);}catch(RuntimeException ignored){}for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})try{unregisterReceiver(receiver);}catch(RuntimeException ignored){}if(contacts!=null)contacts.close();if(controls!=null){controls.close();}if(miniControls!=null)miniControls.close();Wire.listen(null);navigationBlockUntil=0;cleaned=true;connected=false;if(live==this)live=null;main.removeCallbacksAndMessages(null);hideFan();hidePanel();removeHot();publish(true);if(config!=null)config.prefs.unregisterOnSharedPreferenceChangeListener(prefListener);}
+    private static void release(Runnable action){
+        try{action.run();}catch(RuntimeException | LinkageError ignored){}
+    }
+    private void cleanup(){
+        if(cleaned)return;
+        cleaned=true;settingsReady=false;navigationBlockUntil=0;immersive=false;
+        settingsReads.close();catalogReads.close();
+        boolean owner=live==this;
+        if(owner){live=null;connected=false;Wire.listen(null);}
+        release(notifications::close);
+        release(()->dev.local.sunwindowdemo.features.iconlayers.IconAssets.removeOnReload(iconsReloaded));
+        release(this::cancelOpenWait);
+        if(quick!=null){release(quick::close);quick=null;}
+        if(extras!=null)release(extras::close);
+        release(settingsWorker::shutdownNow);
+        release(()->getApplicationContext().unregisterComponentCallbacks(this));
+        for(BroadcastReceiver receiver:new BroadcastReceiver[]{settingsReceiver,queryReceiver,backendReceiver,companionReceiver,screenReceiver,packageReceiver})
+            release(()->unregisterReceiver(receiver));
+        if(contacts!=null)release(contacts::close);
+        if(controls!=null)release(controls::close);
+        if(miniControls!=null)release(miniControls::close);
+        release(this::hideFan);release(this::hidePanel);release(this::removeHot);
+        main.removeCallbacksAndMessages(null);
+        if(owner&&live==null){shareCompanionEnvironment(new int[0]);release(()->publish(true));}
+    }
 }

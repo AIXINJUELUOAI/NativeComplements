@@ -95,6 +95,9 @@ public final class MinusOneActivity extends Activity {
     private AppWidgetHost host;
     private SharedPreferences preferences;
     private int pending = NO_WIDGET;
+    private int pendingResult;
+    private ComponentName pendingProvider;
+    private UserHandle pendingProfile;
     private boolean pickerSessionStarted, dimWallpaper;
     private WidgetGrid workspaceGrid, grid;
     private String loadedSlots = "";
@@ -143,6 +146,9 @@ public final class MinusOneActivity extends Activity {
         widgets.addAll(readWidgets());
         if (saved != null) {
             pending = saved.getInt("pending", NO_WIDGET);
+            pendingResult = saved.getInt("pending_result");
+            pendingProvider = saved.getParcelable("pending_provider", ComponentName.class);
+            pendingProfile = saved.getParcelable("pending_profile", UserHandle.class);
             pickerSessionStarted = saved.getBoolean("picker_session_started");
         }
         if (isPickerSession()) {
@@ -223,6 +229,9 @@ public final class MinusOneActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("pending", pending);
+        state.putInt("pending_result", pendingResult);
+        state.putParcelable("pending_provider", pendingProvider);
+        state.putParcelable("pending_profile", pendingProfile);
         state.putBoolean("picker_session_started", pickerSessionStarted);
     }
 
@@ -831,33 +840,41 @@ public final class MinusOneActivity extends Activity {
 
     private void bindSelection(Intent result) {
         var provider = result.getParcelableExtra(WidgetPickerHandoff.COMPONENT, ComponentName.class);
-        if (provider == null || pending != NO_WIDGET) return;
+        if (pending != NO_WIDGET) return;
         var profile = result.getParcelableExtra(WidgetPickerHandoff.USER, UserHandle.class);
-        for (var info : widgetManager.getInstalledProvidersForPackage(provider.getPackageName(), profile)) {
-            if (provider.equals(info.provider)) {
-                bindWidget(info);
-                return;
+        if (profile == null) profile = android.os.Process.myUserHandle();
+        try {
+            if (provider != null) {
+                for (var info : widgetManager.getInstalledProvidersForPackage(provider.getPackageName(), profile)) {
+                    if (provider.equals(info.provider) && profile.equals(info.getProfile())) {
+                        bindWidget(info);
+                        return;
+                    }
+                }
             }
-        }
+        } catch (RuntimeException unavailable) { /* Keep the native permission boundary. */ }
         Toast.makeText(this, "未找到所选微件", Toast.LENGTH_SHORT).show();
         closePickerSession();
     }
 
     private void bindWidget(AppWidgetProviderInfo info) {
-        pending = host.allocateAppWidgetId();
-        var size = defaultSize(info);
-        var options = widgetOptions(grid.width(size.columns()) - grid.paddingLeft() - grid.paddingRight(),
-                grid.height(size.rows()) - grid.paddingTop() - grid.paddingBottom());
         try {
-            if (widgetManager.bindAppWidgetIdIfAllowed(pending, info.getProfile(), info.provider, options)) {
+            pending = host.allocateAppWidgetId();
+            pendingProvider = info.provider;
+            pendingProfile = info.getProfile();
+            var size = defaultSize(info);
+            var options = widgetOptions(grid.width(size.columns()) - grid.paddingLeft() - grid.paddingRight(),
+                    grid.height(size.rows()) - grid.paddingTop() - grid.paddingBottom());
+            if (widgetManager.bindAppWidgetIdIfAllowed(pending, pendingProfile, pendingProvider, options)) {
                 configureWidget();
                 return;
             }
             var intent = new Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
-                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.getProfile())
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, pendingProvider)
+                    .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, pendingProfile)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, options);
+            pendingResult = BIND;
             startActivityForResult(intent, BIND);
         } catch (RuntimeException failure) {
             abandonWidget();
@@ -885,7 +902,7 @@ public final class MinusOneActivity extends Activity {
     }
 
     private void configureWidget() {
-        var info = widgetManager.getAppWidgetInfo(pending);
+        var info = boundSelection();
         if (info == null) {
             abandonWidget();
             closePickerSession();
@@ -897,6 +914,7 @@ public final class MinusOneActivity extends Activity {
             return;
         }
         try {
+            pendingResult = CONFIGURE;
             host.startAppWidgetConfigureActivityForResult(this, pending, 0, CONFIGURE, null);
         } catch (RuntimeException failure) {
             abandonWidget();
@@ -916,8 +934,10 @@ public final class MinusOneActivity extends Activity {
             else closePickerSession();
             return;
         }
-        if ((code != BIND && code != CONFIGURE) || pending == NO_WIDGET) return;
-        if (result != RESULT_OK) {
+        if ((code != BIND && code != CONFIGURE) || pending == NO_WIDGET
+                || pendingResult != 0 && pendingResult != code) return;
+        // The platform can omit the ID on success. An ID supplied by another result cannot replace ours.
+        if (result != RESULT_OK || data != null && data.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pending) != pending) {
             abandonWidget();
             closePickerSession();
         }
@@ -925,17 +945,49 @@ public final class MinusOneActivity extends Activity {
         else commitWidget();
     }
 
+    private AppWidgetProviderInfo boundSelection() {
+        try {
+            var info = widgetManager.getAppWidgetInfo(pending);
+            if (info != null && (pendingProvider == null || pendingProvider.equals(info.provider))
+                    && (pendingProfile == null || pendingProfile.equals(info.getProfile()))) return info;
+        } catch (RuntimeException unavailable) { /* Permission or provider changed during the picker. */ }
+        return null;
+    }
+
     private void abandonWidget() {
-        if (pending != NO_WIDGET) host.deleteAppWidgetId(pending);
+        int id = pending;
+        clearSelection();
+        if (id != NO_WIDGET && !readWidgets().contains(id)) try { host.deleteAppWidgetId(id); }
+        catch (RuntimeException unavailable) {
+            android.util.Log.w("NativeComplements", "Could not release incomplete widget binding", unavailable);
+        }
+    }
+
+    private void clearSelection() {
         pending = NO_WIDGET;
+        pendingResult = 0;
+        pendingProvider = null;
+        pendingProfile = null;
     }
 
     private void commitWidget() {
+        if (boundSelection() == null) {
+            abandonWidget();
+            closePickerSession();
+            return;
+        }
+        // The embedded page and picker activity share preferences. Merge into the layout that
+        // is currently committed, including widget edits made while the external picker was open.
+        widgets.clear();
+        widgets.addAll(readWidgets());
+        loadSlots();
         var size = oldSize(pending);
-        slots.put(pending, WidgetCanvas.firstFit(size.columns(), size.rows(), grid.columns(), slots));
-        widgets.add(pending);
-        pending = NO_WIDGET;
-        saveWidgets();
+        if (!widgets.contains(pending)) {
+            slots.put(pending, WidgetCanvas.firstFit(size.columns(), size.rows(), grid.columns(), slots));
+            widgets.add(pending);
+            saveWidgets();
+        }
+        clearSelection();
         if (isPickerSession()) closePickerSession();
         else render();
     }
@@ -1087,7 +1139,7 @@ public final class MinusOneActivity extends Activity {
         }
 
         void noteState(String event, boolean force) {
-            if (!dev.local.sunwindowdemo.features.diagnostics.DiagnosticsStore.state().getBoolean("recording")) return;
+            if (!dev.local.sunwindowdemo.features.diagnostics.Diagnostics.localRecording()) return;
             var info = getAppWidgetInfo();
             String provider = info == null || info.provider == null ? "none" : info.provider.getPackageName();
             String root = getChildCount() == 0 ? "none" : getChildAt(0).getClass().getSimpleName();

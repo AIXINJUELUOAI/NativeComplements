@@ -85,6 +85,7 @@ class GameModeTest {
             worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             org.robolectric.util.ReflectionHelpers.setField(host, "config", config)
+            (host.games as dev.local.sunwindowdemo.feature.runtime.GameSelections).publish(setOf("example.game"))
             repeat(2) { host.environment("example.game", true, false) }
             assertEquals(1, android.provider.Settings.System.getInt(resolver, key))
             assertFalse(context.getSharedPreferences("game_mode_host", 0).getBoolean("brightness_hold", true))
@@ -100,12 +101,16 @@ class GameModeTest {
         val context = RuntimeEnvironment.getApplication()
         val host = dev.local.sunwindowdemo.GameModeHost(context, {}, {})
         try {
-            org.robolectric.util.ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(host, "worker")
-                .submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
-            org.robolectric.util.ReflectionHelpers.setField(host, "loadRevision", 2)
-            // Revision 1 has posted its result, but a newer reload has already revoked authorization.
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-            assertFalse(org.robolectric.util.ReflectionHelpers.getField<Boolean>(host, "cornerConfigLive"))
+            val worker = org.robolectric.util.ReflectionHelpers.getField<java.util.concurrent.ExecutorService>(host, "worker")
+            worker.submit {}.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            // The original result is posted. Keep the replacement on the worker while main rejects it.
+            val block = java.util.concurrent.CountDownLatch(1)
+            worker.submit { block.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+            try {
+                org.robolectric.util.ReflectionHelpers.callInstanceMethod<Unit>(host, "load")
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertFalse(org.robolectric.util.ReflectionHelpers.getField<Boolean>(host, "cornerConfigLive"))
+            } finally { block.countDown() }
         } finally { host.close() }
     }
 
@@ -124,6 +129,7 @@ class GameModeTest {
                 putBoolean("corner_show_regions", true)
             }
             org.robolectric.util.ReflectionHelpers.setField(host, "config", config)
+            (host.games as dev.local.sunwindowdemo.feature.runtime.GameSelections).publish(setOf("example.game"))
             org.robolectric.util.ReflectionHelpers.setField(host, "cornerConfigLive", true)
             host.environment("example.game", true, false, "example.game")
             val bottom = context.getSystemService(android.view.WindowManager::class.java).currentWindowMetrics.bounds.height() - 1f

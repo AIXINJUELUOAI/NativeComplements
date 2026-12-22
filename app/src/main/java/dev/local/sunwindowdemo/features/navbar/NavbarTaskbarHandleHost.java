@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.KeyguardManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -20,8 +21,6 @@ import android.view.View;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -36,7 +35,7 @@ final class NavbarTaskbarHandleHost {
     private static final PorterDuffColorFilter[] OPACITY_FILTERS = new PorterDuffColorFilter[101];
     private static final PorterDuffColorFilter REPLACED_OPACITY = opacity(0);
     private final NavbarTaskbarHost host;
-    private final XposedModule module;
+    private final Hooks module;
     private final Field insetsComputer, touchMode, touchRegion, stashedController, handleView, handleBounds;
     private final Method phoneGestures;
     private View replacedHandle;
@@ -48,7 +47,7 @@ final class NavbarTaskbarHandleHost {
         boolean queued;
     }
 
-    private NavbarTaskbarHandleHost(XposedModule module, NavbarTaskbarHost host, Class<?> layer, Class<?> owner,
+    private NavbarTaskbarHandleHost(Hooks module, NavbarTaskbarHost host, Class<?> layer, Class<?> owner,
             Class<?> controllers, Class<?> info) throws ReflectiveOperationException {
         this.host = host;
         this.module = module;
@@ -64,9 +63,9 @@ final class NavbarTaskbarHandleHost {
         phoneGestures.setAccessible(true);
     }
 
-    static NavbarTaskbarHandleHost install(XposedModule module, ClassLoader loader, NavbarTaskbarHost host,
+    static NavbarTaskbarHandleHost install(Hooks module, ClassLoader loader, NavbarTaskbarHost host,
             Class<?> layer, Class<?> owner, Class<?> controllers) {
-        var hooks = new ArrayList<XposedInterface.HookHandle>();
+        var hooks = new ArrayList<Hooks.HookHandle>();
         try {
             Class<?> info = Class.forName("android.view.ViewTreeObserver$InternalInsetsInfo", false, loader);
             var handle = new NavbarTaskbarHandleHost(module, host, layer, owner, controllers, info);
@@ -77,7 +76,7 @@ final class NavbarTaskbarHandleHost {
             if (outline.getReturnType() != void.class || touch.getReturnType() != void.class)
                 throw new NoSuchMethodException("Taskbar handle callback return type");
             hooks.add(handle.hookOutline(outline));
-            hooks.add(module.hook(touch).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(touch).intercept(chain -> {
                 Object result = chain.proceed();
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     Object taskbar = host.ownerForInsets(chain.getThisObject(), handle.insetsComputer);
@@ -90,14 +89,14 @@ final class NavbarTaskbarHandleHost {
             NavbarHost.log(module, "IMMERSIVE_TASKBAR_HANDLE_READY", null);
             return handle;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
-            for (var hook : hooks) try { hook.unhook(); } catch (RuntimeException ignored) {}
+            Hooks.rollback(hooks);
             NavbarHost.log(module, "IMMERSIVE_TASKBAR_HANDLE_UNAVAILABLE", failure);
             return null;
         }
     }
 
-    private XposedInterface.HookHandle hookOutline(Method outline) {
-        return module.hook(outline).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+    private Hooks.HookHandle hookOutline(Method outline) {
+        return module.hook(outline).intercept(chain -> {
             Object result = chain.proceed();
             if (Looper.myLooper() == Looper.getMainLooper())
                 applyOutline((View) chain.getArg(0), (Outline) chain.getArg(1));
@@ -121,7 +120,7 @@ final class NavbarTaskbarHandleHost {
         try {
             Method update = handleView.getType().getDeclaredMethod("updateSampledRegion", Rect.class);
             if (update.getReturnType() != void.class) throw new NoSuchMethodException("Taskbar sampling region");
-            module.hook(update).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(update).intercept(chain -> {
                 View view = (View) chain.getThisObject();
                 if (Looper.myLooper() != Looper.getMainLooper() || !host.bottomStyle()
                         || host.handleSize().heightDp() == 0 || view == replacedHandle)

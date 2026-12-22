@@ -1,12 +1,11 @@
 package dev.local.sunwindowdemo.features.minusone;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.appwidget.AppWidgetManager;
 import dev.local.sunwindowdemo.core.ModuleIdentity;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.WeakHashMap;
@@ -18,8 +17,8 @@ public final class MinusOneWidgetRefresh {
 
     private MinusOneWidgetRefresh() {}
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
-        XposedInterface.HookHandle optionsHook = null;
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
+        Hooks.HookHandle optionsHook = null;
         try {
             String name = "com.android.server.appwidget.AppWidgetServiceImpl";
             Class<?> service = Class.forName(name, false, loader);
@@ -73,13 +72,13 @@ public final class MinusOneWidgetRefresh {
                     note.accept("MINUS_ONE_WIDGET_REFRESH_FAILED " + unavailable.getClass().getSimpleName());
                 }
             };
-            optionsHook = module.hook(options).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            optionsHook = module.hook(options).intercept(chain -> {
                 int uid = Binder.getCallingUid();
                 Object result = chain.proceed();
                 if (pkg.equals(chain.getArg(0))) refresh.missing(chain.getThisObject(), uid, (Integer) chain.getArg(1));
                 return result;
             });
-            module.hook(listen).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(listen).intercept(chain -> {
                 int uid = Binder.getCallingUid();
                 Object result = chain.proceed();
                 if (pkg.equals(chain.getArg(1)) && (Integer) chain.getArg(2) == MinusOneActivity.HOST_ID

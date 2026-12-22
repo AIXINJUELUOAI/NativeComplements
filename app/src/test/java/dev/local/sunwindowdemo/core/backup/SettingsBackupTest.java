@@ -5,10 +5,14 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ProviderInfo;
 import android.database.ContentObserver;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Process;
+import android.provider.Settings;
+import dev.local.sunwindowdemo.features.background.BackgroundProvider;
+import dev.local.sunwindowdemo.features.background.BackgroundStore;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -25,6 +29,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -136,6 +141,40 @@ public class SettingsBackupTest {
         assertEquals("RECLAIM", rules.getJSONObject("example.app").getJSONObject("processes").getString("example.app:one"));
         assertThrows(IllegalArgumentException.class, () -> SettingsBackup.parse(value("background_management", "rules",
             JSONObject.quote("{\"example.app\":{\"restrict_boot\":\"true\"}}"))));
+    }
+
+    @Test public void backgroundImportAndRollbackRespectConfirmedThanoxEvenAfterFailedResetWrite() throws Exception {
+        Settings.Global.putInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, 71);
+        var provider = new BackgroundProvider();
+        var info = new ProviderInfo();
+        info.authority = BackgroundStore.URI.getAuthority();
+        provider.attachInfo(context, info);
+        var saved = SettingsBackup.parse(value("background_management", "rules",
+                JSONObject.quote("{\"example.app\":{\"mode\":\"DENY\",\"autostart\":true}}")));
+        SettingsBackup.restore(context, saved);
+        try {
+            ShadowBinder.setCallingUid(Process.SYSTEM_UID);
+            context.failOnce = "background_management";
+            assertFalse(provider.call("report_startup_status", "THANOX", null).getBoolean("saved"));
+            assertTrue(provider.call("report_startup_status", "THANOX", null).getBoolean("saved"));
+            ShadowBinder.setCallingUid(Process.myUid());
+            SettingsBackup.restore(context, saved);
+            var rules = new JSONObject(prefs("background_management").getString("rules", "{}"));
+            assertFalse(rules.getJSONObject("example.app").getBoolean("autostart"));
+            assertEquals("DENY", rules.getJSONObject("example.app").getString("mode"));
+            assertFalse(new String(SettingsBackup.export(context), StandardCharsets.UTF_8).contains("startup_thanox_boot"));
+            context.failOnce = "edge_touch";
+            var combined = SettingsBackup.parse(backup("""
+                    {"background_management":{"rules":"{\\"example.app\\":{\\"autostart\\":true}}"},"edge_touch":{}}
+                    """));
+            assertThrows(IllegalStateException.class, () -> SettingsBackup.restore(context, combined));
+            assertFalse(BackgroundStore.startupSettings(context).allowed().contains("example.app"));
+            ShadowBinder.setCallingUid(Process.SYSTEM_UID);
+            assertTrue(provider.call("report_startup_status", "AVAILABLE", null).getBoolean("saved"));
+            assertFalse(BackgroundStore.startupSettings(context).allowed().contains("example.app"));
+        } finally {
+            ShadowBinder.setCallingUid(Process.myUid());
+        }
     }
 
     @Test public void fingerprintGridSlidersAndOutdoorSettingsRoundTrip()throws Exception{

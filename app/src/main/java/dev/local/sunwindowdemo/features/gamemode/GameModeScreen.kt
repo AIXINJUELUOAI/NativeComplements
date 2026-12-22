@@ -33,7 +33,6 @@ import dev.local.sunwindowdemo.LaunchableApp
 import dev.local.sunwindowdemo.QuickActionCatalog
 import dev.local.sunwindowdemo.R
 import dev.local.sunwindowdemo.core.ui.*
-import dev.local.sunwindowdemo.features.barrage.BarrageStore
 
 @Composable
 internal fun gameConfig(): Bundle {
@@ -50,26 +49,19 @@ internal fun gameConfig(): Bundle {
 
 @Composable
 fun GameModeScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp = 0.dp,
-                   onQuick: () -> Unit = {}, onBarrage: () -> Unit = {}, onCorner: () -> Unit = {},
+                   onQuick: () -> Unit = {}, barrageRow: @Composable () -> Unit, onCorner: () -> Unit = {},
                    onHandle: () -> Unit = {}) {
     val context = LocalContext.current
     val config = gameConfig()
     val chosen = config.getStringArrayList("apps").orEmpty().toSet()
     fun handleSide(landscape: Boolean) = if (GameModeStore.handleSide(config, landscape) == GameModeStore.SIDE_RIGHT) "右侧" else "左侧"
-    var barrage by remember { mutableStateOf(BarrageStore.read(context)) }
-    DisposableEffect(context) {
-        val prefs = BarrageStore.prefs(context)
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> barrage = BarrageStore.read(context) }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
     AppListPicker(availableApps(apps), "游戏适用应用", bottomInset, loaded = loaded, header = {
         SettingsGroup { ToggleRow("启用游戏模式", value = config.getBoolean("enabled")) { GameModeStore.enabled(context, it) } }
         GroupTitle("游戏设置")
         SettingsGroup {
             SettingRow("小白条位置", "竖屏 · ${handleSide(false)} / 横屏 · ${handleSide(true)}", onClick = onHandle)
             SplitSwitchRow("快捷应用与功能", value = config.getBoolean("panel"), onToggle = { GameModeStore.panel(context, it) }, onDetails = onQuick, leading = { Glyph("apps") })
-            SplitSwitchRow("弹幕通知", value = barrage.getBoolean("enabled"), onToggle = { BarrageStore.enabled(context, it) }, onDetails = onBarrage, leading = { Glyph("barrage") })
+            barrageRow()
             SplitSwitchRow("角落防误触", value = config.getBoolean("corner_rejection"), onToggle = { GameModeStore.cornerRejection(context, it) }, onDetails = onCorner, leading = { Glyph("edge") })
         }
     }) { app ->
@@ -87,7 +79,7 @@ fun GameQuickScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp 
     LaunchedEffect(tab, onAppTabChanged) { onAppTabChanged(tab == 0) }
     val quickApps = config.getStringArrayList("quick_apps").orEmpty()
     val quick = config.getStringArrayList("quick").orEmpty()
-    val catalog = QuickActionCatalog.described().toList()
+    val catalog = QuickActionCatalog.ACTIONS
     Column(Modifier.fillMaxSize()) {
         TabRow(tab) {
             Tab(tab == 0, { tab = 0 }, text = { Text("应用") })
@@ -107,14 +99,14 @@ fun GameQuickScreen(apps: List<LaunchableApp>, loaded: Boolean, bottomInset: Dp 
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp + bottomInset),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 item { GroupTitle("已选功能") }
-                item { SelectedGrid(quick, { id -> catalog.firstOrNull { it[0] == id }?.get(1) ?: id },
+                item { SelectedGrid(quick, { id -> QuickActionCatalog.find(id)?.label() ?: id },
                     onRemove = { GameModeStore.quick(context, it, false) },
                     onMove = { id, direction -> GameModeStore.moveQuick(context, id, direction) }) { QuickIcon(it) } }
                 item { GroupTitle("添加功能") }
-                items(catalog.filter { it[0] !in quick }, key = { it[0] }) { action ->
-                    SettingRow(action[1], leading = { QuickIcon(action[0]) }, trailing = {
-                        Switch(false, { GameModeStore.quick(context, action[0], it) }, enabled = quick.size < GameModeStore.QUICK_LIMIT,
-                            modifier = Modifier.semantics { contentDescription = action[1] })
+                items(catalog.filter { it.id() !in quick }, key = { it.id() }) { action ->
+                    SettingRow(action.label(), leading = { QuickIcon(action.id()) }, trailing = {
+                        Switch(false, { GameModeStore.quick(context, action.id(), it) }, enabled = quick.size < GameModeStore.QUICK_LIMIT,
+                            modifier = Modifier.semantics { contentDescription = action.label() })
                     })
                 }
             }

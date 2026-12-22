@@ -2,8 +2,8 @@ package dev.local.sunwindowdemo.features.shade;
 
 import android.content.Context;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
+import dev.local.sunwindowdemo.features.shade.OutdoorRefreshPolicy.Trigger;
 
 final class OutdoorRefreshSettings {
     static final Uri URI = Uri.parse("content://" + ShadeStore.AUTHORITY + "/outdoor-refresh");
@@ -14,8 +14,6 @@ final class OutdoorRefreshSettings {
     private static final String LIGHT = "outdoor_refresh_light";
     private static final int DEFAULT_BRIGHTNESS = 80;
     private static final int DEFAULT_LIGHT = 6000;
-
-    enum Trigger { MANUAL, BRIGHTNESS, LIGHT }
 
     record Options(boolean enabled, Trigger trigger, int brightness, int light) {
         Options {
@@ -30,10 +28,6 @@ final class OutdoorRefreshSettings {
     }
 
     private OutdoorRefreshSettings() {}
-
-    static boolean supportedDevice() {
-        return Build.VERSION.SDK_INT == 37 && "dada".equals(Build.DEVICE);
-    }
 
     static Options read(Context context) {
         var prefs = ShadeStore.preferences(context);

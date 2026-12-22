@@ -1,19 +1,19 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.BroadcastOptions;
 import android.content.*;
 import android.os.Handler;
 import android.os.Looper;
-import io.github.libxposed.api.*;
 import java.lang.reflect.Field;
 import java.util.function.Consumer;
 
 /** A non-owner never creates an engine. It only answers authenticated status requests. */
 final class WindowBackendConflict {
-    static void install(XposedModule module,ClassLoader loader,String owner,boolean delegated,Consumer<String> log)throws Exception {
+    static void install(Hooks module,ClassLoader loader,String owner,boolean delegated,Consumer<String> log)throws Exception {
         Class<?> wms=Class.forName("com.android.server.wm.WindowManagerService",false,loader);
         Field context=wms.getDeclaredField("mContext");context.setAccessible(true);
-        module.hook(wms.getDeclaredMethod("systemReady")).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        module.hook(wms.getDeclaredMethod("systemReady")).intercept(chain->{
             Object result=chain.proceed();
             Context host=(Context)context.get(chain.getThisObject());
             Handler main=new Handler(Looper.getMainLooper());

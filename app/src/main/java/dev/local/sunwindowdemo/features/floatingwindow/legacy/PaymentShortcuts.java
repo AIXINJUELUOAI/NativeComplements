@@ -14,7 +14,6 @@ import android.os.ResultReceiver;
 import android.view.Gravity;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /** Only app-published, enabled shortcuts for the current user enter the existing window launch flow. */
 public final class PaymentShortcuts {
@@ -24,7 +23,7 @@ public final class PaymentShortcuts {
         new Target("wechat-scan","com.tencent.mm","launch_type_scan_qrcode"),
         new Target("alipay-pay","com.eg.android.AlipayGphone","1002"),
         new Target("alipay-scan","com.eg.android.AlipayGphone","1001"));
-    private static final Map<String,Drawable.ConstantState> icons=new ConcurrentHashMap<>();
+    private static volatile Map<String,Drawable.ConstantState> icons=Map.of();
     static Target target(String action){return TARGETS.stream().filter(t->t.action.equals(action)).findFirst().orElse(null);}
     static ShortcutInfo find(Target target,List<ShortcutInfo> shortcuts){
         if(target==null||shortcuts==null)return null;
@@ -37,15 +36,18 @@ public final class PaymentShortcuts {
             .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST|LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC|LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED);
         return find(target,launcher.getShortcuts(query,Process.myUserHandle()));
     }
-    static void loadIcons(Context context){
+    static Map<String,Drawable.ConstantState> loadIcons(Context context){
+        var next=new java.util.HashMap<String,Drawable.ConstantState>();
         LauncherApps launcher=context.getSystemService(LauncherApps.class);
         for(Target target:TARGETS)try{
             ShortcutInfo info=published(launcher,target);
             Drawable icon=info==null?null:launcher.getShortcutIconDrawable(info,context.getResources().getDisplayMetrics().densityDpi);
             Drawable.ConstantState state=icon==null?null:icon.getConstantState();
-            if(state==null)icons.remove(target.action);else icons.put(target.action,state);
-        }catch(RuntimeException unavailable){icons.remove(target.action);}
+            if(state!=null)next.put(target.action,state);
+        }catch(RuntimeException unavailable){}
+        return Map.copyOf(next);
     }
+    static void publishIcons(Map<String,Drawable.ConstantState> next){icons=next;}
     static Drawable icon(Context context,Target target){
         var state=icons.get(target.action);
         if(state!=null)return state.newDrawable(context.getResources()).mutate();

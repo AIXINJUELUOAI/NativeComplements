@@ -154,7 +154,8 @@ public class WindowAudioContinuationTest {
             }));
         Method eval=Evaluation.class.getMethod("evalMode",int.class,int.class,int.class);
         List<Method> callers=List.of(Evaluation.class.getMethod("callerOne",int.class,int.class),Evaluation.class.getMethod("callerTwo",int.class,int.class,int.class));
-        assertTrue(bridge.installEvaluation(module,eval,callers,new ArrayList<>()));assertEquals(2,deopts[0]);update();
+        var api=new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module);
+        assertTrue(bridge.installEvaluation(api,eval,callers,new ArrayList<>()));assertEquals(2,deopts[0]);update();
         for(int op:OPS){
             assertEquals(0,invoke(hooks.get("eval"),new Object[]{UID,op,4},()->{nativeCalls[0]++;return 1;}));
             Integer original=Integer.valueOf(2);assertSame(original,invoke(hooks.get("eval"),new Object[]{UID,op,4},()->{nativeCalls[0]++;return original;}));
@@ -165,13 +166,13 @@ public class WindowAudioContinuationTest {
         assertSame(untouched,invoke(hooks.get("eval"),new Object[]{UID},()->{nativeCalls[0]++;return untouched;})); // Observation fault must preserve native.
         assertEquals(8,nativeCalls[0]);
         WindowAudioContinuation failing=new WindowAudioContinuation(access(),line->{});
-        List<io.github.libxposed.api.XposedInterface.HookHandle> rejected=new ArrayList<>(){
-            @Override public boolean addAll(Collection<? extends io.github.libxposed.api.XposedInterface.HookHandle> values){super.addAll(values);throw new Error("handoff rejected");}
+        List<dev.local.sunwindowdemo.hook.bridge.Hooks.HookHandle> rejected=new ArrayList<>(){
+            @Override public boolean addAll(Collection<? extends dev.local.sunwindowdemo.hook.bridge.Hooks.HookHandle> values){super.addAll(values);throw new Error("handoff rejected");}
         };
-        assertFalse(failing.installEvaluation(module,eval,callers,rejected));assertEquals(1,unhooks[0]);assertTrue(hooks.isEmpty());assertTrue(rejected.isEmpty());
+        assertFalse(failing.installEvaluation(api,eval,callers,rejected));assertEquals(1,unhooks[0]);assertTrue(hooks.isEmpty());assertTrue(rejected.isEmpty());
         failing.attach(context,service);failing.update(failing.epoch(),Map.of(UID,new WindowAudioContinuation.Grant(PKG,lease)));
         for(int op:OPS)assertEquals(1,failing.evaluate(UID,op,4,1));
-        deoptAllowed[0]=false;assertFalse(failing.installEvaluation(module,eval,callers,new ArrayList<>()));assertTrue(hooks.isEmpty());
+        deoptAllowed[0]=false;assertFalse(failing.installEvaluation(api,eval,callers,new ArrayList<>()));assertTrue(hooks.isEmpty());
     }
     interface Native {Object run()throws Throwable;}
     private Object invoke(io.github.libxposed.api.XposedInterface.Hooker hook,Object[] args,Native body)throws Throwable{

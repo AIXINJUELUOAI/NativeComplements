@@ -1,12 +1,11 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.content.*;
 import android.graphics.drawable.Drawable;
 import android.os.*;
 import android.telephony.*;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
@@ -19,7 +18,7 @@ public final class SignalDisplay {
     private static final Map<Integer,Radio> RADIOS=new HashMap<>();
     private static final List<Paint> PAINTS=new ArrayList<>();
     private static final ThreadLocal<Binding> BINDING=new ThreadLocal<>();
-    private static final List<XposedInterface.HookHandle> HOOKS=new ArrayList<>();
+    private static final List<Hooks.HookHandle> HOOKS=new ArrayList<>();
     private static final ThreadLocal<Boolean> REDRAWING=new ThreadLocal<>();
     private static volatile boolean enabled;
     private static boolean installed,connected;
@@ -50,7 +49,7 @@ public final class SignalDisplay {
     // Runs only inside the scoped Xposed SystemUI host, never as an ordinary app API.
     // Missing/inaccessible framework members disable this optional adapter before hooks.
     @android.annotation.SuppressLint("BlockedPrivateApi")
-    public static synchronized void install(XposedModule module,ClassLoader loader,Consumer<String> logger){
+    public static synchronized void install(Hooks module,ClassLoader loader,Consumer<String> logger){
         if(installed)return;installed=true;log=logger;
         try{
             primary=SignalStrength.class.getDeclaredMethod("getPrimary");primary.setAccessible(true);
@@ -79,7 +78,7 @@ public final class SignalDisplay {
                     c.getDeclaredMethod("onServiceStateChanged",ServiceState.class),
                     c.getDeclaredMethod("onCarrierRoamingNtnModeChanged",boolean.class)));
             }
-            HOOKS.add(module.hook(emit).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            HOOKS.add(module.hook(emit).intercept(chain->{
                 Binding previous=BINDING.get();
                 try{
                     BINDING.remove();
@@ -101,7 +100,7 @@ public final class SignalDisplay {
                 }finally{if(previous==null)BINDING.remove();else BINDING.set(previous);}
             }));
             Method setLevel=Drawable.class.getDeclaredMethod("setLevel",int.class);
-            HOOKS.add(module.hook(setLevel).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            HOOKS.add(module.hook(setLevel).intercept(chain->{
                 Binding b=BINDING.get();
                 if(b==null||chain.getThisObject()!=b.drawable)return chain.proceed();
                 int nativeState=(Integer)chain.getArg(0);
@@ -114,7 +113,7 @@ public final class SignalDisplay {
                 Method[] methods={c.strength,c.service,c.ntn};
                 for(int index=0;index<methods.length;index++){
                     final int kind=index;
-                    HOOKS.add(module.hook(methods[index]).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                    HOOKS.add(module.hook(methods[index]).intercept(chain->{
                         Object result=chain.proceed();
                         try{
                             Object owner=c.repo.get(chain.getThisObject());int subscription=c.sub.getInt(owner);
@@ -139,7 +138,7 @@ public final class SignalDisplay {
             }
             log.accept("SIGNAL_DISPLAY_READY standard mobile drawable");
         }catch(Throwable failure){
-            enabled=false;for(var hook:HOOKS)try{hook.unhook();}catch(Throwable ignored){}HOOKS.clear();
+            enabled=false;Hooks.rollback(HOOKS);
             log.accept("SIGNAL_SYNTHETIC_EMITTER_UNAVAILABLE "+StackedSignalTargets.describe(failure));
             installBinder(module,loader);
         }
@@ -147,7 +146,7 @@ public final class SignalDisplay {
         // from R8-numbered callback classes; keep it available on either emitter fallback.
         installStacked(module,loader);
     }
-    private static void installBinder(XposedModule module,ClassLoader loader){
+    private static void installBinder(Hooks module,ClassLoader loader){
         try {
             if(primary==null||emergencyOnly==null||signalDrawable==null)throw new IllegalStateException("signal framework preflight failed");
             MobileSignalBinder.install(module,loader,signalDrawable,HOOKS,log);
@@ -156,8 +155,8 @@ public final class SignalDisplay {
             log.accept("SIGNAL_DISPLAY_UNAVAILABLE "+StackedSignalTargets.describe(failure));
         }
     }
-    private static void installStacked(XposedModule module,ClassLoader loader){
-        List<XposedInterface.HookHandle> hooks=new ArrayList<>();
+    private static void installStacked(Hooks module,ClassLoader loader){
+        List<Hooks.HookHandle> hooks=new ArrayList<>();
         try{
             String prefix="com.android.systemui.statusbar.pipeline.";
             Class<?> dual=Class.forName(prefix+"mobile.ui.model.DualSim",false,loader);
@@ -178,7 +177,7 @@ public final class SignalDisplay {
             // Legacy has an extra String parameter; QPR2 removed it. Chosen by exact parameter types.
             Method render=StackedSignalTargets.render(draw,dual,modifier,composer);
             final int changedArg=StackedSignalTargets.changedIndex(render);
-            hooks.add(module.hook(render).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(render).intercept(chain->{
                 Object input=chain.getArg(0),nativeModel=adapter.original(input),adjusted=nativeModel;
                 try{
                     read.invoke(revision); // Register this composition's dependency on our own state.
@@ -210,7 +209,7 @@ public final class SignalDisplay {
             stackedRevision=revision;stackedRevisionRead=read;stackedRevisionWrite=write;
             HOOKS.addAll(hooks);log.accept("SIGNAL_STACKED_READY explicit subscription presentation copies "+render.getName());
         }catch(Throwable failure){
-            for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(hooks);
             log.accept("SIGNAL_STACKED_UNAVAILABLE "+StackedSignalTargets.describe(failure));
         }
     }

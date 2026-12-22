@@ -11,7 +11,8 @@ local.properties
 *.p12
 *.pfx
 
-# Local assistant configuration and root-level device captures
+# Local documentation, assistant configuration and device captures
+/docs/local/
 .claude/
 /dumpsys-*.txt
 /getprop.txt

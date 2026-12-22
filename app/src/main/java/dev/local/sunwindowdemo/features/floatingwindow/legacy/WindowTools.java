@@ -1,11 +1,11 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.hardware.input.InputManager;
 import android.os.SystemClock;
 import android.view.InputEvent;
 import android.view.KeyEvent;
-import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Method;
 import java.util.function.Consumer;
 
@@ -13,7 +13,7 @@ import java.util.function.Consumer;
 final class WindowTools {
     private static Object factory,recordTile;
     private static Method create,click,setSpec;
-    static void install(XposedInterface module,ClassLoader loader,Consumer<String> log){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> log){
         try{
             Class<?> type=Class.forName("com.android.systemui.qs.tileimpl.QSFactoryImpl",false,loader);
             Class<?> tile=Class.forName("com.android.systemui.qs.tileimpl.QSTileImpl",false,loader);
@@ -22,7 +22,7 @@ final class WindowTools {
             Method press=tile.getDeclaredMethod("click",expandable),spec=tile.getDeclaredMethod("setTileSpec",String.class);
             if(!make.getReturnType().getName().equals("com.android.systemui.plugins.qs.QSTile")||press.getReturnType()!=void.class||spec.getReturnType()!=void.class)throw new NoSuchMethodException("recording tile shape");
             make.setAccessible(true);press.setAccessible(true);spec.setAccessible(true);
-            module.hook(make).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(make).intercept(chain->{
                 Object result=chain.proceed();factory=chain.getThisObject();return result;
             });
             create=make;click=press;setSpec=spec;log.accept("WINDOW_RECORD_ADAPTER_READY");

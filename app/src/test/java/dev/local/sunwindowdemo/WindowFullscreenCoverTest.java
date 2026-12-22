@@ -371,6 +371,15 @@ public class WindowFullscreenCoverTest {
         call("bindContacts",new Class<?>[]{WindowEngine.Session.class,android.content.Intent.class},session,request);
         assertNull(session.contactsSurface);assertFalse(session.contactShown);
         assertTrue(((SurfaceShadow)Shadow.extract(incoming)).released);
+        assertFalse(request.hasExtra("contactSurface"));
+    }
+    @Test public void staleQueuedContactSurfaceIsReleasedBeforeBinding()throws Throwable{
+        var incoming=Shadow.newInstanceOf(SurfaceControl.class);
+        var request=new android.content.Intent().putExtra("op","CONTACT_SURFACE").putExtra("protocol",Wire.PROTOCOL)
+            .putExtra("taskId",123456).putExtra("token","expired").putExtra("contactSurface",incoming);
+        call("enqueueControl",new Class<?>[]{android.content.Intent.class},request);
+        assertTrue(((SurfaceShadow)Shadow.extract(incoming)).released);
+        assertFalse(request.hasExtra("contactSurface"));
     }
     @Test public void contactsUseCallerTransactionAndUniformTaskScaleThenHideInMini()throws Throwable{
         set(engine,"active",session);session.restoring=false;session.parent=task;session.task=task;session.placement=new Geometry.Placement(1200,2133,.75f,150,300);

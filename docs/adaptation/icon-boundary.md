@@ -2,7 +2,7 @@
 
 ## 素材与规则
 
-[IconRenderPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconRenderPolicy.java>)沿用已有 mode 编号，按彩色／莫奈／通知选择、匹配库及生成前后景完整性输出素材来源和 mask 计划。[IconPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconPolicy.java>)继续承载 JSON、偏好迁移、批量保存和剪枝，不是纯规则类。
+[IconRenderPolicy](<../../feature-runtime/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconRenderPolicy.java>)沿用已有 mode 编号，按彩色／莫奈／通知选择、匹配库及生成前后景完整性输出素材来源和 mask 计划。[IconPolicy](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconPolicy.java>)继续承载 JSON、偏好迁移、批量保存和剪枝，不是纯规则类。
 
 [IconAssets](<../../app/src/main/java/dev/local/sunwindowdemo/features/iconlayers/IconAssets.java>)在原 PackageManager 查询后解析计划，UI 预览与宿主 worker共用入口。手动双层、匹配库、已生成双层互斥；缺文件／层保原图，不静默换算法。mask跟随真实解析结果，不把平面图伪造成独立 themed 槽。
 

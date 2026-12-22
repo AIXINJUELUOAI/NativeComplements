@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -11,8 +12,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -22,7 +21,7 @@ import java.util.function.Consumer;
 /** Vertical nudge for the status bar content, independent from the split-shade feature. */
 public final class StatusBarOffset {
     private static final List<WeakReference<View>> bars = new ArrayList<>();
-    private static final List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+    private static final List<Hooks.HookHandle> hooks = new ArrayList<>();
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static volatile int offsetDp;
     private static volatile int contentId = -1;
@@ -32,14 +31,14 @@ public final class StatusBarOffset {
     private static final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
     private StatusBarOffset() {}
 
-    public static synchronized void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
+    public static synchronized void install(Hooks module, ClassLoader loader, Consumer<String> log) {
         if (installed) return;
         installed = true;
         logger = log;
         try {
             Class<?> phone = Class.forName("com.android.systemui.statusbar.phone.PhoneStatusBarView", false, loader);
             for (java.lang.reflect.Constructor<?> constructor : phone.getDeclaredConstructors()) {
-                hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                hooks.add(module.hook(constructor)
                         .intercept(chain -> {
                             Object result = chain.proceed();
                             remember((View) chain.getThisObject());
@@ -47,7 +46,7 @@ public final class StatusBarOffset {
                         }));
             }
             java.lang.reflect.Method update = phone.getDeclaredMethod("updateStatusBarHeight");
-            hooks.add(module.hook(update).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            hooks.add(module.hook(update)
                     .intercept(chain -> {
                         Object result = chain.proceed();
                         applyNow();
@@ -56,7 +55,7 @@ public final class StatusBarOffset {
             try {
                 Class<?> keyguard = Class.forName("com.android.systemui.statusbar.phone.KeyguardStatusBarView", false, loader);
                 for (java.lang.reflect.Constructor<?> constructor : keyguard.getDeclaredConstructors()) {
-                    hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    hooks.add(module.hook(constructor)
                             .intercept(chain -> {
                                 Object result = chain.proceed();
                                 remember((View) chain.getThisObject());
@@ -71,8 +70,7 @@ public final class StatusBarOffset {
             note("STATUS_BAR_OFFSET_READY");
         } catch (Throwable failure) {
             installed = false;
-            for (XposedInterface.HookHandle hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
-            hooks.clear();
+            Hooks.rollback(hooks);
             note("STATUS_BAR_OFFSET_UNAVAILABLE " + failure);
         }
     }
@@ -102,23 +100,22 @@ public final class StatusBarOffset {
     }
     private static void readSettings(Context context) {
         // Shares the shade snapshot; a stopped module process keeps the last stored offset.
-        boolean pixelOs = PixelOsShade.supports(context);
         HostSnapshot snapshot = HostSnapshot.open(context, "shade");
         HostSnapshot.Result read = snapshot.read(() -> context.getContentResolver()
                 .call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
         if (read.report()) note("STATUS_BAR_SETTINGS " + read.summary());
         boolean mergeSignals = read.config() != null && read.config().getBoolean("mergeSignalIcons");
         main.post(() -> {
-            WifiSignalVisibility.update(context, mergeSignals, pixelOs);
+            WifiSignalVisibility.update(context, mergeSignals);
             if (read.config() != null) {
                 set(read.config().getInt("statusBarOffset", 0));
                 StatusIconScale.set(read.config().getInt("notificationIconScale",100),read.config().getInt("systemIconScale",100));
             }
-            LockscreenFingerprintLayers.update(context, read.config(), pixelOs);
+            LockscreenFingerprintLayers.update(context, read.config());
             if (retryLoad != null) main.removeCallbacks(retryLoad);
             NativeQsSliders.update(read.config());
             if (!read.live()) { retryLoad=()->load(context);main.postDelayed(retryLoad,snapshot.retryDelay(3000)); }
-            NativeQsGridHost.update(read.config());
+            NativeQsGridHost.update(context, read.config());
         });
     }
 

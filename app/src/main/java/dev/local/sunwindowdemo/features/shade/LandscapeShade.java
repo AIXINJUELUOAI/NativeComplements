@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.shade;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -8,12 +9,10 @@ import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.content.res.Resources;
 import android.net.Uri;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import dev.local.sunwindowdemo.core.HostSnapshot;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
+import dev.local.sunwindowdemo.foundation.CoalescedRead;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -29,19 +28,20 @@ import java.util.function.Consumer;
 /** Optional legacy-shade helper, installed by the existing SystemUI entry only. */
 public final class LandscapeShade {
     private static final List<WeakReference<Object>> panels = new ArrayList<>();
-    private static final List<XposedInterface.HookHandle> hooks = new ArrayList<>();
+    private static final List<Hooks.HookHandle> hooks = new ArrayList<>();
     private static volatile boolean ready, enabled;
     private static boolean attempted;
     private static Context context;
     private static Handler main;
     private static ExecutorService worker;
+    private static final CoalescedRead reads = new CoalescedRead(LandscapeShade::readSettings);
     private static Method updateResources;
     private static Consumer<String> logger = ignored -> {};
     private static String lastDecision = "";
     private static boolean configLogged;
     private LandscapeShade() {}
 
-    public static synchronized void install(XposedModule module, ClassLoader loader, Consumer<String> log) {
+    public static synchronized void install(Hooks module, ClassLoader loader, Consumer<String> log) {
         if (attempted) return;
         attempted = true;
         logger = log;
@@ -53,7 +53,8 @@ public final class LandscapeShade {
                 shouldUse = controller.getDeclaredMethod("shouldUseSplitNotificationShade", Resources.class);
             } catch (ClassNotFoundException | NoSuchMethodException sceneRepository) {
                 main=new Handler(Looper.getMainLooper());
-                ComposeShadeLayout.install(module,loader,hooks,value->ready&&forceSplit(enabled,new Configuration(value.getConfiguration())));
+                ComposeShadeLayout.install(module,loader,hooks,()->ready&&enabled,
+                        value->forceSplit(enabled,value.getConfiguration()));
                 ready=true;
                 note("SHADE_READY hydrated repository");
                 return;
@@ -89,27 +90,26 @@ public final class LandscapeShade {
         } catch (Throwable failure) {
             ready = false;
             enabled = false;
-            for (XposedInterface.HookHandle hook : hooks) try { hook.unhook(); } catch (Throwable ignored) {}
-            hooks.clear();
+            Hooks.rollback(hooks);
             note("SHADE_UNAVAILABLE " + failure);
         }
     }
 
-    private static boolean installCompose(XposedModule module, ClassLoader loader) {
-        List<XposedInterface.HookHandle> composeHooks = new ArrayList<>();
+    private static boolean installCompose(Hooks module, ClassLoader loader) {
+        List<Hooks.HookHandle> composeHooks = new ArrayList<>();
         try {
-            ComposeShadeLayout.install(module, loader, composeHooks,
-                    value -> ready && forceSplit(enabled, new Configuration(value.getConfiguration())));
+            ComposeShadeLayout.install(module, loader, composeHooks, () -> ready && enabled,
+                    value -> forceSplit(enabled, value.getConfiguration()));
             hooks.addAll(composeHooks);
             return true;
         } catch (Throwable unavailable) {
-            for (XposedInterface.HookHandle hook : composeHooks) try { hook.unhook(); } catch (Throwable ignored) {}
+            Hooks.rollback(composeHooks);
             note("SHADE_COMPOSE_UNAVAILABLE " + unavailable.getClass().getSimpleName());
             return false;
         }
     }
 
-    private static void installLegacy(XposedModule module, ClassLoader loader, Class<?> controller,
+    private static void installLegacy(Hooks module, ClassLoader loader, Class<?> controller,
                                       Method shouldUse) throws Exception {
             Class<?> panel = Class.forName("com.android.systemui.shade.NotificationPanelViewController", false, loader);
             updateResources = panel.getDeclaredMethod("updateResources");
@@ -125,13 +125,13 @@ public final class LandscapeShade {
                     || !controllerType || resources.getType() != Resources.class)
                 throw new NoSuchMethodException("legacy shade signatures");
             updateResources.setAccessible(true);
-            hooks.add(module.hook(updateResources).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(updateResources).intercept(chain -> {
                 Object result = chain.proceed();
                 remember(chain.getThisObject());
                 return result;
             }));
             for (Constructor<?> constructor : panel.getDeclaredConstructors()) {
-                hooks.add(module.hook(constructor).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+                hooks.add(module.hook(constructor).intercept(chain -> {
                     Object result = chain.proceed();
                     Object instance = chain.getThisObject();
                     // Constructor work must finish before a queued refresh can run.
@@ -139,7 +139,7 @@ public final class LandscapeShade {
                     return result;
                 }));
             }
-            hooks.add(module.hook(shouldUse).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(shouldUse).intercept(chain -> {
                 // Always run native code first; disabled/portrait/small configurations keep its result.
                 Object original = chain.proceed();
                 Resources value = (Resources) chain.getArg(0);
@@ -174,7 +174,7 @@ public final class LandscapeShade {
         "shade.transition.LargeScreenShadeInterpolatorImpl",
         "statusbar.AbstractLockscreenShadeTransitionController", "statusbar.policy.RemoteInputQuickSettingsDisabler"
     };
-    private static void deoptimizeCallers(XposedModule module, ClassLoader loader) throws Exception {
+    private static void deoptimizeCallers(Hooks module, ClassLoader loader) throws Exception {
         for (int i = 0; i < CALLERS.length; i++) {
             String[] caller = CALLERS[i];
             try {
@@ -202,7 +202,7 @@ public final class LandscapeShade {
     }
 
     static boolean forceSplit(boolean userEnabled, Configuration config) {
-        return userEnabled && ShadePolicy.forceSplit(true, config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenWidthDp);
+        return ShadePolicy.forceSplit(userEnabled, config.orientation == Configuration.ORIENTATION_LANDSCAPE, config.screenWidthDp);
     }
 
     /** Called after Application.onCreate regardless of whether SystemUiHost connected. */
@@ -234,23 +234,37 @@ public final class LandscapeShade {
 
     private static void load() {
         if (!ready) return;
+        main.removeCallbacks(retryLoad);
+        reads.request();
+    }
+
+    private static void readSettings(CoalescedRead.Ticket ticket) {
         worker.execute(() -> {
+            if (!ticket.current()) { main.post(ticket::finish); return; }
             // The module process may be stopped; the last stored snapshot keeps the user's choice, including off.
-            HostSnapshot snapshot = HostSnapshot.open(context, "shade");
-            HostSnapshot.Result read = snapshot.read(() ->
-                    context.getContentResolver().call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
-            if (read.report()) note("SHADE_SETTINGS " + read.summary());
-            boolean next = read.config() != null && read.config().getBoolean("enabled", false), failed = !read.live();
-            long delay = snapshot.retryDelay(3000);
-            main.post(() -> {
-                if (!ready) return;
-                boolean changed = enabled != next;
-                if (changed) { enabled = next; refresh(); }
-                if (changed || read.report() || !failed && !configLogged) note("SHADE_CONFIG enabled=" + enabled + " panels=" + panels.size() + " live=" + !failed);
-                if (!failed) configLogged = true;
-                main.removeCallbacks(retryLoad);
-                if (failed) main.postDelayed(retryLoad, delay);
-            });
+            try {
+                HostSnapshot snapshot = HostSnapshot.open(context, "shade");
+                HostSnapshot.Result read = snapshot.read(() ->
+                        context.getContentResolver().call(Uri.parse("content://" + ShadeStore.AUTHORITY), "read", null, null));
+                if (read.report()) note("SHADE_SETTINGS " + read.summary());
+                boolean next = read.config() != null && read.config().getBoolean("enabled", false);
+                long delay = snapshot.retryDelay(3000);
+                main.post(() -> {
+                    if (!ticket.finish() || !ready) return;
+                    boolean changed = enabled != next;
+                    if (changed) { enabled = next; refresh(); }
+                    if (changed || read.report() || read.live() && !configLogged)
+                        note("SHADE_CONFIG enabled=" + enabled + " panels=" + panels.size() + " live=" + read.live());
+                    if (read.live()) configLogged = true;
+                    else if (ready) main.postDelayed(retryLoad, delay);
+                });
+            } catch (RuntimeException | LinkageError failure) {
+                main.post(() -> {
+                    if (!ticket.finish() || !ready) return;
+                    note("SHADE_SETTINGS_UNAVAILABLE " + failure.getClass().getSimpleName());
+                    main.postDelayed(retryLoad, 3000);
+                });
+            }
         });
     }
     private static final Runnable retryLoad = LandscapeShade::load;

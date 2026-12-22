@@ -74,10 +74,10 @@ fun ToggleRow(title: String, subtitle: String? = null, value: Boolean, enabled: 
 
 @Composable
 fun IconToggleRow(title: String, subtitle: String? = null, value: Boolean, onChange: (Boolean) -> Unit,
-                  leading: @Composable () -> Unit) {
+                  enabled: Boolean = true, leading: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
         .background(MaterialTheme.colorScheme.surfaceBright)
-        .toggleable(value, role = Role.Switch, onValueChange = onChange)
+        .toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = onChange)
         .padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         leading()
@@ -85,7 +85,7 @@ fun IconToggleRow(title: String, subtitle: String? = null, value: Boolean, onCha
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = value, onCheckedChange = null)
+        Switch(checked = value, onCheckedChange = null, enabled = enabled)
     }
 }
 

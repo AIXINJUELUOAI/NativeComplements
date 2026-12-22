@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -12,15 +13,13 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Display;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /** Let the IME's native controller remove its frame, caption inset and touch region together. */
 final class NavbarImeHost {
-    private final XposedModule module;
+    private final Hooks module;
     private final Class<?> lock;
     private final Field context, userId, currentUser, binding, logicalWidth, logicalHeight;
     private final Method flags, notifyFlags, displayId, displayInfo;
@@ -35,7 +34,7 @@ final class NavbarImeHost {
     private String lastState;
     private record Session(Object service, Object user) {}
 
-    NavbarImeHost(XposedModule module, Class<?> service, Class<?> user, Class<?> lock) throws ReflectiveOperationException {
+    NavbarImeHost(Hooks module, Class<?> service, Class<?> user, Class<?> lock) throws ReflectiveOperationException {
         this.module = module;
         this.lock = lock;
         context = field(service, "mContext", Context.class);
@@ -56,7 +55,7 @@ final class NavbarImeHost {
             throw new NoSuchMethodException("IME navigation flags");
     }
 
-    static void install(XposedModule module, ClassLoader loader) {
+    static void install(Hooks module, ClassLoader loader) {
         try {
             Class<?> service = Class.forName("com.android.server.inputmethod.InputMethodManagerService", false, loader);
             Class<?> user = Class.forName("com.android.server.inputmethod.UserData", false, loader);
@@ -68,7 +67,7 @@ final class NavbarImeHost {
                 Class.forName("com.android.server.inputmethod.IInputMethodInvoker", false, loader), android.os.IBinder.class, int.class);
             for (Method caller : new Method[]{attach, initialize, host.notifyFlags})
                 if (!module.deoptimize(caller)) throw new IllegalStateException("IME caller deoptimize");
-            module.hook(host.flags).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            module.hook(host.flags).intercept(chain -> {
                 int nativeFlags = (Integer) chain.proceed();
                 try {
                     Object owner = chain.getThisObject(), data = chain.getArg(0);

@@ -129,7 +129,7 @@ internal fun gameModePanel(
     arrow.setOnClickListener {
         showingApps = !showingApps
         if (showingApps && library == null) {
-            library = AppList.gameLibrary(context, catalog) { launch(it) }.apply { material(this) }
+            library = PanelViews.library(context, catalog) { launch(it) }.apply { material(this) }
             content.addView(library, FrameLayout.LayoutParams(-1, -1))
         }
         // Preserve both lists' scroll positions without rebuilding the overlay window.

@@ -12,10 +12,15 @@ import dev.local.sunwindowdemo.features.barrage.BarrageStore
 import dev.local.sunwindowdemo.features.barrage.BarrageState
 import dev.local.sunwindowdemo.features.barrage.BarrageState.Delivery
 import dev.local.sunwindowdemo.features.iconlayers.IconAssets
+import dev.local.sunwindowdemo.contracts.GameCatalog
+import dev.local.sunwindowdemo.foundation.Operation
+import dev.local.sunwindowdemo.foundation.CoalescedRead
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /** Notification display is independent of small-window enablement and has no input monitor. */
-class BarrageHost(private val context: Context): AutoCloseable {
+class BarrageHost(private val context: Context, source: (Handler, Executor) -> Catalog): AutoCloseable {
+    class Catalog(val games: GameCatalog, val release: Operation)
     companion object {
         private val summaryPrefix = Regex("^[（(\\[【][0-9一二三四五六七八九十百千零〇两]+\\s*条(?:新)?消息[）)\\]】]\\s*")
 
@@ -52,9 +57,13 @@ class BarrageHost(private val context: Context): AutoCloseable {
     private var gamePackage=""
     private var foreground=""
     private var fullscreen=false
-    private var games=emptySet<String>()
+    private val games: GameCatalog
+    private var releaseCatalog = Operation.NONE
+    private var selectionWatch = Operation.NONE
     private var blocked=true
     private var closed=false
+    private val settingsReads = CoalescedRead(::readSettings)
+    private val retry=Runnable { load() }
     private data class Notice(
         val key: String,
         val packageName: String,
@@ -74,33 +83,50 @@ class BarrageHost(private val context: Context): AutoCloseable {
         override fun onReceive(c: Context,i: Intent) {
             if(i.action==Intent.ACTION_SCREEN_OFF)hide()
             else if(i.action==BarrageStore.CHANGED) {
-                if(sentFromUid==runCatching {context.packageManager.getApplicationInfo(Wire.PKG,0).uid}.getOrDefault(-1))load()
+                if(sentFromUid==runCatching {context.packageManager.getApplicationInfo(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(),0).uid}.getOrNull())load()
             }
         }
     }
     init {
-        context.registerReceiver(receiver,IntentFilter(BarrageStore.CHANGED).apply {addAction(Intent.ACTION_SCREEN_OFF)},null,main,Context.RECEIVER_EXPORTED)
-        load()
+        var started=false
+        try {
+            val catalog = source(main, worker)
+            games = catalog.games
+            releaseCatalog = catalog.release
+            selectionWatch = games.observeChanges {
+                if (!closed) {
+                    try { if (!eligible()) hide() else drain() }
+                    catch (failure: RuntimeException) { android.util.Log.w("NativeComplements","BARRAGE_GAME_UPDATE_UNAVAILABLE") }
+                }
+            }
+            context.registerReceiver(receiver,IntentFilter(BarrageStore.CHANGED).apply {addAction(Intent.ACTION_SCREEN_OFF)},null,main,Context.RECEIVER_EXPORTED)
+            load()
+            started=true
+        } finally {
+            if(!started)close()
+        }
     }
     private fun load() {
         if(closed)return
-        worker.execute {
+        main.removeCallbacks(retry)
+        settingsReads.request()
+    }
+    private fun readSettings(ticket: CoalescedRead.Ticket) {
+        worker.execute { try {
             // A stopped module process keeps the last stored snapshot (including enabled); retries back off to 60s.
             val snapshot=dev.local.sunwindowdemo.core.HostSnapshot.open(context,"barrage")
             val read=snapshot.read { context.contentResolver.call(Uri.parse("content://${BarrageStore.AUTHORITY}"),"read",null,null) }
             if(read.report())android.util.Log.w("NativeComplements","BARRAGE_SETTINGS ${read.summary()}")
             val next=read.config()
-            val gameSnapshot=dev.local.sunwindowdemo.core.HostSnapshot.open(context,"gamemode")
-            val gamesRead=gameSnapshot.read { context.contentResolver.call(Uri.parse("content://${dev.local.sunwindowdemo.features.gamemode.GameModeStore.AUTHORITY}"),"read",null,null) }
-            if(gamesRead.report())android.util.Log.w("NativeComplements","BARRAGE_GAMES ${gamesRead.summary()}")
-            val gameList=gamesRead.config()?.getStringArrayList("apps")?.toSet()
-            val delay=maxOf(snapshot.retryDelay(3000),gameSnapshot.retryDelay(3000))
+            val delay=snapshot.retryDelay(3000)
             main.post {
-                if(closed)return@post
-                config=next ?: Bundle();if(gameList!=null)games=gameList;if(!eligible())hide() else drain()
-                if(!read.live()||!gamesRead.live())main.postDelayed({load()},delay)
+                if(!ticket.finish())return@post
+                if(!read.live())main.postDelayed(retry,delay)
+                config=next ?: Bundle();if(!eligible())hide() else drain()
             }
-        }
+        } catch (unavailable: RuntimeException) {
+            main.post { if (ticket.finish()) main.postDelayed(retry, 5000) }
+        } }
     }
     @JvmOverloads fun environment(gamePkg: String?,fullscreen: Boolean,suspended: Boolean,foregroundPkg: String? = gamePkg) {
         val changed=gamePackage!=gamePkg.orEmpty()||this.fullscreen!=fullscreen
@@ -115,7 +141,8 @@ class BarrageHost(private val context: Context): AutoCloseable {
         playing.values.forEach { it.view.resume() }
         drain()
     }
-    private fun eligible()=fullscreen&&BarrageState.enabled(closed,blocked,config.getBoolean("enabled"),gamePackage in games)&&
+    private fun eligible()=fullscreen&&BarrageState.enabled(closed,blocked,config.getBoolean("enabled"),
+        games.selectionOf(gamePackage) == GameCatalog.Selection.SELECTED)&&
         context.getSystemService(PowerManager::class.java).isInteractive&&!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
     private fun admissible(sbn: StatusBarNotification): Boolean {
         val n=sbn.notification
@@ -184,7 +211,7 @@ class BarrageHost(private val context: Context): AutoCloseable {
             val width=metrics.bounds.width().coerceAtLeast(1)
             val lane=maxOf((30*density).toInt(),(BarrageStore.size(config.getInt("size",18))*context.resources.displayMetrics.scaledDensity+8*density).toInt())
             @Suppress("WrongConstant")
-            val p=WindowManager.LayoutParams(width,lane,SystemUiHost.OVERLAY_TYPE,
+            val p=WindowManager.LayoutParams(width,lane,SystemUiOverlay.TYPE,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,PixelFormat.TRANSLUCENT)
             p.gravity=Gravity.TOP or Gravity.LEFT;p.x=0
             val safe = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout())
@@ -196,7 +223,7 @@ class BarrageHost(private val context: Context): AutoCloseable {
             }
             p.y = BarrageState.trackTop(top, metrics.bounds.height() - safe.bottom, lane, (4*density).toInt(), occupied)
             p.layoutInDisplayCutoutMode=WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            p.setFitInsetsTypes(0);p.title="NativeComplements-barrage-$laneIndex";p.windowAnimations=0;SystemUiHost.trust(p)
+            p.setFitInsetsTypes(0);p.title="NativeComplements-barrage-$laneIndex";p.windowAnimations=0;SystemUiOverlay.trust(p)
             added = lyrics
             wm.addView(lyrics,p)
             val expire = Runnable { if (playing[laneIndex]?.view === lyrics) finish(laneIndex) }
@@ -255,5 +282,15 @@ class BarrageHost(private val context: Context): AutoCloseable {
         pending.clear()
         playing.keys.toList().forEach { finish(it, advance = false) }
     }
-    override fun close() {if(closed)return;closed=true;hide();state.clear();context.unregisterReceiver(receiver);main.removeCallbacksAndMessages(null);worker.shutdownNow()}
+    override fun close() {
+        if(closed)return
+        closed=true
+        settingsReads.close()
+        runCatching { selectionWatch.close() }
+        runCatching { releaseCatalog.close() }
+        runCatching { hide() }
+        state.clear()
+        runCatching { context.unregisterReceiver(receiver) }
+        main.removeCallbacksAndMessages(null);worker.shutdownNow()
+    }
 }

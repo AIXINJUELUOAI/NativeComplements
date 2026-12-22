@@ -1,8 +1,8 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.os.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.function.Consumer;
 
@@ -20,10 +20,10 @@ final class LauncherThemeReporter {
     private boolean retryPending, lastThemed;
     private long retryDelay=3000,lastDeferredLog;
     private final Runnable retryReport=()->{retryPending=false;if(worker!=null)worker.post(()->{if(context!=null)report(lastThemed);});};
-    private final java.util.List<XposedInterface.HookHandle> hooks=new java.util.ArrayList<>();
+    private final java.util.List<Hooks.HookHandle> hooks=new java.util.ArrayList<>();
 
     LauncherThemeReporter(Consumer<Boolean> listener){this.listener=listener;}
-    void install(XposedModule module,ClassLoader loader)throws ReflectiveOperationException{
+    void install(Hooks module,ClassLoader loader)throws ReflectiveOperationException{
         Class<?> theme=Class.forName("com.android.launcher3.graphics.ThemeManager",false,loader);
         singleton=theme.getField("INSTANCE").get(null);
         get=singleton.getClass().getMethod("get",Context.class);
@@ -32,13 +32,13 @@ final class LauncherThemeReporter {
         }catch(NoSuchFieldException kotlinProperties){state=null;controller=null;}
         Method verify=theme.getDeclaredMethod("verifyIconState");verify.setAccessible(true);
         try{
-            hooks.add(module.hook(verify).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            hooks.add(module.hook(verify).intercept(chain->{
                 Object result=chain.proceed();
                 // ThemeManager may still be under construction: read this instance, never its singleton.
                 refresh(chain.getThisObject());return result;
             }));
             hooks.add(module.hook(android.app.Application.class.getDeclaredMethod("attach",Context.class))
-                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+                .intercept(chain->{
                     Object result=chain.proceed();
                     try{connect((Context)chain.getThisObject());}
                     catch(RuntimeException failure){close();android.util.Log.w("NcLauncherTheme","theme connection failed",failure);}
@@ -95,8 +95,7 @@ final class LauncherThemeReporter {
         }
     }
     synchronized void close(){
-        for(var hook:hooks)try{hook.unhook();}catch(Throwable ignored){}
-        hooks.clear();
+        Hooks.rollback(hooks);
         main.removeCallbacks(retryReport);
         main.removeCallbacksAndMessages(null);
         if(worker!=null){worker.removeCallbacks(retryReport);worker.removeCallbacksAndMessages(null);}

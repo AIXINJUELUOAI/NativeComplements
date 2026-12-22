@@ -20,7 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.local.sunwindowdemo.LaunchableApp
-import dev.local.sunwindowdemo.features.gamemode.AppListPicker
+import dev.local.sunwindowdemo.core.ui.AppListPicker
 import dev.local.sunwindowdemo.core.ui.*
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean

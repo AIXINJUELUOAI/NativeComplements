@@ -3,7 +3,7 @@ package dev.local.sunwindowdemo.features.shade;
 import android.content.Context;
 import android.view.View;
 import android.widget.FrameLayout;
-import io.github.libxposed.api.XposedInterface;
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
@@ -46,11 +46,11 @@ public class WifiSignalVisibilityTest {
         WifiSignalVisibility.setEnabled(true);
     }
     private void layout(Supplier<Object> nativeLayout)throws Throwable{
-        var chain=(XposedInterface.Chain)Proxy.newProxyInstance(XposedInterface.Chain.class.getClassLoader(),
-                new Class<?>[]{XposedInterface.Chain.class},(p,m,a)->switch(m.getName()){
+        var chain=(Hooks.Chain)Proxy.newProxyInstance(Hooks.Chain.class.getClassLoader(),
+                new Class<?>[]{Hooks.Chain.class},(p,m,a)->switch(m.getName()){
                     case "getThisObject"->container;case "proceed"->nativeLayout.get();default->null;
                 });
-        var method=WifiSignalVisibility.class.getDeclaredMethod("applyIconPolicy",XposedInterface.Chain.class);method.setAccessible(true);
+        var method=WifiSignalVisibility.class.getDeclaredMethod("applyIconPolicy",Hooks.Chain.class);method.setAccessible(true);
         try{method.invoke(null,chain);}catch(InvocationTargetException failure){throw failure.getCause();}
     }
     @Test public void visibleWifiTemporarilyHidesBothCellularSlotsThenRestores()throws Throwable{

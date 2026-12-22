@@ -46,7 +46,16 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     private final Set<String> litCameras=new HashSet<>();
     private boolean registered,closed,systemOverlay=true,audioConnected,bluetoothUsed,chooser;
     private boolean torchDismissed,rotationRestoring;
-    private final SuggestionRules.Attempt opening=new SuggestionRules.Attempt(),inputAttempt=new SuggestionRules.Attempt();
+    private final SuggestionRules.Attempt inputAttempt=new SuggestionRules.Attempt();
+    private final dev.local.sunwindowdemo.foundation.LatestOperation opening=new dev.local.sunwindowdemo.foundation.LatestOperation();
+    @FunctionalInterface interface LaunchTarget {
+        dev.local.sunwindowdemo.contracts.WindowLauncher bind(Context context, Handler handler, Intent target);
+    }
+    @FunctionalInterface interface DigitInput {
+        void send(Context context, String digits, int delay, ResultReceiver reply);
+    }
+    private final LaunchTarget windows;
+    private final DigitInput input;
     private final Binder rotationLease=new Binder();
     void publishRotationSettings(){
         Bundle extras=new Bundle();extras.putBinder("lease",rotationLease);
@@ -78,12 +87,14 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     private record Notice(NotificationListenerService source,String key,String body,long received) {}
     private final Runnable expire=()->{prune();render();};
     private final Runnable retry=this::loadSettings;
+    private final dev.local.sunwindowdemo.foundation.CoalescedRead settingsReads=
+            new dev.local.sunwindowdemo.foundation.CoalescedRead(this::readSettings);
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener=this::clipboardChanged;
     private final BroadcastReceiver receiver=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent intent){
             String action=intent.getAction();
             if(SuggestionStore.CHANGED.equals(action)||SuggestionStore.SMS.equals(action)){
-                try{if(getSentFromUid()!=context.getPackageManager().getApplicationInfo(Wire.PKG,0).uid)return;}catch(Exception e){return;}
+                try{if(getSentFromUid()!=context.getPackageManager().getApplicationInfo(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(),0).uid)return;}catch(Exception e){return;}
                 if(SuggestionStore.CHANGED.equals(action))loadSettings();else sms(intent.getStringExtra("body"));
             }else if(SuggestionStore.AWAKE.equals(action)){
                 long time=intent.getLongExtra("time",0);
@@ -108,15 +119,18 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] devices){updateAudio();}
     };
 
-    SuggestionHost(Context c){context=c.getApplicationContext();main.post(this::initialize);}
+    SuggestionHost(Context c,LaunchTarget windows,DigitInput input){
+        this.windows=windows;this.input=input;
+        context=c.getApplicationContext();main.post(this::initialize);
+    }
     private void initialize(){
         if(closed)return;
         try{
             Context display=context.createDisplayContext(context.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY));
             windowContext=new android.view.ContextThemeWrapper(display.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,null),android.R.style.Theme_DeviceDefault_DayNight);
-            moduleContext=context.createPackageContext(Wire.PKG,0);wm=windowContext.getSystemService(WindowManager.class);
+            moduleContext=context.createPackageContext(dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName(),0);wm=windowContext.getSystemService(WindowManager.class);
             drag=new SuggestionDrag(windowContext,wm);
-            SystemUiHost.trust(new WindowManager.LayoutParams());
+            SystemUiOverlay.trust(new WindowManager.LayoutParams());
             clipboard=context.getSystemService(ClipboardManager.class);cameras=context.getSystemService(CameraManager.class);audio=context.getSystemService(AudioManager.class);
             awakeLock=context.getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK,"NativeComplements:SuggestionAwake");awakeLock.setReferenceCounted(false);
             IntentFilter filter=new IntentFilter(SuggestionStore.CHANGED);filter.addAction(SuggestionStore.SMS);
@@ -128,7 +142,11 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
             try{cameras.registerTorchCallback(torchCallback,main);}catch(RuntimeException e){status("TORCH_UNAVAILABLE");}
             try{audio.registerAudioDeviceCallback(audioCallback,main);updateAudio();}catch(RuntimeException e){status("AUDIO_UNAVAILABLE");}
             loadSettings();
-        }catch(Exception e){RotationDiagnostics.update("host","初始化失败: "+e.getClass().getSimpleName());status("INIT_UNAVAILABLE");removeView();}
+        }catch(Exception | LinkageError e){
+            close();
+            RotationDiagnostics.update("host","初始化失败: "+e.getClass().getSimpleName());
+            status("INIT_UNAVAILABLE");
+        }
     }
     private void status(String value){
         if(value.endsWith("FAILED")||value.endsWith("UNAVAILABLE"))dev.local.sunwindowdemo.features.diagnostics.Diagnostics.event(context,"systemui","operation_failed");
@@ -137,17 +155,23 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     private boolean enabled(String feature){return settings.getBoolean("enabled")&&settings.getBoolean(feature);}
     private void loadSettings(){
         if(closed)return;main.removeCallbacks(retry);
+        settingsReads.request();
+    }
+    private void readSettings(dev.local.sunwindowdemo.foundation.CoalescedRead.Ticket ticket){
         worker.execute(()->{
+            long retryDelay=5000;
             try{
                 // A stopped module process keeps the last stored snapshot (including enabled); retries back off to 60s.
                 var snapshot=dev.local.sunwindowdemo.core.HostSnapshot.open(context,"suggestions");
                 var read=snapshot.read(()->context.getContentResolver().call(Uri.parse("content://"+SuggestionStore.AUTHORITY),"read",null,null));
                 if(read.report())status("SETTINGS "+read.summary());
-                if(!read.live()&&read.config()!=null)main.postDelayed(retry,snapshot.retryDelay(3000));
+                long delay=read.live()?0:snapshot.retryDelay(3000);
+                if(delay>0)retryDelay=delay;
                 Bundle next=read.config();
                 if(next==null)throw new IllegalStateException();
                 main.post(()->{
-                    if(closed)return;
+                    if(!ticket.finish())return;
+                    if(delay>0)main.postDelayed(retry,delay);
                     long delta=(next.getInt("duration",60)-settings.getInt("duration",60))*1000L;
                     long time=now();
                     codeUntil=SuggestionRules.adjustUntil(codeUntil,time,delta);contentUntil=SuggestionRules.adjustUntil(contentUntil,time,delta);
@@ -167,11 +191,15 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
                     if(!enabled("links"))link=null;if(!enabled("maps"))mapText=null;
                     render();
                 });
-            }catch(Exception e){main.post(()->{if(!closed){
-                RotationDiagnostics.update("settings","读取失败: "+e.getClass().getSimpleName());
-                settings=new Bundle();configureHeadsetVolume();awakeUntil=0;releaseAwake();removeView();restoreRotation();publishRotationSettings();
-                main.postDelayed(retry,dev.local.sunwindowdemo.core.HostSnapshot.open(context,"suggestions").retryDelay(3000));
-            }});}
+            }catch(Exception | LinkageError e){
+                long delay=retryDelay;
+                main.post(()->{
+                    if(!ticket.finish())return;
+                    main.postDelayed(retry,delay);
+                    RotationDiagnostics.update("settings","读取失败: "+e.getClass().getSimpleName());
+                    settings=new Bundle();configureHeadsetVolume();awakeUntil=0;releaseAwake();removeView();restoreRotation();publishRotationSettings();
+                });
+            }
         });
     }
     void environment(boolean overlay,int keyboardTop){
@@ -306,7 +334,7 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         try{return AppCatalog.normalized(windowContext,context.getPackageManager().getApplicationIcon(pkg));}catch(Exception e){return null;}
     }
     private Drawable glyph(String name){
-        try{int id=moduleContext.getResources().getIdentifier(name,"drawable",Wire.PKG);Drawable d=moduleContext.getDrawable(id).mutate();d.setTint(switch(name){case "ic_suggestion_torch","ic_suggestion_awake"->0xff302600;case "ic_suggestion_torch_off"->Color.WHITE;case "ic_suggestion_otp"->Color.WHITE;default->color(android.R.attr.colorAccent,0xff6750a4);});return d;}catch(RuntimeException e){return context.getDrawable(android.R.drawable.ic_menu_compass);}
+        try{int id=moduleContext.getResources().getIdentifier(name,"drawable",dev.local.sunwindowdemo.core.ModuleIdentity.CURRENT.packageName());Drawable d=moduleContext.getDrawable(id).mutate();d.setTint(switch(name){case "ic_suggestion_torch","ic_suggestion_awake"->0xff302600;case "ic_suggestion_torch_off"->Color.WHITE;case "ic_suggestion_otp"->Color.WHITE;default->color(android.R.attr.colorAccent,0xff6750a4);});return d;}catch(RuntimeException e){return context.getDrawable(android.R.drawable.ic_menu_compass);}
     }
     private boolean installed(String pkg){try{return context.getPackageManager().getLaunchIntentForPackage(pkg)!=null;}catch(RuntimeException e){return false;}}
     private List<String> mapApps(){
@@ -459,7 +487,7 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         row.setOnTouchListener((v,e)->{if(e.getActionMasked()==MotionEvent.ACTION_OUTSIDE&&chooser){chooser=false;render();}return false;});
         WindowManager.LayoutParams p=new WindowManager.LayoutParams(-2,-2,WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL|WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH|WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,PixelFormat.TRANSLUCENT);
-        p.gravity=Gravity.BOTTOM|(settings.getBoolean("right")?Gravity.RIGHT:Gravity.LEFT);p.setFitInsetsTypes(0);p.windowAnimations=0;p.setTitle("NativeComplements-suggestions");SystemUiHost.trust(p);
+        p.gravity=Gravity.BOTTOM|(settings.getBoolean("right")?Gravity.RIGHT:Gravity.LEFT);p.setFitInsetsTypes(0);p.windowAnimations=0;p.setTitle("NativeComplements-suggestions");SystemUiOverlay.trust(p);
         WindowMetrics metrics=wm.getCurrentWindowMetrics();android.graphics.Rect bounds=metrics.getBounds();
         android.graphics.Insets bars=metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()|WindowInsets.Type.displayCutout());
         p.x=(settings.getBoolean("right")?bars.right:bars.left)+dp(6);
@@ -468,27 +496,23 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         catch(RuntimeException e){view=null;RotationDiagnostics.update("window","窗口添加失败: "+e.getClass().getSimpleName());status("OVERLAY_UNAVAILABLE");}
     }
     private void open(Intent intent,String pkg,Runnable completed){
-        if(intent==null||locked()||opening.running())return;
+        if(closed||intent==null||locked()||opening.running())return;
         try{
             Intent launch=new Intent(intent).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             if(launch.resolveActivity(context.getPackageManager())==null)throw new IllegalStateException();
             if(settings.getBoolean("window")){
-                SystemUiHost host=SystemUiHost.live;
-                if(host==null||!host.suggestionWindowReady()){
-                    Toast.makeText(context,"请开启小窗控制，或关闭建议中的小窗打开",Toast.LENGTH_SHORT).show();return;
-                }
-                int generation=opening.begin();
-                ResultReceiver reply=new ResultReceiver(main){
-                    @Override protected void onReceiveResult(int result,Bundle data){
-                        if(!opening.complete(closed,generation))return;
-                        if(result==1){chooser=false;completed.run();}
-                        else {Toast.makeText(context,"打开未完成，请重试",Toast.LENGTH_SHORT).show();render();}
+                var attempt=opening.begin();
+                attempt.attach(windows.bind(context,main,launch).open(pkg,result->{
+                    if(closed||!attempt.finish())return;
+                    switch(result.status()){
+                        case HANDLED -> {chooser=false;completed.run();}
+                        case UNAVAILABLE -> Toast.makeText(context,"请开启小窗控制，或关闭建议中的小窗打开",Toast.LENGTH_SHORT).show();
+                        case TIMED_OUT -> {Toast.makeText(context,"打开超时，请重试",Toast.LENGTH_SHORT).show();render();}
+                        default -> {Toast.makeText(context,"打开未完成，请重试",Toast.LENGTH_SHORT).show();render();}
                     }
-                };
-                Wire.openIntent(context,pkg,launch,reply);
-                main.postDelayed(()->{if(opening.timeout(closed,generation)){Toast.makeText(context,"打开超时，请重试",Toast.LENGTH_SHORT).show();render();}},15000);
+                }));
             }else {context.startActivity(launch);chooser=false;completed.run();}
-        }catch(Exception e){opening.cancel();Toast.makeText(context,"目标应用暂不支持此入口",Toast.LENGTH_SHORT).show();}
+        }catch(Exception e){opening.close();Toast.makeText(context,"目标应用暂不支持此入口",Toast.LENGTH_SHORT).show();}
     }
     private void openMap(String pkg){
         if(mapText==null)return;
@@ -504,7 +528,7 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
         open(target,pkg,()->{if(Objects.equals(mapText,text))mapText=null;chooser=false;render();});
     }
     private void input(){
-        if(inputAttempt.running()||code==null||codeUntil<=now()||locked())return;
+        if(closed||inputAttempt.running()||code==null||codeUntil<=now()||locked())return;
         String digits=code;int generation=inputAttempt.begin();render();
         ResultReceiver reply=new ResultReceiver(main){
             @Override protected void onReceiveResult(int result,Bundle data){
@@ -513,7 +537,12 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
                 else if(result!=1)Toast.makeText(context,"输入已停止，请确认目标输入框与键盘",Toast.LENGTH_SHORT).show();render();
             }
         };
-        Wire.inputDigits(context,digits,settings.getInt("delay",100),reply);
+        try{input.send(context,digits,settings.getInt("delay",100),reply);}
+        catch(RuntimeException | LinkageError uncertain){
+            // Transport failure cannot establish that no digits were sent. Keep the existing
+            // timeout and admit a late reply; never submit the input automatically again.
+            status("INPUT_UNAVAILABLE");
+        }
         main.postDelayed(()->{if(inputAttempt.timeout(closed,generation)){render();Toast.makeText(context,"输入服务未响应，请检查模块后端",Toast.LENGTH_SHORT).show();}},12000);
     }
     private void toggleTorch(){
@@ -533,13 +562,22 @@ final class SuggestionHost implements ComponentCallbacks,AutoCloseable {
     }
     @Override public void onConfigurationChanged(Configuration config){render();}
     @Override public void onLowMemory(){}
+    private static void release(Runnable cleanup){
+        try{cleanup.run();}catch(RuntimeException | LinkageError ignored){}
+    }
     @Override public void close(){
-        closed=true;restoreRotation();publishRotationSettings();releaseAwake();removeView();main.removeCallbacksAndMessages(null);worker.shutdownNow();
-        if(headsetVolume!=null)headsetVolume.close();
-        if(registered){context.unregisterReceiver(receiver);context.unregisterComponentCallbacks(this);}
-        if(clipboard!=null)clipboard.removePrimaryClipChangedListener(clipListener);
-        if(cameras!=null)cameras.unregisterTorchCallback(torchCallback);
-        if(audio!=null)audio.unregisterAudioDeviceCallback(audioCallback);
+        if(closed)return;
+        closed=true;settingsReads.close();release(opening::close);inputAttempt.cancel();
+        release(this::restoreRotation);release(this::publishRotationSettings);releaseAwake();release(this::removeView);
+        if(headsetVolume!=null)release(headsetVolume::close);
+        if(audio!=null)release(()->audio.unregisterAudioDeviceCallback(audioCallback));
+        if(cameras!=null)release(()->cameras.unregisterTorchCallback(torchCallback));
+        if(clipboard!=null)release(()->clipboard.removePrimaryClipChangedListener(clipListener));
+        if(registered){
+            release(()->context.unregisterComponentCallbacks(this));
+            release(()->context.unregisterReceiver(receiver));
+        }
+        main.removeCallbacksAndMessages(null);worker.shutdownNow();
         code=null;smsBody=null;displayedSmsBody=null;link=null;mapText=null;notices.clear();
     }
 }

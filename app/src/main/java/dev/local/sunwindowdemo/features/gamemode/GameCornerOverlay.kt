@@ -7,7 +7,7 @@ import android.graphics.PixelFormat
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
-import dev.local.sunwindowdemo.features.gamemode.GameCornerGeometry
+import dev.local.sunwindowdemo.feature.runtime.GameCornerGeometry
 import kotlin.math.ceil
 
 /** Two small draw-only windows: never acquire input or change the rejection policy. */
@@ -45,7 +45,7 @@ internal class GameCornerOverlay(private val context: Context) : AutoCloseable {
                 }
                 view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 val params = parameters(side, left, top)
-                SystemUiHost.trust(params)
+                SystemUiOverlay.trust(params)
                 wm.addView(view, params); views += view
             }
             geometry = key
@@ -57,7 +57,7 @@ internal class GameCornerOverlay(private val context: Context) : AutoCloseable {
 
     internal fun parameters(side: Int, left: Int, top: Int): WindowManager.LayoutParams {
         @Suppress("WrongConstant")
-        val p = WindowManager.LayoutParams(side, side, SystemUiHost.OVERLAY_TYPE,
+        val p = WindowManager.LayoutParams(side, side, SystemUiOverlay.TYPE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
         p.gravity = Gravity.TOP or Gravity.LEFT; p.x = left; p.y = top

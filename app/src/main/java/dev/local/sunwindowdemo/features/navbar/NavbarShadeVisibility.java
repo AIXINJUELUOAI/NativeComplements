@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.navbar;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.res.Resources;
 import android.graphics.Insets;
 import android.util.SparseArray;
@@ -9,8 +10,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inspector.WindowInspector;
 import dev.local.sunwindowdemo.core.ReflectiveAccess;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -44,8 +43,8 @@ final class NavbarShadeVisibility {
             throw new NoSuchMethodException("Shade navigation visibility ABI");
     }
 
-    static NavbarShadeVisibility install(XposedModule module, ClassLoader loader, NavbarHost host,
-            List<XposedInterface.HookHandle> hooks) {
+    static NavbarShadeVisibility install(Hooks module, ClassLoader loader, NavbarHost host,
+            List<Hooks.HookHandle> hooks) {
         try {
             Class<?> controller = Class.forName("android.view.InsetsController", false, loader);
             Class<?> token = Class.forName("android.view.inputmethod.ImeTracker$Token", false, loader);
@@ -58,7 +57,7 @@ final class NavbarShadeVisibility {
             if (!WindowInsetsController.class.isAssignableFrom(controller) || caller.getReturnType() != void.class
                     || target.getReturnType() != void.class || !module.deoptimize(caller))
                 throw new IllegalStateException("InsetsController default animation unavailable");
-            hooks.add(module.hook(target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+            hooks.add(module.hook(target).intercept(chain -> {
                 Object result = chain.proceed();
                 if (((int) chain.getArg(0) & WindowInsets.Type.navigationBars()) != 0)
                     host.syncShadeVisibility((WindowInsetsController) chain.getThisObject());

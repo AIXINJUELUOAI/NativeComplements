@@ -21,7 +21,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -41,7 +40,6 @@ public final class EdgeTouchHost implements ComponentCallbacks, AutoCloseable {
     private int[] protectedRects = new int[0];
     private Context windowContext;
     private WindowManager wm;
-    private Method trustOverlay;
     private Bundle settings;
     private boolean initialized, registered, environmentReady, systemOverlay, imeVisible;
     private boolean inputBackend, nativePrimaryUser = true;
@@ -150,8 +148,7 @@ public final class EdgeTouchHost implements ComponentCallbacks, AutoCloseable {
             if (display == null) throw new IllegalStateException("default display missing");
             windowContext = context.createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
             wm = windowContext.getSystemService(WindowManager.class);
-            trustOverlay = WindowManager.LayoutParams.class.getDeclaredMethod("setTrustedOverlay");
-            trustOverlay.invoke(new WindowManager.LayoutParams());
+            dev.local.sunwindowdemo.SystemUiOverlay.trust(new WindowManager.LayoutParams());
             IntentFilter filter = new IntentFilter(EdgeTouchStore.CHANGED);
             filter.addAction(EdgeTouchStore.BACKEND);
             filter.addAction(USER_SWITCHED);
@@ -228,7 +225,7 @@ public final class EdgeTouchHost implements ComponentCallbacks, AutoCloseable {
                 p.setFitInsetsTypes(0); p.windowAnimations = 0;
                 p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
                 p.setTitle("NativeComplements-edge-touch-" + i / 4);
-                trustOverlay.invoke(p);
+                dev.local.sunwindowdemo.SystemUiOverlay.trust(p);
                 wm.addView(touch, p); windows.add(touch);
             }
             activeRects = rectangles;

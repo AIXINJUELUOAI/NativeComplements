@@ -1,5 +1,7 @@
 package dev.local.sunwindowdemo.features.iconlayers;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.hook.bridge.HookModule;
 import android.app.Application;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
@@ -7,13 +9,12 @@ import android.graphics.drawable.Drawable;
 import android.os.*;
 import android.service.notification.StatusBarNotification;
 import android.view.View;
-import io.github.libxposed.api.*;
 import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
 
 /** Only the already-scoped SystemUI process: notification identity glyphs and system splash artwork. */
-public final class SystemIconModule extends XposedModule {
+public final class SystemIconModule extends HookModule {
     private boolean eligible,installed;
     private final List<WeakReference<Object>> notificationViews=new ArrayList<>();
     private volatile Context context;
@@ -22,15 +23,15 @@ public final class SystemIconModule extends XposedModule {
     private NotificationCardIcons cards;
     private ClassLoader loader;
 
-    @Override public void onModuleLoaded(ModuleLoadedParam p){
+    @Override public void onModuleLoaded(ProcessInfo p){
         eligible=!p.isSystemServer()&&IconLayerStore.SYSTEM_UI.equals(p.getProcessName());
     }
-    @Override public synchronized void onPackageLoaded(PackageLoadedParam p){
+    @Override public synchronized void onPackageLoaded(LoadedPackage p){
         if(!eligible||installed||!IconLayerStore.SYSTEM_UI.equals(p.getPackageName()))return;
         installed=true;loader=p.getDefaultClassLoader();
         try{
             Method attach=Application.class.getDeclaredMethod("attach",Context.class);
-            hook(attach).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            nativeHooks.hook(attach).intercept(chain->{
                 Object result=chain.proceed();Context c=(Context)chain.getThisObject();
                 if(context==null){context=c;IconAssets.onReload(this::refreshNotifications);IconAssets.connect(c);}
                 return result;
@@ -48,7 +49,7 @@ public final class SystemIconModule extends XposedModule {
         Field referenceSize=field(view,"mOriginalStatusBarIconSize");
         Method get=view.getDeclaredMethod("getIcon",descriptor);get.setAccessible(true);
         updateNotificationDrawable=view.getDeclaredMethod("updateDrawable",boolean.class);updateNotificationDrawable.setAccessible(true);
-        hook(get).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        nativeHooks.hook(get).intercept(chain->{
             Object object=chain.getThisObject();
             StatusBarNotification notice=(StatusBarNotification)notification.get(object);
             if(notice==null||conversation.getBoolean(object)||!notice.getUser().equals(android.os.Process.myUserHandle()))return chain.proceed();
@@ -63,16 +64,16 @@ public final class SystemIconModule extends XposedModule {
     }
     private void notificationCards()throws Throwable{
         NotificationCardIcons target=NotificationCardIcons.resolve(loader);
-        List<XposedInterface.HookHandle> handles=new ArrayList<>();
+        List<Hooks.HookHandle> handles=new ArrayList<>();
         try{
-            handles.add(hook(target.draw).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->
+            handles.add(nativeHooks.hook(target.draw).intercept(chain->
                 target.draw((android.widget.ImageView)chain.getThisObject(),chain::proceed)));
-            handles.add(hook(target.contentUpdated).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            handles.add(nativeHooks.hook(target.contentUpdated).intercept(chain->{
                 Object result=chain.proceed();target.updated(chain.getThisObject(),chain.getArg(0));return result;
             }));
             cards=target;note("NOTIFICATION_CARD_READY");
         }catch(Throwable failure){
-            for(XposedInterface.HookHandle handle:handles)try{handle.unhook();}catch(Throwable ignored){}
+            Hooks.rollback(handles);
             throw failure;
         }
     }
@@ -97,7 +98,7 @@ public final class SystemIconModule extends XposedModule {
         Field activity=field(builder,"mActivityInfo"),outer=field(builder,"this$0"),temporary=field(drawer,"mTmpAttrs");
         Field icon=field(attrs,"mSplashScreenIcon"),background=field(attrs,"mIconBgColor"),suggest=field(builder,"mSuggestType"),theme=field(builder,"mThemeColor");
         Method build=builder.getDeclaredMethod("build");build.setAccessible(true);
-        hook(build).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+        nativeHooks.hook(build).intercept(chain->{
             ActivityInfo target=(ActivityInfo)activity.get(chain.getThisObject());Context c=context;
             int type=suggest.getInt(chain.getThisObject());
             if(c==null||target==null||target.applicationInfo==null||type==3||type==4
@@ -124,5 +125,5 @@ public final class SystemIconModule extends XposedModule {
         return themed!=null?themed:IconAssets.colored(c,pkg);
     }
     private static Field field(Class<?> cls,String name)throws Exception{Field field=cls.getDeclaredField(name);field.setAccessible(true);return field;}
-    private void note(String s){try{log(4,"NcSystemIcons",s);}catch(Throwable ignored){}}
+    private void note(String s){try{nativeHooks.log(4,"NcSystemIcons",s);}catch(Throwable ignored){}}
 }

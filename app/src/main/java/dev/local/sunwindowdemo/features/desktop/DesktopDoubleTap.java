@@ -1,11 +1,12 @@
 package dev.local.sunwindowdemo;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
+import dev.local.sunwindowdemo.features.desktop.DoubleTapGesture;
 import android.content.*;
 import android.graphics.Rect;
 import android.graphics.Matrix;
 import android.os.*;
 import android.view.*;
-import io.github.libxposed.api.*;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.function.Consumer;
@@ -18,27 +19,26 @@ final class DesktopDoubleTap {
     private static Consumer<String> log=ignored->{};
     private static final Map<Object,Taps> gestures=new WeakHashMap<>();
 
-    static final class Taps {
-        private long down=-1,previousUp=-1;
-        private float x,y,previousX,previousY;
-        private boolean candidate;
+    private static final class Taps {
+        final DoubleTapGesture gesture = new DoubleTapGesture();
         java.lang.ref.WeakReference<View> page=new java.lang.ref.WeakReference<>(null);
-        void reset(){down=-1;previousUp=-1;candidate=false;}
-        boolean event(int action,long time,float px,float py,int pointers,boolean allowed,
-                      int touchSlop,int doubleSlop,int timeout,int longPress){
-            if(!allowed||pointers!=1||!Float.isFinite(px)||!Float.isFinite(py)){reset();return false;}
-            if(action==MotionEvent.ACTION_DOWN){down=time;x=px;y=py;candidate=true;return false;}
-            if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_POINTER_DOWN){reset();return false;}
-            if(!candidate)return false;
-            if(time<down||time-down>=longPress||distance(px-x,py-y)>touchSlop*touchSlop){reset();return false;}
-            if(action!=MotionEvent.ACTION_UP)return false;
-            candidate=false;
-            boolean doubleTap=previousUp>=0&&down>=previousUp&&down-previousUp<=timeout
-                &&distance(px-previousX,py-previousY)<=doubleSlop*doubleSlop;
-            if(doubleTap){reset();return true;}
-            previousUp=time;previousX=px;previousY=py;return false;
-        }
-        private static float distance(float x,float y){return x*x+y*y;}
+    }
+
+    static boolean finger(MotionEvent event) {
+        return event.getPointerCount()==1&&event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                &&event.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER;
+    }
+
+    static boolean track(DoubleTapGesture gesture, MotionEvent event, ViewConfiguration config, boolean eligible) {
+        var action=switch(event.getActionMasked()){
+            case MotionEvent.ACTION_DOWN -> DoubleTapGesture.Action.DOWN;
+            case MotionEvent.ACTION_UP -> DoubleTapGesture.Action.UP;
+            case MotionEvent.ACTION_MOVE -> DoubleTapGesture.Action.MOVE;
+            default -> DoubleTapGesture.Action.CANCEL;
+        };
+        return gesture.event(action,event.getEventTime(),event.getRawX(),event.getRawY(),eligible,
+            config.getScaledTouchSlop(),config.getScaledDoubleTapSlop(),
+            ViewConfiguration.getDoubleTapTimeout(),ViewConfiguration.getLongPressTimeout());
     }
 
     record Targets(Method touch,Field launcher,Field workspace,Method inState,Object normal,
@@ -87,11 +87,11 @@ final class DesktopDoubleTap {
         Field f=type.getDeclaredField(name);f.setAccessible(true);
         if(f.getType()!=result||Modifier.isStatic(f.getModifiers()))throw new NoSuchFieldException(name);return f;
     }
-    static void install(XposedModule module,ClassLoader loader,Consumer<String> logger){
+    static void install(Hooks module,ClassLoader loader,Consumer<String> logger){
         log=logger;
         try{
             Targets t=resolve(loader);
-            module.hook(t.touch()).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain->{
+            module.hook(t.touch()).intercept(chain->{
                 Object result=chain.proceed();
                 try{
                     Object listener=chain.getThisObject();View view=(View)chain.getArg(0);MotionEvent e=(MotionEvent)chain.getArg(1);
@@ -99,13 +99,10 @@ final class DesktopDoubleTap {
                     Taps taps=gestures.computeIfAbsent(listener,key->new Taps());
                     ViewConfiguration config=ViewConfiguration.get(view.getContext());
                     if(e.getActionMasked()==MotionEvent.ACTION_DOWN)diagnostic(view.getContext(),"desktop_tap_received");
-                    View page=channel!=null&&channel.isBinderAlive()&&e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
-                        &&e.getToolType(0)==MotionEvent.TOOL_TYPE_FINGER?eligible(t,listener,view,e):null;
+                    View page=channel!=null&&channel.isBinderAlive()&&finger(e)?eligible(t,listener,view,e):null;
                     if(page==null&&(channel==null||!channel.isBinderAlive()))rejected(view,e,"desktop_tap_channel");
-                    if(taps.page.get()!=page){taps.reset();taps.page=new java.lang.ref.WeakReference<>(page);}
-                    boolean allowed=page!=null;
-                    if(taps.event(e.getActionMasked(),e.getEventTime(),e.getRawX(),e.getRawY(),e.getPointerCount(),allowed,
-                        config.getScaledTouchSlop(),config.getScaledDoubleTapSlop(),ViewConfiguration.getDoubleTapTimeout(),ViewConfiguration.getLongPressTimeout()))
+                    if(taps.page.get()!=page){taps.gesture.reset();taps.page=new java.lang.ref.WeakReference<>(page);}
+                    if(track(taps.gesture,e,config,page!=null))
                         request(e.getEventTime());
                 }catch(Exception unavailable){gestures.clear();log.accept("DESKTOP_DOUBLE_TAP_REJECTED "+unavailable.getClass().getSimpleName());}
                 return result;
@@ -160,14 +157,14 @@ final class DesktopDoubleTap {
         if(application==null)application=context;
         application.registerReceiver(new BroadcastReceiver(){public void onReceive(Context c,Intent i){
             try{
-                if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(BackBridge.PACKAGE,0).uid)return;
+                if(getSentFromUid()!=c.getPackageManager().getApplicationInfo(HostProtocol.SYSTEM_UI,0).uid)return;
                 IBinder next=i.getExtras()==null?null:i.getExtras().getBinder("sleepChannel");
                 next=i.getBooleanExtra("enabled",false)&&next!=null&&next.isBinderAlive()?next:null;
                 if(channel!=next){channel=next;gestures.clear();}
             }catch(Exception unavailable){channel=null;gestures.clear();}
         }},new IntentFilter(DesktopSleepHost.STATE),null,new Handler(Looper.getMainLooper()),Context.RECEIVER_EXPORTED);
         connected=true;
-        application.sendBroadcast(new Intent(DesktopSleepHost.QUERY).setPackage(BackBridge.PACKAGE),null,
+        application.sendBroadcast(new Intent(DesktopSleepHost.QUERY).setPackage(HostProtocol.SYSTEM_UI),null,
             android.app.BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
     }
     private static void request(long eventTime){

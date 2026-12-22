@@ -110,7 +110,7 @@ public class BiometricPromptFingerprintBackgroundTest {
             });
         });
         var notes=new ArrayList<String>();background=new BiometricPromptFingerprintBackground(()->scale[0]);
-        background.install(module,loader,notes::add);
+        background.install(new dev.local.sunwindowdemo.hook.bridge.LibXposedHooks(module),loader,notes::add);
         assertEquals(List.of("BIOMETRIC_FINGERPRINT_BACKGROUND_READY"),notes);
     }
     private Object call(Class<?> owner,String name,Object self,Class<?>[] types,Object...args)throws Throwable{

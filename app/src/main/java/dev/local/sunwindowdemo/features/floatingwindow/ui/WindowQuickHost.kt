@@ -57,7 +57,7 @@ class WindowQuickHost(
         runCatching { cameras?.registerTorchCallback(torchCallback, main) }
     }
 
-    fun entries(): List<AppList.QuickEntry> = QuickActionCatalog.entries(context)
+    fun entries(): List<AppList.QuickEntry> = ShortcutTarget.entries(context)
 
     private fun message(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()

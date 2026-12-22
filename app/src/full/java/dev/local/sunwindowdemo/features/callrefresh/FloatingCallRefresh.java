@@ -1,5 +1,6 @@
 package dev.local.sunwindowdemo.features.callrefresh;
 
+import dev.local.sunwindowdemo.hook.bridge.Hooks;
 import android.content.Context;
 import android.database.ContentObserver;
 import android.os.Build;
@@ -8,9 +9,7 @@ import android.os.Looper;
 import android.os.UserHandle;
 import android.view.Display;
 import android.view.WindowManager;
-import dev.local.sunwindowdemo.features.shade.ShadeStore;
-import io.github.libxposed.api.XposedInterface;
-import io.github.libxposed.api.XposedModule;
+import dev.local.sunwindowdemo.core.ShadeProtocol;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -23,9 +22,9 @@ public final class FloatingCallRefresh {
     private volatile boolean enabled;
     private boolean observing;
 
-    public static void install(XposedModule module, ClassLoader loader, Consumer<String> note) {
+    public static void install(Hooks module, ClassLoader loader, Consumer<String> note) {
         if (Build.VERSION.SDK_INT != 37) return;
-        List<XposedInterface.HookHandle> handles = new ArrayList<>();
+        List<Hooks.HookHandle> handles = new ArrayList<>();
         try {
             var policy = Class.forName("com.android.server.wm.RefreshRatePolicy", false, loader);
             var window = Class.forName("com.android.server.wm.WindowState", false, loader);
@@ -53,7 +52,7 @@ public final class FloatingCallRefresh {
             var main = new Handler(Looper.getMainLooper());
             handles.add(hookVote(module, min, access, feature, true));
             handles.add(hookVote(module, max, access, feature, false));
-            handles.add(module.hook(ready).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            handles.add(module.hook(ready)
                     .intercept(chain -> {
                         Object result = chain.proceed();
                         Object service = chain.getThisObject();
@@ -67,16 +66,14 @@ public final class FloatingCallRefresh {
                     }));
             note.accept("FLOATING_CALL_REFRESH_HOOK_READY");
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
-            for (var handle : handles) {
-                try { handle.unhook(); } catch (RuntimeException | LinkageError ignored) {}
-            }
+            Hooks.rollback(handles);
             note.accept("FLOATING_CALL_REFRESH_UNAVAILABLE " + unavailable.getClass().getSimpleName());
         }
     }
 
-    private static XposedInterface.HookHandle hookVote(XposedModule module, Method target, Access access,
+    private static Hooks.HookHandle hookVote(Hooks module, Method target, Access access,
                                                        FloatingCallRefresh feature, boolean minimum) {
-        return module.hook(target).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE).intercept(chain -> {
+        return module.hook(target).intercept(chain -> {
             float original = (Float) chain.proceed();
             if (!feature.enabled || !FloatingCallRefreshPolicy.possibleVote(original)) return original;
             try {
@@ -93,7 +90,7 @@ public final class FloatingCallRefresh {
             boolean next = false;
             try {
                 var snapshot = context.getContentResolver().call(
-                        ShadeStore.CALL_REFRESH_URI, ShadeStore.CALL_REFRESH_READ, null, null);
+                        ShadeProtocol.CALL_REFRESH_URI, ShadeProtocol.CALL_REFRESH_READ, null, null);
                 next = snapshot != null && snapshot.getBoolean("enabled");
             } catch (RuntimeException ignored) {
                 // Settings may be temporarily unavailable. Keep native display policy.
@@ -104,7 +101,7 @@ public final class FloatingCallRefresh {
             catch (ReflectiveOperationException | RuntimeException ignored) {}
         };
         try {
-            context.getContentResolver().registerContentObserver(ShadeStore.CALL_REFRESH_URI, false,
+            context.getContentResolver().registerContentObserver(ShadeProtocol.CALL_REFRESH_URI, false,
                     new ContentObserver(main) {
                         @Override public void onChange(boolean selfChange) { reload.run(); }
                     });

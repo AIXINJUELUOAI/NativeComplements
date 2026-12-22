@@ -1,8 +1,5 @@
 package dev.local.sunwindowdemo.features.manualhbm;
 
-import android.content.BroadcastReceiver;
-import android.content.Context;
-import android.content.Intent;
 import android.os.Handler;
 import dev.local.sunwindowdemo.R;
 import android.os.Looper;
@@ -11,6 +8,7 @@ import android.service.quicksettings.TileService;
 
 public final class HbmTileService extends TileService {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private long requestGeneration;
     private final Runnable refresh = new Runnable() {
         @Override
         public void run() {
@@ -28,11 +26,13 @@ public final class HbmTileService extends TileService {
     @Override
     public void onStopListening() {
         handler.removeCallbacks(refresh);
+        requestGeneration++;
     }
 
     @Override
     public void onDestroy() {
         handler.removeCallbacks(refresh);
+        requestGeneration++;
         super.onDestroy();
     }
 
@@ -42,15 +42,16 @@ public final class HbmTileService extends TileService {
         else request(true);
     }
 
+    @Override
+    public void onTileRemoved() {
+        HbmControl.stop(this);
+    }
+
     private void request(boolean toggle) {
-        Intent intent = new Intent(HbmControl.ACTION).setPackage("android")
-                .putExtra(HbmControl.TOGGLE, toggle);
-        sendOrderedBroadcast(intent, null, new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context context, Intent result) {
-                updateTile(getResultCode());
-            }
-        }, null, HbmControl.UNAVAILABLE, null, null);
+        long generation = ++requestGeneration;
+        HbmControl.request(this, handler, toggle, status -> {
+            if (generation == requestGeneration) updateTile(status.state());
+        });
     }
 
     private void updateTile(int status) {

@@ -23,24 +23,30 @@ final class SuggestionInput {
 
     SuggestionInput(SuggestionEnvironment.Access access)throws Exception{
         this(access,access.context.getSystemService(InputManager.class),
-            SuggestionEnvironment.method(InputManager.class,"injectInputEvent",InputEvent.class,int.class,int.class),inputHandler());
+            SuggestionEnvironment.method(InputManager.class,"injectInputEvent",InputEvent.class,int.class,int.class),null);
     }
     SuggestionInput(SuggestionEnvironment.Access access,InputManager input,Method inject,Handler handler)throws Exception{
         if(inject.getReturnType()!=boolean.class)throw new NoSuchMethodException("targeted injection");
-        a=access;context=a.context;lock=a.lock;this.input=input;this.inject=inject;this.handler=handler;
+        if(handler==null&&input==null)throw new IllegalStateException("input service");
+        a=access;context=a.context;lock=a.lock;this.input=input;this.inject=inject;this.handler=handler==null?inputHandler():handler;
     }
     private static Handler inputHandler(){
-        HandlerThread thread=new HandlerThread("NativeSuggestionInput");thread.start();return new Handler(thread.getLooper());
+        HandlerThread thread=new HandlerThread("NativeSuggestionInput");thread.start();
+        try{return new Handler(thread.getLooper());}
+        catch(RuntimeException | LinkageError failure){thread.quit();throw failure;}
     }
     void start(android.content.Intent request){
-        handler.post(()->begin(request));
+        if(!handler.post(()->begin(request))){
+            ResultReceiver receiver=request.getParcelableExtra("inputReply",ResultReceiver.class);
+            if(receiver!=null)receiver.send(0,null);
+        }
     }
     private void begin(android.content.Intent request){
         ResultReceiver receiver=request.getParcelableExtra("inputReply",ResultReceiver.class);
         String digits=request.getStringExtra("digits");int delay=request.getIntExtra("delay",100);
         if(receiver==null)return;
         if(!dev.local.sunwindowdemo.features.suggestions.SuggestionRules.validInput(running,digits,delay)
-                ||!Wire.validToken(request.getStringExtra("token"))){receiver.send(0,null);return;}
+                ||!HostProtocol.validToken(request.getStringExtra("token"))){receiver.send(0,null);return;}
         try{synchronized(lock){
             Object display=a.display(),current=a.currentFocus.get(display);
             int uid=current==null?-1:(Integer)a.owningUid.invoke(current);
@@ -54,14 +60,10 @@ final class SuggestionInput {
         if(!running||generation!=sequence)return;
         if(SystemClock.uptimeMillis()>deadline){finish(false);return;}
         try{
-            synchronized(lock){
-                Object display=a.display();
-                if(!context.getSystemService(PowerManager.class).isInteractive()
-                        ||context.getSystemService(KeyguardManager.class).isKeyguardLocked()
-                        ||!a.editor(display,focus,targetUid)){
-                    finish(false);return;
-                }
-            }
+            boolean eligible=context.getSystemService(PowerManager.class).isInteractive()
+                    &&!context.getSystemService(KeyguardManager.class).isKeyguardLocked();
+            if(eligible)synchronized(lock){eligible=a.editor(a.display(),focus,targetUid);}
+            if(!eligible){finish(false);return;}
             long when=SystemClock.uptimeMillis();int key=KeyEvent.KEYCODE_0+digits.charAt(position)-'0';
             KeyEvent down=new KeyEvent(when,when,KeyEvent.ACTION_DOWN,key,0,0,KeyCharacterMap.VIRTUAL_KEYBOARD,0,0,InputDevice.SOURCE_KEYBOARD);
             boolean pressed=(Boolean)inject.invoke(input,down,2,targetUid);
@@ -70,7 +72,7 @@ final class SuggestionInput {
             boolean released=(Boolean)inject.invoke(input,up,2,targetUid);
             if(!pressed||!released){finish(false);return;}
             if(position+1==digits.length()){finish(true);return;}
-            handler.postDelayed(()->sendDigit(generation,digits,delay,position+1),delay);
+            if(!handler.postDelayed(()->sendDigit(generation,digits,delay,position+1),delay))finish(false);
         }catch(Exception e){finish(false);}
     }
     private void finish(boolean success){running=false;focus=null;ResultReceiver receiver=reply;reply=null;if(receiver!=null)receiver.send(success?1:0,null);}

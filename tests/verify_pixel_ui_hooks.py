@@ -130,7 +130,7 @@ def verify_system_ui(apk):
         assert has_call(stream, method(DISPLAYABLE, 'getSlot', '()Ljava/lang/String;'))
 
 
-def verify_launcher_and_widgets(launcher, services):
+def verify_launcher(launcher):
     launcher_prefix = 'Lcom/android/launcher3/'
     overlay = launcher_prefix + 'overlay/BaseFragmentOverlayManager;'
     ose = launcher_prefix + 'qsb/OSEManager;'
@@ -148,6 +148,8 @@ def verify_launcher_and_widgets(launcher, services):
     assert any(i.get('method') == {'owner': 'Landroid/content/pm/PackageManager;', 'name': 'resolveActivity',
                                   'descriptor': '(Landroid/content/Intent;I)Landroid/content/pm/ResolveInfo;'} for i in reload)
 
+
+def verify_widget_services(services):
     widget_host = 'Lcom/android/server/appwidget/AppWidgetServiceImpl$Host;'
     callback_type = 'Lcom/android/internal/appwidget/IAppWidgetHost;'
     _, dexes = read_with_code(services, {widget_host})
@@ -164,7 +166,8 @@ def main():
             return 2
         assert hashlib.sha256(path.read_bytes()).hexdigest() == HASHES[name], ('archive changed', name)
     verify_system_ui(ROOT / ui)
-    verify_launcher_and_widgets(ROOT / launcher, ROOT / services)
+    verify_launcher(ROOT / launcher)
+    verify_widget_services(ROOT / services)
     print('PASS: archived stock Pixel UI bouncer, mobile binder, QS sliders, Launcher overlay, and AppWidget targets and native calls')
     print('LIMIT: archive ABI and call edges only; no Hook installation or device behavior asserted')
     return 0

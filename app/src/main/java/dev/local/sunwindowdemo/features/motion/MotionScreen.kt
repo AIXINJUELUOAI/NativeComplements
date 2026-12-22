@@ -3,7 +3,7 @@ package dev.local.sunwindowdemo.features.motion
 import android.content.SharedPreferences
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import dev.local.sunwindowdemo.features.gamemode.AppListPicker
+import dev.local.sunwindowdemo.core.ui.AppListPicker
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment

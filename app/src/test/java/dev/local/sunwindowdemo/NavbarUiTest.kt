@@ -33,7 +33,9 @@ class NavbarUiTest {
     private fun showAppearance() {
         compose.setContent {
             ComplementsTheme(dynamic = false) {
-                SettingsPage("外观与控制") { bottomInset -> ShadeScreen(bottomInset) }
+                SettingsPage("外观与控制") { bottomInset ->
+                    ShadeScreen(bottomInset, navigationOptions = { dev.local.sunwindowdemo.features.navbar.NavbarOptions() })
+                }
             }
         }
         compose.onNodeWithText("小白条沉浸").performScrollTo()

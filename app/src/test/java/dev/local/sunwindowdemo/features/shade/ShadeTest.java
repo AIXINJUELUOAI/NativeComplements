@@ -24,6 +24,26 @@ public class ShadeTest {
     @Before public void reset() { ShadeStore.preferences(context).edit().clear().commit(); }
     @After public void restoreUid() { ShadowBinder.setCallingUid(Process.myUid()); }
 
+    @Test public void outdoorVotePreservesNativeProtectionAndNeverChangesTheNativeVotes() {
+        var votes = new android.util.SparseArray<Object>();
+        var desired = new Object();
+        var protective = java.util.List.of(9, 20, 22, 24);
+        Object systemVote = new Object();
+        votes.put(10, systemVote);
+        var adjusted = OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired);
+        assertNotSame(votes, adjusted);
+        assertSame(systemVote, adjusted.get(10));
+        assertSame(desired, adjusted.get(21));
+        assertNull(votes.get(21));
+        for (int priority : protective) {
+            votes.put(priority, systemVote);
+            assertSame(votes, OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired));
+            votes.remove(priority);
+        }
+        votes.put(21, systemVote);
+        assertSame(votes, OutdoorRefreshModule.scopedVotes(votes, 21, protective, desired));
+    }
+
     @Test public void onlyEnabledLandscapeAtLeast600dpOverridesNative() {
         Configuration c = new Configuration();
         c.orientation = Configuration.ORIENTATION_LANDSCAPE;
@@ -55,6 +75,15 @@ public class ShadeTest {
 
     static final class LegacyRepository { Object legacyUseSplitShade; }
     static final class HydratedRepository { Object legacyUseSplitShade$delegate; }
+    static final class ResourceRepository { private void updateFromResources() {} }
+    static final class WrongResourceRepository { static void updateFromResources() {} }
+
+    @Test public void hydratedQpr2UsesItsNativeResourceEvaluation() throws Exception {
+        assertEquals(ResourceRepository.class, ComposeShadeLayout.resourceUpdate(ResourceRepository.class).getDeclaringClass());
+        assertThrows(NoSuchMethodException.class, () -> ComposeShadeLayout.resourceUpdate(HydratedRepository.class));
+        assertThrows(IllegalStateException.class, () -> ComposeShadeLayout.resourceUpdate(WrongResourceRepository.class));
+    }
+
     @Test public void composeAbiReadsFieldShapeWithoutTouchingNativeFlow() throws Exception {
         assertFalse(ComposeShadeLayout.hydrated(LegacyRepository.class));
         assertTrue(ComposeShadeLayout.hydrated(HydratedRepository.class));
@@ -328,6 +357,18 @@ public class ShadeTest {
         assertThrows(SecurityException.class,()->provider.call("outdoorRefresh",null,null));
         ShadowBinder.setCallingUid(101000);
         assertThrows(SecurityException.class,()->provider.call("outdoorRefresh",null,null));
+    }
+
+    @Test public void outdoorVoteNeedsCurrentDisplayAndValidSampleAndKeepsHysteresis() {
+        var brightness = OutdoorRefreshPolicy.Trigger.BRIGHTNESS;
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, false, brightness, 100, 80, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, false, true, brightness, 100, 80, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, brightness, 77, 80, false));
+        assertTrue(OutdoorRefreshPolicy.vote(true, true, true, brightness, 77, 80, true));
+        var light = OutdoorRefreshPolicy.Trigger.LIGHT;
+        assertTrue(OutdoorRefreshPolicy.vote(true, true, true, light, 5200, 6000, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, light, Float.NaN, 6000, true));
+        assertFalse(OutdoorRefreshPolicy.vote(true, true, true, light, Float.POSITIVE_INFINITY, 6000, true));
     }
 
     @Test public void providerAllowsOnlyOwnAndActualSystemUiUidAndNeverWrites() {

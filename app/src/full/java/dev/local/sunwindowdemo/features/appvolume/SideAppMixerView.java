@@ -99,6 +99,8 @@ final class SideAppMixerView extends LinearLayout {
         if (isAttachedToWindow()) bounds.add(this);
     }
 
+    boolean ownsBounds(Collection<View> bounds) { return touchableBounds == bounds; }
+
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (touchableBounds != null) touchableBounds.add(this);
