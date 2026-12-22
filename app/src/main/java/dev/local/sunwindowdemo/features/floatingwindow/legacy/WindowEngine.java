@@ -308,7 +308,7 @@ final class WindowEngine {
                 // Play the card -> mini mask motion now; the window conversion waits for the native
                 // recents transition underneath and adopts this cover at its current pose.
                 Session probe=new Session();probe.task=task;probe.frame="mini";probe.landscape=prepared.landscape;
-                probe.logicalShort=Math.min(bounds.width(),bounds.height());
+                probe.logicalShort=Geometry.logicalShort(bounds.width(),bounds.height(),a.config(display,false).densityDpi);
                 prepareGeometry(probe);
                 cover.resumeTo(visualBounds(probe.placement),coverRadius(probe,probe.placement));
                 driveSwipeCover(prepared);
@@ -1191,7 +1191,9 @@ final class WindowEngine {
             if(before!=null&&keepNativeForeground(before,before.task,pkg,
                 a.integer(request,"getUid")/100000,display))return null;
             boolean horizontal=initialLandscape(request,pkg,0);
-            Geometry.Placement p=Geometry.place(Math.min(bounds.width(),bounds.height()),horizontal,0,0,bounds.width(),bounds.height(),0);
+            int shareShort=Geometry.logicalShort(bounds.width(),bounds.height(),a.config(display,false).densityDpi);
+            boolean shareCapped=shareShort<Math.min(bounds.width(),bounds.height());
+            Geometry.Placement p=Geometry.place(shareShort,horizontal,0,0,bounds.width(),bounds.height(),0,shareCapped);
             ActivityOptions next=ShareWindow.launchOptions(options,new Rect(0,0,p.width(),p.height()));
             log.accept("SHARE_WINDOW_PREPARE package="+pkg+" landscape="+horizontal);
             return new ShareLaunch(request,next,uiLease,sourceTask,false);
@@ -2500,8 +2502,9 @@ final class WindowEngine {
             Rect mini = safeArea(display,false);
             float density=a.config(display,false).densityDpi/160f;
             int margin=Math.round(density*(displayBounds.width()>displayBounds.height()?4:12));
+            boolean capped=s.logicalShort<Math.min(displayBounds.width(),displayBounds.height());
             Geometry.Placement p = Geometry.place(s.logicalShort, s.landscape,
-                safe.left, safe.top, safe.right, safe.bottom, margin);
+                safe.left, safe.top, safe.right, safe.bottom, margin, capped);
             s.defaultScale=p.scale();
             s.normalPlacement=Geometry.portraitNormalOffset(p,displayBounds.width(),displayBounds.height(),safe.top+margin,Math.round(48*density));
             s.miniPlacement=Geometry.miniTopRight(p,p.scale(),mini.left,mini.top,mini.right,mini.bottom,margin,s.miniLarge);

@@ -71,24 +71,49 @@ final class Geometry {
         float y=Math.max(minY,base.y()-lift);
         return y==base.y()?base:new Placement(base.width(),base.height(),base.scale(),base.x(),y);
     }
+    static final int MAX_LOGICAL_SHORT_DP = 412;
+
+    static int logicalShort(int displayWidth, int displayHeight, int densityDpi) {
+        int physicalShort = Math.min(displayWidth, displayHeight);
+        if (physicalShort <= 0 || densityDpi <= 0) return physicalShort;
+        int cap = Math.round(MAX_LOGICAL_SHORT_DP * (densityDpi / 160f));
+        return cap > 0 ? Math.min(physicalShort, cap) : physicalShort;
+    }
+
     static Placement place(int logicalShort, boolean appLandscape,
             int left, int top, int right, int bottom, int margin) {
+        return place(logicalShort, appLandscape, left, top, right, bottom, margin, false);
+    }
+
+    static Placement place(int logicalShort, boolean appLandscape,
+            int left, int top, int right, int bottom, int margin, boolean capped) {
         if (logicalShort <= 0 || right <= left || bottom <= top || margin < 0)
             throw new IllegalArgumentException("geometry");
         int longSide = Math.round(logicalShort * (16f / 9f));
         int w = appLandscape ? longSide : logicalShort;
         int h = appLandscape ? logicalShort : longSide;
         boolean displayPortrait = bottom - top >= right - left;
-        float scale = appLandscape ? (displayPortrait ? .9f : .75f)
-            : (displayPortrait ? .80f : 1f);
-        if (appLandscape == displayPortrait) scale *= (float) logicalShort / longSide;
         int availableW = right - left - 2 * margin;
         int availableH = bottom - top - 2 * margin;
         if (availableW <= 0 || availableH <= 0) throw new IllegalArgumentException("safe area");
-        float fit=Math.min((float)availableW/w,(float)availableH/h);
-        scale=displayPortrait?Math.min(scale,fit):fit;
-        // Leave room for the rightward +10% handle feedback on a landscape canvas.
-        if(!displayPortrait&&appLandscape)scale*=.90f;
+        float fit = Math.min((float) availableW / w, (float) availableH / h);
+        float scale;
+        if (capped) {
+            if (displayPortrait) {
+                scale = Math.min(appLandscape ? .90f : .80f, fit);
+            } else {
+                float base = Math.min(1f, fit);
+                // Leave room for the rightward +10% handle feedback on a landscape canvas.
+                scale = appLandscape ? base * .90f : base;
+            }
+        } else {
+            scale = appLandscape ? (displayPortrait ? .9f : .75f)
+                : (displayPortrait ? .80f : 1f);
+            if (appLandscape == displayPortrait) scale *= (float) logicalShort / longSide;
+            scale = displayPortrait ? Math.min(scale, fit) : fit;
+            // Leave room for the rightward +10% handle feedback on a landscape canvas.
+            if (!displayPortrait && appLandscape) scale *= .90f;
+        }
         if (!Float.isFinite(scale) || scale <= 0) throw new IllegalArgumentException("scale");
         return new Placement(w, h, scale,
             displayPortrait ? left + (right - left - w * scale) / 2f : left + margin,

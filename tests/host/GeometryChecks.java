@@ -132,6 +132,24 @@ public final class GeometryChecks {
             if(keyboardOff&&keyboard)expected=true;
             check(Rules.blocked(locked,landscape,landscapeOff,keyboard,keyboardOff,excluded)==expected,"blocking toggles");
         }
+        check(Geometry.logicalShort(1080,2400,420)==1080,"standard 1080p phone unchanged");
+        check(Geometry.logicalShort(1440,3200,560)==1440,"standard 1440p phone unchanged");
+        check(Geometry.logicalShort(1200,2670,480)==1200,"1200@480 phone unchanged");
+        check(Geometry.logicalShort(1200,2600,489)==1200,"1200@489 phone unchanged");
+        check(Geometry.logicalShort(720,1600,320)==720,"720p phone unchanged");
+        check(Geometry.logicalShort(2560,1600,350)==901,"tablet 1600@350 capped to 412dp");
+        check(Geometry.logicalShort(1600,2560,0)==1600,"unknown density falls back to physical short");
+        Geometry.Placement tabLandPort=Geometry.place(901,false,0,50,2560,1550,9,true);
+        check(tabLandPort.width()==901&&tabLandPort.height()==1602,"tablet portrait app canvas");
+        check(tabLandPort.scale()>=.90f&&tabLandPort.scale()<=1f,"tablet landscape+portrait scale");
+        Geometry.Placement tabLandLand=Geometry.place(901,true,0,50,2560,1550,9,true);
+        check(Math.abs(tabLandLand.scale()-.90f)<.0001f,"tablet landscape+landscape avoids upscaling and keeps 10% headroom");
+        Geometry.Placement tabPortPort=Geometry.place(901,false,0,50,1600,2510,26,true);
+        check(Math.abs(tabPortPort.scale()-.80f)<.0001f,"tablet portrait+portrait scale");
+        Geometry.Placement tabPortLand=Geometry.place(901,true,0,50,1600,2510,26,true);
+        check(tabPortLand.scale()>=.85f&&tabPortLand.scale()<=.90f,"tablet portrait+landscape avoids double shrink");
+        Geometry.Placement ultraLandPort=Geometry.place(Geometry.logicalShort(2960,1848,340),false,0,50,2960,1798,9,true);
+        check(ultraLandPort.scale()<=1f,"ultra tablet never exceeds 1.0x");
         System.out.println("PASS: fixed normal, mini mapping, IME translation; fan geometry, package validation, blocking combinations");
     }
 }

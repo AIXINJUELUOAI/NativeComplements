@@ -17,7 +17,14 @@ import static org.junit.Assert.*;
 public class AndroidWindowAdmissionTest {
     static final Object LOCK=new Object();
     public static final class Atm { public boolean mSupportsMultiWindow=true,mSupportsFreeformWindowManagement=true; }
-    public static final class Display { public int mDisplayId;public Rect getBounds(){return new Rect(0,0,1200,2600);} }
+    public static final class Display {
+        public int mDisplayId;
+        public int width=1200,height=2600;
+        public final Configuration config=new Configuration();
+        { config.densityDpi=480; }
+        public Rect getBounds(){return new Rect(0,0,width,height);}
+        public Configuration getConfiguration(){return config;}
+    }
     public static final class Area {
         public boolean isValidWindowingMode(int mode,Object activity,Task task){
             assertTrue(Thread.holdsLock(LOCK));assertSame(task,task.candidate.get());return task.areaValid;
@@ -189,5 +196,15 @@ public class AndroidWindowAdmissionTest {
             assertEquals(0,a.integer(a.field(task.requested,"windowConfiguration"),"getActivityType"));
             assertNull(candidate.get());
         }
+    }
+    @Test public void snapshotCapsLogicalShortOnLargeScreenTabletWhileKeepingPhonesUnchanged()throws Exception{
+        ThreadLocal<Object> candidate=new ThreadLocal<>();Task task=new Task(candidate);
+        task.display.width=1600;task.display.height=2560;task.display.config.densityDpi=350;
+        FrameworkAccess a=access();AndroidWindowAdmission adapter=new AndroidWindowAdmission(a,new Atm(),candidate);
+        Object nativeConfig=a.field(task.requested,"windowConfiguration");
+        a.call(nativeConfig,"setWindowingMode",new Class<?>[]{int.class},1);a.call(nativeConfig,"setAlwaysOnTop",new Class<?>[]{int.class},2);
+        WindowEngine.Session snapshot;
+        synchronized(LOCK){snapshot=adapter.snapshot(task,"example.app","token",false,null);}
+        assertEquals(901,snapshot.logicalShort);
     }
 }
