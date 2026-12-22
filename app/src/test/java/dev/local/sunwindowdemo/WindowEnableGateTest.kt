@@ -85,7 +85,7 @@ class WindowEnableGateTest {
         drainEnabledSave()
         controller.toggleControl()
         Settings.Global.putInt(activity.contentResolver, "enable_freeform_support", 0)
-        reply()
+        reply(freeform = false)
         assertFalse(controller.preferences.enabled)
         assertTrue(controller.enablePrompt!!.contains("adb shell settings put global enable_freeform_support 1"))
         controller.confirmEnablePrompt()
@@ -97,6 +97,7 @@ class WindowEnableGateTest {
         drainEnabledSave()
         Settings.Global.putString(activity.contentResolver, "enable_freeform_support", null)
         controller.toggleControl()
+        reply(freeform = false)
         drainEnabledSave()
         assertFalse(controller.preferences.enabled)
         assertNotNull(controller.enablePrompt)
@@ -104,6 +105,40 @@ class WindowEnableGateTest {
         drainEnabledSave()
         assertTrue(controller.preferences.enabled)
         assertNull(Settings.Global.getString(activity.contentResolver, "enable_freeform_support"))
+    }
+    @Test fun allowsNativeFreeformFeatureAndLiveBackendWithoutGlobalSetting() {
+        // Live backend supports freeform even when global setting is 0 and no feature flag is set.
+        Settings.Global.putInt(activity.contentResolver, "enable_freeform_support", 0)
+        controller.toggleControl()
+        assertTrue(controller.enableChecking)
+        reply(freeform = true)
+        drainEnabledSave()
+        assertTrue(controller.preferences.enabled)
+        assertNull(controller.enablePrompt)
+
+        controller.toggleControl()
+        drainEnabledSave()
+        assertFalse(controller.preferences.enabled)
+
+        // Device declaring FEATURE_FREEFORM_WINDOW_MANAGEMENT enables cleanly without global setting.
+        shadowOf(activity.packageManager).setSystemFeature(android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT, true)
+        Settings.Global.putString(activity.contentResolver, "enable_freeform_support", null)
+        controller.toggleControl()
+        assertTrue(controller.enableChecking)
+        reply(freeform = true)
+        drainEnabledSave()
+        assertTrue(controller.preferences.enabled)
+        assertNull(controller.enablePrompt)
+
+        controller.toggleControl()
+        drainEnabledSave()
+
+        // Timeout on a freeform-feature device reports BACKEND_UNKNOWN without bogus adb setting hint.
+        controller.toggleControl()
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(2001))
+        assertFalse(controller.preferences.enabled)
+        assertNotNull(controller.enablePrompt)
+        assertFalse(controller.enablePrompt!!.contains("enable_freeform_support"))
     }
     @Test fun runtimeFalseAndConflictDoNotClaimSettingWriteOrRestartWillFixIt() {
         controller.toggleControl()

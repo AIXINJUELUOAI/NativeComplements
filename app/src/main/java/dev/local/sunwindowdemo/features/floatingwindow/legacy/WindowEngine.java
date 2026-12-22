@@ -618,7 +618,7 @@ final class WindowEngine {
             handler.post(() -> {
                 try{orientations.load();}catch(Exception error){log.accept("ORIENTATION_MEMORY_LOAD_FAILED "+FrameworkAccess.reason(error));}
                 loadHistory();historyTick();pushHistory();
-                note("READY: Android " + Build.VERSION.SDK_INT + "；仅系统框架；默认无窗口改动\n" + capabilities());
+                note("READY: Android " + Build.VERSION.SDK_INT + "；仅系统框架；默认无窗口改动");
                 if (journal.getBaseFile().exists()) recover("初始化恢复");
             });
         } catch (Throwable e) { log.accept("ATTACH_FAILED " + FrameworkAccess.reason(e)); }
@@ -630,11 +630,14 @@ final class WindowEngine {
         try {
             String fixed=staticCapabilities;long now=SystemClock.elapsedRealtime();
             // ATMS support flags change only through settings that normally need a reboot; refresh every 30s
-            // instead of taking the WM lock for each 750ms heartbeat.
+            // instead of taking the WM lock for each 750ms heartbeat. Do not cache early-boot false values.
             if(fixed==null||now-staticCapabilitiesAt>30000)synchronized (lock) {
-                fixed="multiWindow=" + a.field(atm, "mSupportsMultiWindow")
-                    + "\nfreeform=" + a.field(atm, "mSupportsFreeformWindowManagement");
-                if(attached){staticCapabilities=fixed;staticCapabilitiesAt=now;}
+                Object multi=a.field(atm, "mSupportsMultiWindow");
+                Object freeform=a.field(atm, "mSupportsFreeformWindowManagement");
+                fixed="multiWindow=" + multi + "\nfreeform=" + freeform;
+                if(attached&&Boolean.TRUE.equals(multi)&&Boolean.TRUE.equals(freeform)){
+                    staticCapabilities=fixed;staticCapabilitiesAt=now;
+                }
             }
             return fixed + "\n恢复记录=" + journal.getBaseFile().exists();
         } catch (Exception e) { return "能力读取失败：" + FrameworkAccess.reason(e); }

@@ -65,4 +65,14 @@ public class WindowCapabilityResponseTest {
         Intent wrongEvent=status(engine,"TICK","valid-id");assertFalse(wrongEvent.hasExtra("requestId"));assertFalse(wrongEvent.getBooleanExtra("capabilitiesKnown",true));
         assertTrue(status(engine,"STATUS","x".repeat(128)).getBooleanExtra("capabilitiesKnown",false));
     }
+    @Test public void capabilitiesDoesNotCacheEarlyBootFalseValues()throws Exception{
+        Atm atm=new Atm();atm.mSupportsMultiWindow=false;atm.mSupportsFreeformWindowManagement=false;
+        WindowEngine engine=engine(atm);set(engine,"attached",true);
+        Method capabilities=WindowEngine.class.getDeclaredMethod("capabilities");capabilities.setAccessible(true);
+        String early=(String)capabilities.invoke(engine);
+        assertTrue(early.contains("multiWindow=false"));assertTrue(early.contains("freeform=false"));
+        atm.mSupportsMultiWindow=true;atm.mSupportsFreeformWindowManagement=true;
+        String refreshed=(String)capabilities.invoke(engine);
+        assertTrue(refreshed.contains("multiWindow=true"));assertTrue(refreshed.contains("freeform=true"));
+    }
 }
